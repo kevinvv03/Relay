@@ -1,5 +1,7 @@
 import { resolve } from "node:path";
 import { abortAllActiveRuns, recoverStaleRuns } from "./chat.js";
+import { closeAllDatabases } from "./db.js";
+import { abortAllDirectRuns, recoverStaleDirectRuns } from "./direct.js";
 import { initLogger, logInfo } from "./logger.js";
 import { defaultSocketPath, startUnixServer } from "./server.js";
 
@@ -14,19 +16,23 @@ async function main(): Promise<void> {
 
   initLogger(dataDir);
   const recovered = recoverStaleRuns(dataDir);
+  const recoveredDirect = recoverStaleDirectRuns(dataDir);
   const instance = await startUnixServer(dataDir, socketPath);
   logInfo("system.start", {
     node: process.versions.node,
     socketPath: instance.socketPath,
     recovered,
+    recoveredDirect,
   });
   process.stdout.write(`READY ${instance.socketPath}\n`);
 
   const shutdown = async () => {
     try {
       const abortedRuns = abortAllActiveRuns();
-      logInfo("system.shutdown", { abortedRuns });
+      const abortedDirect = abortAllDirectRuns();
+      logInfo("system.shutdown", { abortedRuns, abortedDirect });
       await instance.close();
+      closeAllDatabases();
     } finally {
       process.exit(0);
     }

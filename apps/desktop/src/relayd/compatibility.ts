@@ -63,6 +63,12 @@ export function extractVersionToken(raw: string): string {
   return m?.[1] ?? "";
 }
 
+function majorMinor(version: string): string {
+  const parts = version.split(".");
+  if (parts.length < 2) return "";
+  return `${parts[0]}.${parts[1]}`;
+}
+
 export function checkAgentCompatibility(
   kind: AgentKind,
   rawVersion: string,
@@ -78,6 +84,23 @@ export function checkAgentCompatibility(
         detectedVersion,
         level: exact.level,
         note: exact.note,
+      };
+    }
+    // Semver minor-family fallback: avoid false alarm on patch releases
+    const mm = majorMinor(detectedVersion);
+    const sameMinor = mm
+      ? rules.find(
+          (r) =>
+            (r.level === "verified" || r.level === "observed") &&
+            majorMinor(r.version) === mm,
+        )
+      : undefined;
+    if (sameMinor) {
+      return {
+        kind,
+        detectedVersion,
+        level: "observed",
+        note: `同主次版本已${sameMinor.level === "verified" ? "验证" : "观测"}（${sameMinor.version} → ${detectedVersion}），建议运行一次测试确认`,
       };
     }
   }

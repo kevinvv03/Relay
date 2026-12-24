@@ -18,8 +18,10 @@ import { AgentsPanel } from "./AgentsPanel";
 import type {
   AgentConnection,
   AgentKind,
+  ApiProtocol,
   DetectedAgent,
   PromptMode,
+  ProviderPreset,
   RoleAccessMode,
   RoleSpec,
 } from "./model";
@@ -45,6 +47,7 @@ export function SettingsModal({
   runtime,
   agents,
   detected,
+  presets,
   roles,
   busy,
   detecting,
@@ -55,6 +58,7 @@ export function SettingsModal({
   onSaveAgent,
   onTestAgent,
   onRemoveAgent,
+  onFetchModels,
   onConfigureRole,
   onResetRole,
   onCreateCustomRole,
@@ -66,6 +70,7 @@ export function SettingsModal({
   runtime: string;
   agents: AgentConnection[];
   detected: DetectedAgent[];
+  presets?: ProviderPreset[];
   roles: RoleSpec[];
   busy: boolean;
   detecting: boolean;
@@ -78,10 +83,17 @@ export function SettingsModal({
     kind: AgentKind;
     endpoint: string;
     model?: string;
+    protocol?: ApiProtocol;
+    models?: string[];
     apiKey?: string;
   }) => Promise<void>;
   onTestAgent: (id: string) => Promise<void>;
   onRemoveAgent: (id: string) => Promise<void>;
+  onFetchModels?: (params: {
+    endpoint: string;
+    protocol: ApiProtocol;
+    apiKey?: string;
+  }) => Promise<{ ok: boolean; models: string[]; error: string }>;
   onConfigureRole: (params: {
     id: string;
     promptMode: PromptMode;
@@ -153,6 +165,7 @@ export function SettingsModal({
               <AgentsPanel
                 agents={agents}
                 detected={detected}
+                presets={presets}
                 busy={busy}
                 detecting={detecting}
                 onDetect={onDetect}
@@ -160,6 +173,7 @@ export function SettingsModal({
                 onSave={onSaveAgent}
                 onTest={onTestAgent}
                 onRemove={onRemoveAgent}
+                onFetchModels={onFetchModels}
               />
             )}
 

@@ -1,0 +1,554 @@
+import { randomUUID } from "node:crypto";
+import { iconForKind } from "./agents.js";
+import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
+import { logError, logInfo } from "./logger.js";
+import { runAntigravityDesktopTurn } from "./nativeAntigravity.js";
+import { runCodexDesktopTurn } from "./nativeCodex.js";
+import type { ApiProtocol } from "./providerPresets.js";
+import {
+  callOpenAiCompatibleStream,
+  type ChatTurnMessage,
+} from "./transports/httpSse.js";
+
+const activeDirectControllers = new Map<string, AbortController>();
+
+interface DirectThreadRow {
+  id: string;
+  title: string;
+  agent_id: string;
+  model: string;
+  system_prompt: string;
+  context_limit: number;
+  last_message_at: string;
+  created_at: string;
+  updated_at: string;
+  agent_name?: string;
+  agent_kind?: string;
+  agent_endpoint?: string;
+  agent_model?: string;
+  agent_protocol?: string;
+  agent_models_json?: string;
+  agent_status?: string;
+}
+
+interface DirectMessageRow {
+  id: string;
+  thread_id: string;
+  role: string;
+  content: string;
+  reasoning: string;
+  status: string;
+  error: string;
+  model_used: string;
+  created_at: string;
+  updated_at: string;
+}
+
+function parseModels(raw: string | undefined, fallback: string | undefined): string[] {
+  const out = new Set<string>();
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const m of parsed) {
+          if (typeof m === "string" && m.trim()) out.add(m.trim());
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  if (fallback?.trim()) out.add(fallback.trim());
+  return Array.from(out);
+}
+
+function rowToThread(r: DirectThreadRow, lastSnippet = ""): Data {
+  const kind = r.agent_kind ?? "";
+  return {
+    id: r.id,
+    title: r.title,
+    agentId: r.agent_id,
+    model: r.model || r.agent_model || "",
+    systemPrompt: r.system_prompt,
+    contextLimit: r.context_limit,
+    lastMessageAt: r.last_message_at || r.updated_at || r.created_at,
+    lastSnippet,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    agentName: r.agent_name ?? "",
+    agentKind: kind,
+    agentStatus: r.agent_status ?? "unavailable",
+    agentProtocol: r.agent_protocol ?? "openai_chat",
+    agentModels: parseModels(r.agent_models_json, r.agent_model),
+    agentIconDataUrl: iconForKind(kind),
+  };
+}
+
+function rowToMessage(r: DirectMessageRow): Data {
+  return {
+    id: r.id,
+    threadId: r.thread_id,
+    role: r.role,
+    content: r.content,
+    reasoning: r.reasoning,
+    status: r.status,
+    error: r.error,
+    modelUsed: r.model_used,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function queryThread(dataDir: string, id: string): DirectThreadRow | undefined {
+  return withDb(dataDir, (db) =>
+    db
+      .prepare(
+        `SELECT t.id, t.title, t.agent_id, t.model, t.system_prompt, t.context_limit,
+                t.last_message_at, t.created_at, t.updated_at,
+                a.name AS agent_name, a.kind AS agent_kind, a.endpoint AS agent_endpoint,
+                a.model AS agent_model, a.protocol AS agent_protocol,
+                a.models_json AS agent_models_json, a.status AS agent_status
+         FROM direct_threads t
+         LEFT JOIN agent_connections a ON a.id = t.agent_id
+         WHERE t.id = ?`,
+      )
+      .get(id),
+  ) as DirectThreadRow | undefined;
+}
+
+export function listDirectThreads(dataDir: string): Data[] {
+  return withDb(dataDir, (db) => {
+    const rows = db
+      .prepare(
+        `SELECT t.id, t.title, t.agent_id, t.model, t.system_prompt, t.context_limit,
+                t.last_message_at, t.created_at, t.updated_at,
+                a.name AS agent_name, a.kind AS agent_kind, a.endpoint AS agent_endpoint,
+                a.model AS agent_model, a.protocol AS agent_protocol,
+                a.models_json AS agent_models_json, a.status AS agent_status
+         FROM direct_threads t
+         LEFT JOIN agent_connections a ON a.id = t.agent_id
+         ORDER BY COALESCE(NULLIF(t.last_message_at, ''), t.created_at) DESC`,
+      )
+      .all() as unknown as DirectThreadRow[];
+
+    const lastStmt = db.prepare(
+      `SELECT content FROM direct_messages WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1`,
+    );
+    return rows.map((r) => {
+      const last = lastStmt.get(r.id) as { content?: string } | undefined;
+      const snippet = (last?.content ?? "").replace(/[#*`>]/g, "").replace(/\s+/g, " ").trim().slice(0, 48);
+      return rowToThread(r, snippet);
+    });
+  });
+}
+
+export function createDirectThread(dataDir: string, params: Data): Data {
+  const agentId = validText(params.agentId, 128).trim();
+  const agent = withDb(dataDir, (db) =>
+    db
+      .prepare("SELECT id, name, model FROM agent_connections WHERE id = ?")
+      .get(agentId),
+  ) as { id: string; name: string; model: string } | undefined;
+  if (!agent) throw new Error("所选 Agent 连接不存在");
+
+  const id = randomUUID().replaceAll("-", "");
+  const model = String(params.model ?? "").trim() || agent.model || "";
+  const title =
+    String(params.title ?? "").trim().slice(0, 80) ||
+    (model ? `${agent.name} · ${model}` : agent.name);
+  const systemPrompt = String(params.systemPrompt ?? "").trim().slice(0, 8000);
+  const contextLimit = Math.max(
+    1,
+    Math.min(100, Number.isFinite(Number(params.contextLimit)) ? Math.floor(Number(params.contextLimit)) : 20),
+  );
+  const now = nowIso();
+
+  withDb(dataDir, (db) => {
+    db.prepare(
+      `INSERT INTO direct_threads
+       (id, title, agent_id, model, system_prompt, context_limit, last_message_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)`,
+    ).run(id, title, agentId, model, systemPrompt, contextLimit, now, now);
+  });
+
+  const saved = queryThread(dataDir, id);
+  return rowToThread(saved!);
+}
+
+export function updateDirectThread(dataDir: string, params: Data): Data {
+  const id = validText(params.id, 128).trim();
+  const existing = queryThread(dataDir, id);
+  if (!existing) throw new Error("私聊会话不存在");
+
+  const title =
+    typeof params.title === "string" && params.title.trim()
+      ? params.title.trim().slice(0, 80)
+      : existing.title;
+  const model =
+    typeof params.model === "string" ? params.model.trim().slice(0, 160) : existing.model;
+  const systemPrompt =
+    typeof params.systemPrompt === "string"
+      ? params.systemPrompt.trim().slice(0, 8000)
+      : existing.system_prompt;
+  const contextLimit =
+    params.contextLimit !== undefined && Number.isFinite(Number(params.contextLimit))
+      ? Math.max(1, Math.min(100, Math.floor(Number(params.contextLimit))))
+      : existing.context_limit;
+
+  withDb(dataDir, (db) => {
+    db.prepare(
+      `UPDATE direct_threads
+       SET title = ?, model = ?, system_prompt = ?, context_limit = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(title, model, systemPrompt, contextLimit, nowIso(), id);
+  });
+  return rowToThread(queryThread(dataDir, id)!);
+}
+
+export function removeDirectThread(dataDir: string, params: Data): Data {
+  const id = validText(params.id, 128).trim();
+  activeDirectControllers.get(id)?.abort();
+  activeDirectControllers.delete(id);
+  withTx(dataDir, (db) => {
+    db.prepare("DELETE FROM direct_messages WHERE thread_id = ?").run(id);
+    db.prepare("DELETE FROM direct_threads WHERE id = ?").run(id);
+  });
+  return { removed: true, id };
+}
+
+export function clearDirectThread(dataDir: string, params: Data): Data {
+  const id = validText(params.id, 128).trim();
+  activeDirectControllers.get(id)?.abort();
+  activeDirectControllers.delete(id);
+  withTx(dataDir, (db) => {
+    db.prepare("DELETE FROM direct_messages WHERE thread_id = ?").run(id);
+    db.prepare("UPDATE direct_threads SET last_message_at = '', updated_at = ? WHERE id = ?").run(
+      nowIso(),
+      id,
+    );
+  });
+  return { cleared: true, id };
+}
+
+export function getDirectState(dataDir: string, threadId: string): Data {
+  const thread = queryThread(dataDir, threadId);
+  if (!thread) throw new Error("私聊会话不存在");
+  const messages = withDb(dataDir, (db) =>
+    db
+      .prepare(
+        `SELECT id, thread_id, role, content, reasoning, status, error, model_used, created_at, updated_at
+         FROM direct_messages WHERE thread_id = ? ORDER BY created_at ASC`,
+      )
+      .all(threadId),
+  ) as unknown as DirectMessageRow[];
+  return {
+    thread: rowToThread(thread),
+    messages: messages.map(rowToMessage),
+    streaming: activeDirectControllers.has(threadId),
+  };
+}
+
+export function recoverStaleDirectRuns(dataDir: string): number {
+  const now = nowIso();
+  return withDb(dataDir, (db) => {
+    const res = db
+      .prepare(
+        `UPDATE direct_messages
+         SET status = 'failed', error = '应用重启前未完成', updated_at = ?
+         WHERE status = 'running'`,
+      )
+      .run(now);
+    return Number(res.changes ?? 0);
+  });
+}
+
+export function abortAllDirectRuns(): number {
+  let count = 0;
+  for (const [, ctrl] of activeDirectControllers) {
+    ctrl.abort();
+    count++;
+  }
+  activeDirectControllers.clear();
+  return count;
+}
+
+function updateAssistantMessage(
+  dataDir: string,
+  msgId: string,
+  patch: {
+    content?: string;
+    reasoning?: string;
+    status?: string;
+    error?: string;
+  },
+): void {
+  const now = nowIso();
+  withDb(dataDir, (db) => {
+    const sets: string[] = ["updated_at = ?"];
+    const args: Array<string> = [now];
+    if (patch.content !== undefined) {
+      sets.push("content = ?");
+      args.push(patch.content);
+    }
+    if (patch.reasoning !== undefined) {
+      sets.push("reasoning = ?");
+      args.push(patch.reasoning);
+    }
+    if (patch.status !== undefined) {
+      sets.push("status = ?");
+      args.push(patch.status);
+    }
+    if (patch.error !== undefined) {
+      sets.push("error = ?");
+      args.push(patch.error);
+    }
+    args.push(msgId);
+    db.prepare(`UPDATE direct_messages SET ${sets.join(", ")} WHERE id = ?`).run(...args);
+  });
+}
+
+function startAssistantGeneration(
+  dataDir: string,
+  thread: DirectThreadRow,
+  secret: string,
+): Data {
+  const threadId = thread.id;
+  if (activeDirectControllers.has(threadId)) {
+    throw new Error("当前会话正在生成中，请先停止");
+  }
+  const model = thread.model || thread.agent_model || "";
+  const assistantId = randomUUID().replaceAll("-", "");
+  const now = nowIso();
+
+  withTx(dataDir, (db) => {
+    db.prepare(
+      `INSERT INTO direct_messages
+       (id, thread_id, role, content, reasoning, status, error, model_used, created_at, updated_at)
+       VALUES (?, ?, 'assistant', '', '', 'running', '', ?, ?, ?)`,
+    ).run(assistantId, threadId, model, now, now);
+    db.prepare(
+      "UPDATE direct_threads SET last_message_at = ?, updated_at = ? WHERE id = ?",
+    ).run(now, now, threadId);
+  });
+
+  const historyRows = withDb(dataDir, (db) =>
+    db
+      .prepare(
+        `SELECT role, content FROM direct_messages
+         WHERE thread_id = ? AND id != ? AND status IN ('sent', 'succeeded') AND content != ''
+         ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(threadId, assistantId, Math.max(2, thread.context_limit * 2)),
+  ) as Array<{ role: string; content: string }>;
+  historyRows.reverse();
+
+  const messages: ChatTurnMessage[] = [];
+  if (thread.system_prompt.trim()) {
+    messages.push({ role: "system", content: thread.system_prompt.trim() });
+  }
+  for (const row of historyRows) {
+    if (row.role === "user" || row.role === "assistant") {
+      messages.push({ role: row.role, content: row.content });
+    }
+  }
+
+  const controller = new AbortController();
+  activeDirectControllers.set(threadId, controller);
+
+  void (async () => {
+    try {
+      let lastFlush = 0;
+      const flushDelta = (text: string, reasoning = "") => {
+        const ts = Date.now();
+        if (ts - lastFlush < 120) return;
+        lastFlush = ts;
+        updateAssistantMessage(dataDir, assistantId, { content: text, reasoning });
+      };
+
+      const kind = thread.agent_kind ?? "";
+      let ok = false;
+      let reply = "";
+      let reasoning = "";
+      let error = "";
+
+      if (kind === "openai_compat") {
+        const protocol: ApiProtocol =
+          thread.agent_protocol === "anthropic_messages"
+            ? "anthropic_messages"
+            : "openai_chat";
+        const res = await callOpenAiCompatibleStream({
+          endpoint: thread.agent_endpoint ?? "",
+          protocol,
+          model,
+          apiKey: secret,
+          messages,
+          signal: controller.signal,
+          onDelta: (t, r) => flushDelta(t, r ?? ""),
+        });
+        ok = res.ok;
+        reply = res.reply;
+        reasoning = res.reasoning ?? "";
+        error = res.error;
+      } else if (kind === "codex_desktop") {
+        const latestUser = messages.filter((m) => m.role === "user").pop()?.content ?? "";
+        const res = await runCodexDesktopTurn({
+          socketPath: thread.agent_endpoint || "",
+          workspacePath: process.cwd(),
+          prompt: latestUser,
+          readOnly: true,
+          ephemeral: false,
+          threadTitle: thread.title,
+          signal: controller.signal,
+          onDelta: (t) => flushDelta(t, ""),
+        });
+        ok = res.ok;
+        reply = res.reply;
+        error = res.error;
+      } else if (kind === "antigravity_desktop") {
+        const latestUser = messages.filter((m) => m.role === "user").pop()?.content ?? "";
+        const res = await runAntigravityDesktopTurn({
+          dataDir,
+          runId: assistantId,
+          conversationId: "",
+          workspacePath: "",
+          title: thread.title,
+          prompt: latestUser,
+          signal: controller.signal,
+          onDelta: (t) => flushDelta(t, ""),
+        });
+        ok = res.ok;
+        reply = res.reply;
+        error = res.error;
+      } else {
+        error = `私聊暂不支持该 Agent 类型：${kind || "未绑定"}`;
+      }
+
+      if (controller.signal.aborted) {
+        updateAssistantMessage(dataDir, assistantId, {
+          status: "cancelled",
+          error: "已停止生成",
+        });
+      } else if (ok) {
+        updateAssistantMessage(dataDir, assistantId, {
+          content: reply,
+          reasoning,
+          status: "succeeded",
+          error: "",
+        });
+        logInfo("direct.reply.ok", { threadId, kind, model }, dataDir);
+      } else {
+        updateAssistantMessage(dataDir, assistantId, {
+          content: reply,
+          reasoning,
+          status: "failed",
+          error: error || "生成失败",
+        });
+        logError("direct.reply.error", { threadId, kind, model, error }, dataDir);
+      }
+    } catch (err) {
+      updateAssistantMessage(dataDir, assistantId, {
+        status: controller.signal.aborted ? "cancelled" : "failed",
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      activeDirectControllers.delete(threadId);
+    }
+  })();
+
+  return { messageId: assistantId, threadId };
+}
+
+export function sendDirectMessage(dataDir: string, params: Data): Data {
+  const threadId = validText(params.threadId, 128).trim();
+  const content = validText(params.content, 32000).trim();
+  const thread = queryThread(dataDir, threadId);
+  if (!thread) throw new Error("私聊会话不存在");
+  if (activeDirectControllers.has(threadId)) {
+    throw new Error("当前会话正在生成中，请先停止");
+  }
+
+  const userMsgId = randomUUID().replaceAll("-", "");
+  const now = nowIso();
+  const isFirstMessage = withDb(dataDir, (db) => {
+    const cnt = db
+      .prepare("SELECT count(*) AS cnt FROM direct_messages WHERE thread_id = ?")
+      .get(threadId) as { cnt: number };
+    return cnt.cnt === 0;
+  });
+
+  withTx(dataDir, (db) => {
+    db.prepare(
+      `INSERT INTO direct_messages
+       (id, thread_id, role, content, reasoning, status, error, model_used, created_at, updated_at)
+       VALUES (?, ?, 'user', ?, '', 'sent', '', '', ?, ?)`,
+    ).run(userMsgId, threadId, content, now, now);
+    if (isFirstMessage && thread.title.includes(" · ")) {
+      const autoTitle = content.replace(/\s+/g, " ").trim().slice(0, 28);
+      if (autoTitle) {
+        db.prepare("UPDATE direct_threads SET title = ?, updated_at = ? WHERE id = ?").run(
+          autoTitle,
+          now,
+          threadId,
+        );
+      }
+    }
+  });
+
+  const secret = String(params._secret ?? "").trim();
+  const started = startAssistantGeneration(dataDir, thread, secret);
+  return { userMessageId: userMsgId, ...started };
+}
+
+export function regenerateDirectMessage(dataDir: string, params: Data): Data {
+  const threadId = validText(params.threadId, 128).trim();
+  const thread = queryThread(dataDir, threadId);
+  if (!thread) throw new Error("私聊会话不存在");
+  if (activeDirectControllers.has(threadId)) {
+    throw new Error("当前会话正在生成中，请先停止");
+  }
+
+  const lastAssistant = withDb(dataDir, (db) =>
+    db
+      .prepare(
+        `SELECT id FROM direct_messages WHERE thread_id = ? AND role = 'assistant'
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(threadId),
+  ) as { id: string } | undefined;
+  if (lastAssistant) {
+    withDb(dataDir, (db) => {
+      db.prepare("DELETE FROM direct_messages WHERE id = ?").run(lastAssistant.id);
+    });
+  }
+  const secret = String(params._secret ?? "").trim();
+  return startAssistantGeneration(dataDir, thread, secret);
+}
+
+export function stopDirectGeneration(dataDir: string, params: Data): Data {
+  const threadId = validText(params.threadId, 128).trim();
+  const ctrl = activeDirectControllers.get(threadId);
+  if (ctrl) {
+    ctrl.abort();
+    activeDirectControllers.delete(threadId);
+  }
+  return { stopped: Boolean(ctrl), threadId };
+}
+
+export function directDispatch(
+  dataDir: string,
+  method: string,
+  params: Data,
+): Data {
+  if (method === "direct.list") return { threads: listDirectThreads(dataDir) };
+  if (method === "direct.create") return { thread: createDirectThread(dataDir, params) };
+  if (method === "direct.update") return { thread: updateDirectThread(dataDir, params) };
+  if (method === "direct.remove") return removeDirectThread(dataDir, params);
+  if (method === "direct.clear") return clearDirectThread(dataDir, params);
+  if (method === "direct.state") {
+    return getDirectState(dataDir, validText(params.threadId, 128).trim());
+  }
+  if (method === "direct.send") return sendDirectMessage(dataDir, params);
+  if (method === "direct.regenerate") return regenerateDirectMessage(dataDir, params);
+  if (method === "direct.stop") return stopDirectGeneration(dataDir, params);
+  throw new Error("不支持的私聊操作");
+}

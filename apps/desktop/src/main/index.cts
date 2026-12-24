@@ -19,6 +19,8 @@ const allowed = new Set([
   "copy.export",
   "workspace.pick",
   "agent.detect",
+  "agent.presets",
+  "agent.fetchModels",
   "agent.list",
   "agent.save",
   "agent.remove",
@@ -42,6 +44,15 @@ const allowed = new Set([
   "chat.pause",
   "chat.resume",
   "chat.accept",
+  "direct.list",
+  "direct.create",
+  "direct.update",
+  "direct.remove",
+  "direct.clear",
+  "direct.state",
+  "direct.send",
+  "direct.regenerate",
+  "direct.stop",
 ]);
 
 function secretsPath() {
@@ -301,15 +312,35 @@ function connect() {
       }
       return callBackend(method, raw, 25000);
     }
-    if (method === "agent.test") {
+    if (method === "agent.test" || method === "agent.fetchModels") {
       const raw =
         params && typeof params === "object"
           ? { ...(params as Record<string, unknown>) }
           : {};
       const id = typeof raw.id === "string" ? raw.id.trim() : "";
       const secret = id ? loadSecret(id) : "";
-      if (secret) raw._secret = secret;
+      if (secret && !raw.apiKey) raw._secret = secret;
       return callBackend(method, raw, 30000);
+    }
+    if (method === "direct.send" || method === "direct.regenerate") {
+      const raw =
+        params && typeof params === "object"
+          ? { ...(params as Record<string, unknown>) }
+          : {};
+      const threadId = typeof raw.threadId === "string" ? raw.threadId.trim() : "";
+      if (threadId) {
+        try {
+          const st = (await callBackend("direct.state", { threadId }, 10000)) as {
+            thread?: { agentId?: string };
+          };
+          const agentId = String(st.thread?.agentId ?? "").trim();
+          const secret = agentId ? loadSecret(agentId) : "";
+          if (secret) raw._secret = secret;
+        } catch {
+          /* backend will report missing thread */
+        }
+      }
+      return callBackend(method, raw, 20000);
     }
     if (method === "agent.remove") {
       const result = await callBackend(method, params, 15000);

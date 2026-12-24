@@ -8,16 +8,20 @@ import {
 } from "./appearance";
 import { AppSidebar, type GroupSummaryMeta } from "./AppSidebar";
 import { formatMessageSnippet } from "./chatUtils";
+import { DirectChat } from "./DirectChat";
 import { GroupChat } from "./GroupChat";
 import { GroupEditor } from "./GroupModal";
 import {
   type AgentConnection,
   type AgentKind,
+  type ApiProtocol,
   type DetectedAgent,
+  type DirectThread,
   type Group,
   type GroupMemberDraft,
   type GroupMessage,
   type PromptMode,
+  type ProviderPreset,
   type RoleAccessMode,
   type RoleSpec,
 } from "./model";
@@ -57,16 +61,162 @@ function Modal({
   );
 }
 
+function NewDirectModal({
+  agents,
+  busy,
+  onManageAgents,
+  onCancel,
+  onCreate,
+}: {
+  agents: AgentConnection[];
+  busy: boolean;
+  onManageAgents: () => void;
+  onCancel: () => void;
+  onCreate: (params: {
+    agentId: string;
+    model?: string;
+    title?: string;
+    systemPrompt?: string;
+  }) => Promise<void>;
+}) {
+  const [agentId, setAgentId] = useState(agents[0]?.id ?? "");
+  const selectedAgent = agents.find((a) => a.id === agentId);
+  const availableModels =
+    selectedAgent?.models && selectedAgent.models.length > 0
+      ? selectedAgent.models
+      : selectedAgent?.model
+        ? [selectedAgent.model]
+        : [];
+  const [model, setModel] = useState(availableModels[0] ?? "");
+  const [title, setTitle] = useState("");
+  const [systemPrompt, setSystemPrompt] = useState("");
+
+  useEffect(() => {
+    const nextAgent = agents.find((a) => a.id === agentId);
+    const list =
+      nextAgent?.models && nextAgent.models.length > 0
+        ? nextAgent.models
+        : nextAgent?.model
+          ? [nextAgent.model]
+          : [];
+    setModel(list[0] ?? "");
+  }, [agentId, agents]);
+
+  if (agents.length === 0) {
+    return (
+      <div className="empty-box">
+        <small>尚未连接任何 Agent 或 API 服务商</small>
+        <div className="actions">
+          <button onClick={onCancel}>取消</button>
+          <button className="primary" onClick={onManageAgents}>
+            去添加 API / Agent
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="group-editor">
+      <label>
+        选择 AI 服务商 / Agent
+        <select
+          aria-label="选择私聊对象"
+          value={agentId}
+          onChange={(e) => setAgentId(e.target.value)}
+        >
+          {agents.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+              {a.kind === "openai_compat"
+                ? a.protocol === "anthropic_messages"
+                  ? "（Anthropic 兼容）"
+                  : "（OpenAI 兼容）"
+                : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      {selectedAgent?.kind === "openai_compat" && (
+        <label>
+          模型
+          {availableModels.length > 0 ? (
+            <select
+              aria-label="选择模型"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+            >
+              {availableModels.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              aria-label="输入模型"
+              value={model}
+              placeholder="例如 deepseek-chat"
+              onChange={(e) => setModel(e.target.value)}
+            />
+          )}
+        </label>
+      )}
+
+      <label>
+        会话标题（可选，默认随首条消息生成）
+        <input
+          value={title}
+          placeholder="例如：代码重构咨询"
+          onChange={(e) => setTitle(e.target.value)}
+        />
+      </label>
+
+      <label>
+        系统提示词（可选）
+        <textarea
+          rows={2}
+          value={systemPrompt}
+          placeholder="例如：请用中文简洁回答，代码示例使用 TypeScript。"
+          onChange={(e) => setSystemPrompt(e.target.value)}
+        />
+      </label>
+
+      <div className="actions">
+        <button onClick={onCancel}>取消</button>
+        <button
+          className="primary"
+          disabled={busy || !agentId}
+          onClick={() =>
+            void onCreate({
+              agentId,
+              model: model.trim() || undefined,
+              title: title.trim() || undefined,
+              systemPrompt: systemPrompt.trim() || undefined,
+            })
+          }
+        >
+          开始私聊
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   const [runtime, connect] = useState("");
   const [agents, setAgents] = useState<AgentConnection[]>([]);
+  const [presets, setPresets] = useState<ProviderPreset[]>([]);
   const [detected, setDetected] = useState<DetectedAgent[]>([]);
   const [roles, setRoles] = useState<RoleSpec[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
+  const [directThreads, setDirectThreads] = useState<DirectThread[]>([]);
   const [groupSummaries, setGroupSummaries] = useState<
     Record<string, GroupSummaryMeta>
   >({});
   const [activeGroup, setActiveGroup] = useState<Group>();
+  const [activeDirect, setActiveDirect] = useState<DirectThread>();
   const [busy, setBusy] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
@@ -102,13 +252,21 @@ export function App() {
     return () => mq.removeEventListener("change", onChange);
   }, [appearance]);
 
+  const qLower = query.trim().toLowerCase();
   const filteredGroups = groups.filter((g) => {
-    const q = query.trim().toLowerCase();
-    if (!q) return true;
+    if (!qLower) return true;
     return (
-      g.name.toLowerCase().includes(q) ||
-      g.workspacePath.toLowerCase().includes(q) ||
-      g.members.some((m) => m.displayName.toLowerCase().includes(q))
+      g.name.toLowerCase().includes(qLower) ||
+      g.workspacePath.toLowerCase().includes(qLower) ||
+      g.members.some((m) => m.displayName.toLowerCase().includes(qLower))
+    );
+  });
+  const filteredDirectThreads = directThreads.filter((dm) => {
+    if (!qLower) return true;
+    return (
+      dm.title.toLowerCase().includes(qLower) ||
+      dm.agentName.toLowerCase().includes(qLower) ||
+      dm.model.toLowerCase().includes(qLower)
     );
   });
 
@@ -121,6 +279,14 @@ export function App() {
     setAgents(result.agents);
     return result.agents;
   };
+  const loadPresets = async () => {
+    try {
+      const result = await window.relay.listPresets();
+      setPresets(result.presets);
+    } catch {
+      /* fallback presets inside AgentsPanel */
+    }
+  };
   const loadRoles = async () => {
     const result = await window.relay.listRoles();
     setRoles(result.roles);
@@ -131,13 +297,25 @@ export function App() {
     setGroups(result.groups);
     return result.groups;
   };
+  const loadDirectThreads = async () => {
+    try {
+      const result = await window.relay.listDirectThreads();
+      setDirectThreads(result.threads);
+      return result.threads;
+    } catch {
+      return [];
+    }
+  };
 
   const handleMessagesChange = useCallback(
     (groupId: string, messages: GroupMessage[]) => {
       const last = messages[messages.length - 1];
       if (!last) return;
-      const group = groups.find((g) => g.id === groupId);
-      const member = group?.members.find((m) => m.id === last.memberId);
+      const owner = groups.find((g) => g.id === groupId);
+      const currentMember =
+        last.senderKind === "agent"
+          ? owner?.members.find((m) => m.id === last.memberId)
+          : undefined;
       setGroupSummaries((prev) => ({
         ...prev,
         [groupId]: {
@@ -145,7 +323,7 @@ export function App() {
             last.senderKind === "user"
               ? "我"
               : last.senderKind === "agent"
-                ? member?.displayName || last.memberName
+                ? currentMember?.displayName || last.memberName
                 : "",
           lastSnippet: formatMessageSnippet(last),
           lastAt: last.createdAt,
@@ -154,6 +332,13 @@ export function App() {
     },
     [groups],
   );
+
+  const handleDirectUpdated = useCallback((next: DirectThread) => {
+    setActiveDirect((prev) => (prev?.id === next.id ? next : prev));
+    setDirectThreads((prev) =>
+      prev.map((item) => (item.id === next.id ? { ...item, ...next } : item)),
+    );
+  }, []);
 
   async function attempt(fn: () => Promise<void>) {
     if (busy) return;
@@ -169,6 +354,14 @@ export function App() {
 
   function pickGroup(group?: Group) {
     setActiveGroup(group);
+    setActiveDirect(undefined);
+    slide("");
+    open("");
+  }
+
+  function pickDirect(thread?: DirectThread) {
+    setActiveDirect(thread);
+    setActiveGroup(undefined);
     slide("");
     open("");
   }
@@ -177,6 +370,7 @@ export function App() {
     setSettingsTab(tab);
     if (tab === "agents") {
       void loadAgents();
+      void loadPresets();
     }
     open("settings");
     slide("");
@@ -187,9 +381,14 @@ export function App() {
       const st = await window.relay.status();
       connect(st.runtime || (st.python ? `python-${st.python}` : ""));
       await loadAgents();
+      await loadPresets();
       await loadRoles();
-      const loadedGroups = await loadGroups();
+      const [loadedGroups, loadedDirects] = await Promise.all([
+        loadGroups(),
+        loadDirectThreads(),
+      ]);
       if (loadedGroups[0]) setActiveGroup(loadedGroups[0]);
+      else if (loadedDirects[0]) setActiveDirect(loadedDirects[0]);
       for (const g of loadedGroups) {
         try {
           const state = await window.relay.chatState(g.id);
@@ -209,7 +408,7 @@ export function App() {
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [handleMessagesChange]);
+  }, []);
 
   useEffect(() => {
     if (toast) {
@@ -226,20 +425,38 @@ export function App() {
         groups={groups}
         filteredGroups={filteredGroups}
         groupSummaries={groupSummaries}
+        directThreads={filteredDirectThreads}
         activeGroupId={activeGroup?.id}
+        activeDirectId={activeDirect?.id}
         query={query}
         onQueryChange={search}
         runtime={runtime}
         busy={busy}
         onPickGroup={(g) => pickGroup(g)}
+        onPickDirect={(dm) => pickDirect(dm)}
         onCreateGroup={() => open("group-create")}
+        onCreateDirect={() => open("direct-create")}
         onOpenSettings={() => openSettings("agents")}
         onCloseMobile={() => slide("")}
         searchBoxRef={searchBox}
       />
 
       <div className="center">
-        {activeGroup ? (
+        {activeDirect ? (
+          <DirectChat
+            thread={activeDirect}
+            onOpenNav={() => slide("left")}
+            onThreadUpdated={handleDirectUpdated}
+            onDeleted={() => {
+              void attempt(async () => {
+                const remaining = await loadDirectThreads();
+                if (remaining[0]) pickDirect(remaining[0]);
+                else pickGroup(groups[0]);
+              });
+            }}
+            onNotify={notify}
+          />
+        ) : activeGroup ? (
           <GroupChat
             group={activeGroup}
             busy={busy}
@@ -269,8 +486,8 @@ export function App() {
               <span className="eyebrow">AI COLLABORATION</span>
               <h2>创建你的第一个协作群聊</h2>
               <p className="welcome-desc">
-                接入本机 Codex、Antigravity 或 OpenAI 兼容
-                API，分配角色后通过 @ 与自动交接协作完成研发任务。
+                接入本机 Codex、Antigravity 或 DeepSeek / OpenAI / Anthropic /
+                自定义中转 API，开启独立私聊或群聊协作。
               </p>
               <div className="welcome-actions">
                 <button
@@ -280,6 +497,13 @@ export function App() {
                 >
                   <Plus size={16} />
                   新建群聊
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() => open("direct-create")}
+                >
+                  <MessageSquare size={15} />
+                  新建私聊
                 </button>
                 <button
                   disabled={busy}
@@ -300,12 +524,16 @@ export function App() {
           activeTab={settingsTab}
           onTabChange={(tab) => {
             setSettingsTab(tab);
-            if (tab === "agents") void loadAgents();
+            if (tab === "agents") {
+              void loadAgents();
+              void loadPresets();
+            }
           }}
           onClose={() => open("")}
           runtime={runtime}
           agents={agents}
           detected={detected}
+          presets={presets.length > 0 ? presets : undefined}
           roles={roles}
           busy={busy}
           detecting={detecting}
@@ -340,25 +568,26 @@ export function App() {
             kind: AgentKind;
             endpoint: string;
             model?: string;
+            protocol?: ApiProtocol;
+            models?: string[];
             apiKey?: string;
           }) =>
             attempt(async () => {
               await window.relay.saveAgent(params);
               await loadAgents();
               await loadGroups();
+              await loadDirectThreads();
               notify("已保存 Agent 连接");
             })
           }
+          onFetchModels={(params) => window.relay.fetchModels(params)}
           onTestAgent={(id) =>
             attempt(async () => {
               const res = await window.relay.testAgent(id);
               await loadAgents();
               await loadGroups();
-              notify(
-                res.agent.status === "available"
-                  ? "连接可用"
-                  : res.agent.detail || "连接检查完成",
-              );
+              await loadDirectThreads();
+              notify(res.agent.detail || "连接检查完成");
             })
           }
           onRemoveAgent={(id) =>
@@ -413,7 +642,8 @@ export function App() {
 
       {(modal === "group-create" ||
         modal === "group-edit" ||
-        modal === "group-remove") && (
+        modal === "group-remove" ||
+        modal === "direct-create") && (
         <Modal
           wide={modal === "group-create" || modal === "group-edit"}
           title={
@@ -421,11 +651,26 @@ export function App() {
               "group-create": "创建协作群聊",
               "group-edit": "编辑群聊与成员",
               "group-remove": "删除协作群聊",
+              "direct-create": "新建独立私聊",
             }[modal] || ""
           }
           close={() => open("")}
         >
-          {modal === "group-create" || modal === "group-edit" ? (
+          {modal === "direct-create" ? (
+            <NewDirectModal
+              agents={agents}
+              busy={busy}
+              onManageAgents={() => openSettings("agents")}
+              onCancel={() => open("")}
+              onCreate={(params) =>
+                attempt(async () => {
+                  const res = await window.relay.createDirectThread(params);
+                  await loadDirectThreads();
+                  pickDirect(res.thread);
+                })
+              }
+            />
+          ) : modal === "group-create" || modal === "group-edit" ? (
             <GroupEditor
               initial={modal === "group-edit" ? activeGroup : undefined}
               agents={agents}

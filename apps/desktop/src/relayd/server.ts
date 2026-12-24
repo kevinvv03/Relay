@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { agentDispatch } from "./agents.js";
 import { chatDispatch } from "./chat.js";
 import { ensureDataDir, type Data } from "./db.js";
+import { directDispatch } from "./direct.js";
 import { groupDispatch } from "./groups.js";
 import { logError, logInfo, readRecentLogs } from "./logger.js";
 import { roleDispatch } from "./roles.js";
@@ -32,6 +33,8 @@ export async function dispatch(
       result = await agentDispatch(dataDir, method, params);
     } else if (method.startsWith("chat.")) {
       result = chatDispatch(dataDir, method, params);
+    } else if (method.startsWith("direct.")) {
+      result = directDispatch(dataDir, method, params);
     } else if (method.startsWith("role.")) {
       result = roleDispatch(dataDir, method, params);
     } else if (method.startsWith("group.")) {
@@ -39,7 +42,7 @@ export async function dispatch(
     } else {
       result = workspaceDispatch(dataDir, method, params);
     }
-    if (method !== "chat.state") {
+    if (method !== "chat.state" && method !== "direct.state") {
       logInfo("rpc.ok", { method, durationMs: Date.now() - startedAt }, dataDir);
     }
     return result;

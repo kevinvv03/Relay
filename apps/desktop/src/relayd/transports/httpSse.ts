@@ -1,124 +1,623 @@
+import {
+  buildAnthropicMessagesUrl,
+  buildChatCompletionsUrl,
+  buildModelsUrl,
+  type ApiProtocol,
+} from "../providerPresets.js";
+
+export interface ChatTurnMessage {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
 export interface HttpSseChatOptions {
   endpoint: string;
+  protocol?: ApiProtocol;
   model: string;
   apiKey: string;
-  prompt: string;
-  systemPrompt: string;
+  prompt?: string;
+  systemPrompt?: string;
+  messages?: ChatTurnMessage[];
+  temperature?: number;
+  maxTokens?: number;
   signal: AbortSignal;
-  onDelta?: (fullText: string) => void;
+  onDelta?: (fullText: string, fullReasoning?: string) => void;
   idleTimeoutMs?: number;
+  maxRetries?: number;
 }
 
 export interface HttpSseResult {
   ok: boolean;
   reply: string;
+  reasoning?: string;
   error: string;
 }
 
+export interface ProviderProbeResult {
+  status: "available" | "needs_login" | "unavailable" | "error";
+  detail: string;
+  models: string[];
+  steps: Array<{
+    name: "models" | "chat";
+    ok: boolean;
+    detail: string;
+  }>;
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504;
+}
+
+function extractRequestId(headers: Headers): string {
+  const raw =
+    headers.get("x-request-id") ||
+    headers.get("request-id") ||
+    headers.get("openai-request-id") ||
+    "";
+  return raw.trim().slice(0, 48);
+}
+
+function formatUpstreamError(
+  status: number,
+  rawText: string,
+  headers?: Headers,
+): string {
+  let msg = rawText.trim().slice(0, 260);
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: { message?: unknown; code?: unknown; type?: unknown } | string;
+      message?: unknown;
+    };
+    if (typeof parsed.error === "string") {
+      msg = parsed.error.slice(0, 260);
+    } else if (parsed.error && typeof parsed.error === "object") {
+      const code = parsed.error.code ?? parsed.error.type ?? "";
+      const body =
+        typeof parsed.error.message === "string" ? parsed.error.message : "";
+      msg = [code, body].filter(Boolean).join(": ").slice(0, 260) || msg;
+    } else if (typeof parsed.message === "string") {
+      msg = parsed.message.slice(0, 260);
+    }
+  } catch {
+    /* keep raw slice */
+  }
+  const reqId = headers ? extractRequestId(headers) : "";
+  return `HTTP ${status}：${msg || "请求失败"}${reqId ? ` (request_id=${reqId})` : ""}`;
+}
+
+async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+}
+
+function buildMessages(opts: HttpSseChatOptions): ChatTurnMessage[] {
+  if (opts.messages && opts.messages.length > 0) {
+    return opts.messages;
+  }
+  const out: ChatTurnMessage[] = [];
+  if (opts.systemPrompt?.trim()) {
+    out.push({ role: "system", content: opts.systemPrompt });
+  }
+  out.push({ role: "user", content: opts.prompt ?? "" });
+  return out;
+}
+
 /**
- * Reusable OpenAI-compatible HTTP + SSE streaming transport with idle timeout
- * reset and automatic fallback to plain JSON responses.
+ * Unified OpenAI-compatible & Anthropic-compatible HTTP + SSE streaming transport.
+ * Single source of truth for group chat, direct chat, model fetching, and probes:
+ * - Smart Base URL normalization (no duplicate `/v1` or `//`).
+ * - Multi-turn `messages[]` support.
+ * - DeepSeek `reasoning_content` extraction.
+ * - HTTP 200 SSE embedded `{"error": ...}` detection.
+ * - Bounded pre-first-token retry on 429 / 5xx / network glitches.
  */
 export async function callOpenAiCompatibleStream(
   opts: HttpSseChatOptions,
 ): Promise<HttpSseResult> {
+  if (opts.protocol === "anthropic_messages") {
+    return callAnthropicMessagesStream(opts);
+  }
+
   const idleTimeoutMs = opts.idleTimeoutMs ?? 90_000;
-  const controller = new AbortController();
-  const onParentAbort = () => controller.abort();
-  opts.signal.addEventListener("abort", onParentAbort, { once: true });
-  let timer = setTimeout(() => controller.abort(), idleTimeoutMs);
-  const bumpTimer = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => controller.abort(), idleTimeoutMs);
+  const maxRetries = opts.maxRetries ?? 2;
+  const url = buildChatCompletionsUrl(opts.endpoint);
+  const messages = buildMessages(opts);
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
   };
-  try {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
+  if (opts.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    opts.signal.addEventListener("abort", onParentAbort, { once: true });
+    let timer = setTimeout(() => controller.abort(), idleTimeoutMs);
+    const bumpTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), idleTimeoutMs);
     };
-    if (opts.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
-    const res = await fetch(
-      `${opts.endpoint.replace(/\/+$/, "")}/chat/completions`,
-      {
+    try {
+      const payload: Record<string, unknown> = {
+        model: opts.model,
+        stream: Boolean(opts.onDelta),
+        messages,
+      };
+      if (typeof opts.temperature === "number") {
+        payload.temperature = opts.temperature;
+      } else {
+        payload.temperature = 0.2;
+      }
+      if (typeof opts.maxTokens === "number" && opts.maxTokens > 0) {
+        payload.max_tokens = opts.maxTokens;
+      }
+
+      const res = await fetch(url, {
         method: "POST",
         headers,
-        body: JSON.stringify({
-          model: opts.model,
-          stream: Boolean(opts.onDelta),
-          messages: [
-            { role: "system", content: opts.systemPrompt },
-            { role: "user", content: opts.prompt },
-          ],
-          temperature: 0.2,
-        }),
+        body: JSON.stringify(payload),
         signal: controller.signal,
-      },
-    );
-    const contentType = res.headers.get("content-type") ?? "";
-    if (!res.ok) {
+      });
+      const contentType = res.headers.get("content-type") ?? "";
+      if (!res.ok) {
+        const rawText = await res.text();
+        if (isRetryableStatus(res.status) && attempt < maxRetries && !opts.signal.aborted) {
+          await sleepWithAbort(400 * 2 ** attempt, opts.signal);
+          continue;
+        }
+        return {
+          ok: false,
+          reply: "",
+          error: formatUpstreamError(res.status, rawText, res.headers),
+        };
+      }
+      if (contentType.includes("text/event-stream") && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        let full = "";
+        let reasoning = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          bumpTimer();
+          buf += decoder.decode(value, { stream: true });
+          let nl = buf.indexOf("\n");
+          while (nl >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            nl = buf.indexOf("\n");
+            if (!line.startsWith("data:")) continue;
+            const dataPayload = line.slice(5).trim();
+            if (!dataPayload || dataPayload === "[DONE]") continue;
+            try {
+              const chunk = JSON.parse(dataPayload) as {
+                error?: { message?: unknown; code?: unknown } | string;
+                choices?: Array<{
+                  delta?: { content?: unknown; reasoning_content?: unknown };
+                }>;
+              };
+              if (chunk.error) {
+                const errText =
+                  typeof chunk.error === "string"
+                    ? chunk.error
+                    : String(chunk.error.message ?? chunk.error.code ?? "上游流错误");
+                return {
+                  ok: false,
+                  reply: full.trim(),
+                  reasoning: reasoning.trim() || undefined,
+                  error: `上游流式错误：${errText.slice(0, 260)}`,
+                };
+              }
+              const delta = chunk.choices?.[0]?.delta;
+              const reasonPiece = delta?.reasoning_content;
+              const piece = delta?.content;
+              let changed = false;
+              if (typeof reasonPiece === "string" && reasonPiece) {
+                reasoning += reasonPiece;
+                changed = true;
+              }
+              if (typeof piece === "string" && piece) {
+                full += piece;
+                changed = true;
+              }
+              if (changed) {
+                opts.onDelta?.(full, reasoning);
+              }
+            } catch {
+              /* ignore malformed sse chunk */
+            }
+          }
+        }
+        if (!full.trim()) {
+          return {
+            ok: false,
+            reply: "",
+            reasoning: reasoning.trim() || undefined,
+            error: "API 流式响应缺少有效内容",
+          };
+        }
+        return {
+          ok: true,
+          reply: full.trim(),
+          reasoning: reasoning.trim() || undefined,
+          error: "",
+        };
+      }
       const rawText = await res.text();
+      const body = JSON.parse(rawText) as {
+        error?: { message?: unknown } | string;
+        choices?: Array<{
+          message?: { content?: unknown; reasoning_content?: unknown };
+        }>;
+      };
+      if (body.error) {
+        return {
+          ok: false,
+          reply: "",
+          error: formatUpstreamError(res.status, rawText, res.headers),
+        };
+      }
+      const msg = body.choices?.[0]?.message;
+      const content = String(msg?.content ?? "").trim();
+      const reasoning = String(msg?.reasoning_content ?? "").trim();
+      if (!content) {
+        return { ok: false, reply: "", error: "API 响应缺少有效内容" };
+      }
+      return {
+        ok: true,
+        reply: content,
+        reasoning: reasoning || undefined,
+        error: "",
+      };
+    } catch (err) {
+      if (opts.signal.aborted) {
+        return { ok: false, reply: "", error: "任务已被用户终止" };
+      }
+      if (attempt < maxRetries) {
+        await sleepWithAbort(400 * 2 ** attempt, opts.signal);
+        continue;
+      }
       return {
         ok: false,
         reply: "",
-        error: `HTTP ${res.status}：${rawText.slice(0, 300)}`,
+        error: `API 请求失败：${err instanceof Error ? err.message : String(err)}`,
       };
+    } finally {
+      clearTimeout(timer);
+      opts.signal.removeEventListener("abort", onParentAbort);
     }
-    if (contentType.includes("text/event-stream") && res.body) {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      let full = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        bumpTimer();
-        buf += decoder.decode(value, { stream: true });
-        let nl = buf.indexOf("\n");
-        while (nl >= 0) {
-          const line = buf.slice(0, nl).trim();
-          buf = buf.slice(nl + 1);
-          nl = buf.indexOf("\n");
-          if (!line.startsWith("data:")) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === "[DONE]") continue;
-          try {
-            const chunk = JSON.parse(payload) as {
-              choices?: Array<{ delta?: { content?: unknown } }>;
-            };
-            const piece = chunk.choices?.[0]?.delta?.content;
-            if (typeof piece === "string" && piece) {
-              full += piece;
-              opts.onDelta?.(full);
+  }
+  return { ok: false, reply: "", error: "API 请求重试耗尽" };
+}
+
+export async function callAnthropicMessagesStream(
+  opts: HttpSseChatOptions,
+): Promise<HttpSseResult> {
+  const idleTimeoutMs = opts.idleTimeoutMs ?? 90_000;
+  const maxRetries = opts.maxRetries ?? 2;
+  const url = buildAnthropicMessagesUrl(opts.endpoint);
+  const allMessages = buildMessages(opts);
+  const systemText = allMessages
+    .filter((m) => m.role === "system")
+    .map((m) => m.content)
+    .join("\n\n")
+    .trim();
+  const chatMessages = allMessages
+    .filter((m) => m.role !== "system")
+    .map((m) => ({ role: m.role, content: m.content }));
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "anthropic-version": "2023-06-01",
+  };
+  if (opts.apiKey) headers["x-api-key"] = opts.apiKey;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    opts.signal.addEventListener("abort", onParentAbort, { once: true });
+    let timer = setTimeout(() => controller.abort(), idleTimeoutMs);
+    const bumpTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), idleTimeoutMs);
+    };
+    try {
+      const payload: Record<string, unknown> = {
+        model: opts.model,
+        max_tokens: opts.maxTokens && opts.maxTokens > 0 ? opts.maxTokens : 4096,
+        stream: Boolean(opts.onDelta),
+        messages: chatMessages,
+      };
+      if (systemText) payload.system = systemText;
+      if (typeof opts.temperature === "number") {
+        payload.temperature = opts.temperature;
+      }
+
+      const res = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      const contentType = res.headers.get("content-type") ?? "";
+      if (!res.ok) {
+        const rawText = await res.text();
+        if (isRetryableStatus(res.status) && attempt < maxRetries && !opts.signal.aborted) {
+          await sleepWithAbort(400 * 2 ** attempt, opts.signal);
+          continue;
+        }
+        return {
+          ok: false,
+          reply: "",
+          error: formatUpstreamError(res.status, rawText, res.headers),
+        };
+      }
+      if (contentType.includes("text/event-stream") && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        let full = "";
+        let reasoning = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          bumpTimer();
+          buf += decoder.decode(value, { stream: true });
+          let nl = buf.indexOf("\n");
+          while (nl >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            nl = buf.indexOf("\n");
+            if (!line.startsWith("data:")) continue;
+            const dataPayload = line.slice(5).trim();
+            if (!dataPayload) continue;
+            try {
+              const ev = JSON.parse(dataPayload) as {
+                type?: string;
+                error?: { message?: unknown };
+                delta?: { type?: string; text?: unknown; thinking?: unknown };
+              };
+              if (ev.type === "error" || ev.error) {
+                return {
+                  ok: false,
+                  reply: full.trim(),
+                  reasoning: reasoning.trim() || undefined,
+                  error: `上游流式错误：${String(ev.error?.message ?? "未知错误").slice(0, 260)}`,
+                };
+              }
+              if (ev.type === "content_block_delta" && ev.delta) {
+                if (typeof ev.delta.thinking === "string" && ev.delta.thinking) {
+                  reasoning += ev.delta.thinking;
+                  opts.onDelta?.(full, reasoning);
+                } else if (typeof ev.delta.text === "string" && ev.delta.text) {
+                  full += ev.delta.text;
+                  opts.onDelta?.(full, reasoning);
+                }
+              }
+            } catch {
+              /* ignore malformed chunk */
             }
-          } catch {
-            /* ignore malformed sse chunk */
           }
         }
+        if (!full.trim()) {
+          return { ok: false, reply: "", error: "Anthropic 流式响应缺少有效内容" };
+        }
+        return {
+          ok: true,
+          reply: full.trim(),
+          reasoning: reasoning.trim() || undefined,
+          error: "",
+        };
       }
-      if (!full.trim()) {
-        return { ok: false, reply: "", error: "API 流式响应缺少有效内容" };
+      const rawText = await res.text();
+      const body = JSON.parse(rawText) as {
+        content?: Array<{ type?: string; text?: unknown; thinking?: unknown }>;
+      };
+      const textParts: string[] = [];
+      const thinkingParts: string[] = [];
+      for (const block of body.content ?? []) {
+        if (block.type === "text" && typeof block.text === "string") {
+          textParts.push(block.text);
+        } else if (block.type === "thinking" && typeof block.thinking === "string") {
+          thinkingParts.push(block.thinking);
+        }
       }
-      return { ok: true, reply: full.trim(), error: "" };
+      const content = textParts.join("").trim();
+      if (!content) {
+        return { ok: false, reply: "", error: "Anthropic 响应缺少有效内容" };
+      }
+      return {
+        ok: true,
+        reply: content,
+        reasoning: thinkingParts.join("").trim() || undefined,
+        error: "",
+      };
+    } catch (err) {
+      if (opts.signal.aborted) {
+        return { ok: false, reply: "", error: "任务已被用户终止" };
+      }
+      if (attempt < maxRetries) {
+        await sleepWithAbort(400 * 2 ** attempt, opts.signal);
+        continue;
+      }
+      return {
+        ok: false,
+        reply: "",
+        error: `API 请求失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    } finally {
+      clearTimeout(timer);
+      opts.signal.removeEventListener("abort", onParentAbort);
     }
+  }
+  return { ok: false, reply: "", error: "API 请求重试耗尽" };
+}
+
+export async function fetchProviderModels(opts: {
+  endpoint: string;
+  protocol?: ApiProtocol;
+  apiKey: string;
+  timeoutMs?: number;
+}): Promise<{ ok: boolean; models: string[]; status?: number; error: string }> {
+  const protocol = opts.protocol ?? "openai_chat";
+  const url = buildModelsUrl(opts.endpoint, protocol);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 12_000);
+  try {
+    const headers: Record<string, string> = {};
+    if (protocol === "anthropic_messages") {
+      headers["anthropic-version"] = "2023-06-01";
+      if (opts.apiKey) headers["x-api-key"] = opts.apiKey;
+    } else if (opts.apiKey) {
+      headers.Authorization = `Bearer ${opts.apiKey}`;
+    }
+    const res = await fetch(url, {
+      method: "GET",
+      headers,
+      signal: controller.signal,
+    });
     const rawText = await res.text();
-    const body = JSON.parse(rawText) as {
-      choices?: Array<{ message?: { content?: unknown } }>;
+    if (!res.ok) {
+      return {
+        ok: false,
+        models: [],
+        status: res.status,
+        error: formatUpstreamError(res.status, rawText, res.headers),
+      };
+    }
+    const parsed = JSON.parse(rawText) as {
+      data?: Array<{ id?: unknown }>;
+      models?: Array<{ id?: unknown; name?: unknown }>;
     };
-    const content = String(body.choices?.[0]?.message?.content ?? "").trim();
-    if (!content) {
-      return { ok: false, reply: "", error: "API 响应缺少有效内容" };
+    const ids = new Set<string>();
+    for (const item of parsed.data ?? []) {
+      if (typeof item?.id === "string" && item.id.trim()) ids.add(item.id.trim());
     }
-    return { ok: true, reply: content, error: "" };
+    for (const item of parsed.models ?? []) {
+      const candidate =
+        typeof item?.id === "string"
+          ? item.id
+          : typeof item?.name === "string"
+            ? item.name
+            : "";
+      if (candidate.trim()) ids.add(candidate.trim());
+    }
+    return { ok: true, models: Array.from(ids).sort(), status: res.status, error: "" };
   } catch (err) {
-    if (opts.signal.aborted) {
-      return { ok: false, reply: "", error: "任务已被用户终止" };
-    }
     return {
       ok: false,
-      reply: "",
-      error: `API 请求失败：${err instanceof Error ? err.message : String(err)}`,
+      models: [],
+      error: `拉取模型失败：${err instanceof Error ? err.message : String(err)}`,
     };
   } finally {
     clearTimeout(timer);
-    opts.signal.removeEventListener("abort", onParentAbort);
+  }
+}
+
+/**
+ * Layered self-test probe (Doctor):
+ * Step 1: GET /models (fast, zero token cost)
+ * Step 2: Fallback minimal chat echo only if /models fails with non-auth error or model check is requested
+ */
+export async function probeProviderConnection(opts: {
+  endpoint: string;
+  protocol?: ApiProtocol;
+  model: string;
+  apiKey: string;
+}): Promise<ProviderProbeResult> {
+  const steps: ProviderProbeResult["steps"] = [];
+  const modelsRes = await fetchProviderModels({
+    endpoint: opts.endpoint,
+    protocol: opts.protocol,
+    apiKey: opts.apiKey,
+    timeoutMs: 12_000,
+  });
+
+  if (modelsRes.ok) {
+    steps.push({
+      name: "models",
+      ok: true,
+      detail: `已拉取 ${modelsRes.models.length} 个模型`,
+    });
+    return {
+      status: "available",
+      detail: `连通正常 · 检测到 ${modelsRes.models.length} 个模型`,
+      models: modelsRes.models,
+      steps,
+    };
+  }
+
+  steps.push({
+    name: "models",
+    ok: false,
+    detail: modelsRes.error,
+  });
+
+  if (modelsRes.status === 401 || modelsRes.status === 403) {
+    return {
+      status: "needs_login",
+      detail: modelsRes.error,
+      models: [],
+      steps,
+    };
+  }
+
+  // Some custom relays disable /models — fallback to minimal chat echo
+  if (!opts.model.trim()) {
+    return {
+      status: "error",
+      detail: modelsRes.error,
+      models: [],
+      steps,
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const chatRes = await callOpenAiCompatibleStream({
+      endpoint: opts.endpoint,
+      protocol: opts.protocol,
+      model: opts.model,
+      apiKey: opts.apiKey,
+      prompt: "Reply with OK only.",
+      maxTokens: 32,
+      temperature: 0,
+      maxRetries: 0,
+      signal: controller.signal,
+    });
+    if (chatRes.ok) {
+      steps.push({
+        name: "chat",
+        ok: true,
+        detail: `${opts.model} 响应正常`,
+      });
+      return {
+        status: "available",
+        detail: `连通正常（${opts.model} 回声通过）`,
+        models: [],
+        steps,
+      };
+    }
+    steps.push({ name: "chat", ok: false, detail: chatRes.error });
+    const isAuth = /HTTP 401|HTTP 403/.test(chatRes.error);
+    return {
+      status: isAuth ? "needs_login" : "error",
+      detail: chatRes.error,
+      models: [],
+      steps,
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }

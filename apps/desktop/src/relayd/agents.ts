@@ -14,6 +14,15 @@ import {
   inspectCodexDesktop,
   startCodexDaemon,
 } from "./nativeCodex.js";
+import {
+  normalizeProviderBaseUrl,
+  PROVIDER_PRESETS,
+  type ApiProtocol,
+} from "./providerPresets.js";
+import {
+  fetchProviderModels,
+  probeProviderConnection,
+} from "./transports/httpSse.js";
 
 const VALID_KINDS = new Set([
   "codex_desktop",
@@ -21,6 +30,11 @@ const VALID_KINDS = new Set([
   "antigravity_desktop",
   "antigravity_cli",
   "openai_compat",
+]);
+
+const VALID_PROTOCOLS = new Set<ApiProtocol>([
+  "openai_chat",
+  "anthropic_messages",
 ]);
 
 const iconCache = new Map<string, string>();
@@ -186,24 +200,49 @@ export async function detectLocalAgents(): Promise<Data[]> {
   ];
 }
 
+function parseModelsJson(raw: string | undefined, fallbackModel: string): string[] {
+  const out = new Set<string>();
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === "string" && item.trim()) out.add(item.trim());
+        }
+      }
+    } catch {
+      /* ignore corrupt models_json */
+    }
+  }
+  if (fallbackModel.trim()) out.add(fallbackModel.trim());
+  return Array.from(out);
+}
+
 function rowToAgent(r: {
   id: string;
   name: string;
   kind: string;
   endpoint: string;
   model: string;
+  protocol?: string;
+  models_json?: string;
   has_secret: number;
   status: string;
   detail: string;
   checked_at: string;
   created_at: string;
 }): Data {
+  const protocol = VALID_PROTOCOLS.has(r.protocol as ApiProtocol)
+    ? (r.protocol as ApiProtocol)
+    : "openai_chat";
   return {
     id: r.id,
     name: r.name,
     kind: r.kind,
     endpoint: r.endpoint,
     model: r.model,
+    protocol,
+    models: parseModelsJson(r.models_json, r.model),
     hasSecret: Boolean(r.has_secret),
     status: r.status,
     detail: r.detail,
@@ -217,7 +256,7 @@ export function listAgents(dataDir: string): Data[] {
   return withDb(dataDir, (db) => {
     const rows = db
       .prepare(
-        `SELECT id, name, kind, endpoint, model, has_secret, status, detail, checked_at, created_at
+        `SELECT id, name, kind, endpoint, model, protocol, models_json, has_secret, status, detail, checked_at, created_at
          FROM agent_connections ORDER BY created_at ASC`,
       )
       .all() as Array<Parameters<typeof rowToAgent>[0]>;
@@ -230,7 +269,23 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
   if (!VALID_KINDS.has(kind)) throw new Error("不支持的 Agent 类型");
   const name = validText(params.name, 120).trim();
   let endpoint = String(params.endpoint ?? "").trim();
-  const model = String(params.model ?? "").trim().slice(0, 160);
+  const protocol: ApiProtocol = VALID_PROTOCOLS.has(params.protocol as ApiProtocol)
+    ? (params.protocol as ApiProtocol)
+    : "openai_chat";
+  let model = String(params.model ?? "").trim().slice(0, 160);
+  const modelsInput = Array.isArray(params.models)
+    ? Array.from(
+        new Set(
+          params.models
+            .map((m) => String(m ?? "").trim().slice(0, 160))
+            .filter(Boolean),
+        ),
+      )
+    : [];
+  if (!model && modelsInput.length > 0) model = modelsInput[0]!;
+  if (model && !modelsInput.includes(model)) modelsInput.unshift(model);
+  const modelsJson = JSON.stringify(modelsInput);
+
   const id = String(params.id ?? "").trim() || randomUUID().replaceAll("-", "");
   let status = "unverified";
   let detail = "已保存配置，请点击测试验证";
@@ -239,8 +294,9 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
     if (!endpoint.startsWith("http://") && !endpoint.startsWith("https://")) {
       throw new Error("API 地址必须以 http:// 或 https:// 开头");
     }
-    endpoint = endpoint.replace(/\/+$/, "");
-    if (!model) throw new Error("请填写模型名称");
+    const normalized = normalizeProviderBaseUrl(endpoint, protocol);
+    endpoint = normalized.locked ? `${normalized.baseUrl}#` : normalized.baseUrl;
+    if (!model) throw new Error("请填写至少一个模型名称");
   } else if (kind === "codex_desktop") {
     const info = await inspectCodexDesktop(endpoint || defaultCodexSocket());
     endpoint = String(info.endpoint);
@@ -279,13 +335,37 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
     const hasSecret =
       "hasSecret" in params ? (params.hasSecret ? 1 : 0) : (existing?.has_secret ?? 0);
     db.prepare(
-      `INSERT OR REPLACE INTO agent_connections
-       (id, name, kind, endpoint, model, has_secret, status, detail, checked_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, name, kind, endpoint, model, hasSecret, status, detail, now, existing?.created_at ?? now);
+      `INSERT INTO agent_connections
+       (id, name, kind, endpoint, model, protocol, models_json, has_secret, status, detail, checked_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         name = excluded.name,
+         kind = excluded.kind,
+         endpoint = excluded.endpoint,
+         model = excluded.model,
+         protocol = excluded.protocol,
+         models_json = excluded.models_json,
+         has_secret = excluded.has_secret,
+         status = excluded.status,
+         detail = excluded.detail,
+         checked_at = excluded.checked_at`,
+    ).run(
+      id,
+      name,
+      kind,
+      endpoint,
+      model,
+      protocol,
+      modelsJson,
+      hasSecret,
+      status,
+      detail,
+      now,
+      existing?.created_at ?? now,
+    );
     const saved = db
       .prepare(
-        `SELECT id, name, kind, endpoint, model, has_secret, status, detail, checked_at, created_at
+        `SELECT id, name, kind, endpoint, model, protocol, models_json, has_secret, status, detail, checked_at, created_at
          FROM agent_connections WHERE id = ?`,
       )
       .get(id) as Parameters<typeof rowToAgent>[0];
@@ -302,48 +382,16 @@ export function removeAgent(dataDir: string, params: Data): Data {
     if (used.cnt > 0) {
       throw new Error(`该 Agent 正被 ${used.cnt} 个群成员使用，请先解除绑定`);
     }
+    const usedDm = db
+      .prepare("SELECT count(*) AS cnt FROM direct_threads WHERE agent_id = ?")
+      .get(id) as { cnt: number };
+    if (usedDm.cnt > 0) {
+      throw new Error(`该 Agent 正被 ${usedDm.cnt} 个私聊会话使用，请先删除对应私聊`);
+    }
     const info = db.prepare("DELETE FROM agent_connections WHERE id = ?").run(id);
     if (info.changes === 0) throw new Error("找不到该 Agent 连接");
   });
   return { removed: true, id };
-}
-
-async function testOpenAiCompat(
-  endpoint: string,
-  model: string,
-  apiKey: string,
-): Promise<{ status: string; detail: string }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
-  try {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    const res = await fetch(`${endpoint.replace(/\/+$/, "")}/chat/completions`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model,
-        messages: [{ role: "user", content: "Reply with OK only." }],
-        max_tokens: 16,
-        temperature: 0,
-      }),
-      signal: controller.signal,
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      if (res.status === 401) return { status: "needs_login", detail: `HTTP 401 · 认证失败` };
-      if (res.status === 429) return { status: "error", detail: `HTTP 429 · 限流或额度不足` };
-      return { status: "error", detail: `HTTP ${res.status} · ${text.slice(0, 160)}` };
-    }
-    return { status: "available", detail: `HTTP ${res.status} · ${model} 响应正常` };
-  } catch (err) {
-    return {
-      status: "unavailable",
-      detail: `连接失败：${err instanceof Error ? err.message : String(err)}`,
-    };
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 export async function testAgent(dataDir: string, params: Data): Promise<Data> {
@@ -352,15 +400,22 @@ export async function testAgent(dataDir: string, params: Data): Promise<Data> {
   const row = withDb(dataDir, (db) =>
     db
       .prepare(
-        `SELECT id, name, kind, endpoint, model, has_secret, status, detail, checked_at, created_at
+        `SELECT id, name, kind, endpoint, model, protocol, models_json, has_secret, status, detail, checked_at, created_at
          FROM agent_connections WHERE id = ?`,
       )
       .get(id),
   ) as Parameters<typeof rowToAgent>[0] | undefined;
   if (!row) throw new Error("找不到该 Agent 连接");
 
+  const protocol: ApiProtocol = VALID_PROTOCOLS.has(row.protocol as ApiProtocol)
+    ? (row.protocol as ApiProtocol)
+    : "openai_chat";
+
   let status = "unavailable";
   let detail = "";
+  let modelsJson = row.models_json ?? "[]";
+  let steps: Array<{ name: string; ok: boolean; detail: string }> | undefined;
+
   if (row.kind === "codex_desktop") {
     const info = await inspectCodexDesktop(row.endpoint);
     status = String(info.status);
@@ -380,20 +435,39 @@ export async function testAgent(dataDir: string, params: Data): Promise<Data> {
       ? probeAgyCli(bin)
       : { status: "unavailable", detail: "未找到 agy" });
   } else {
-    ({ status, detail } = await testOpenAiCompat(row.endpoint, row.model, secret));
+    const probe = await probeProviderConnection({
+      endpoint: row.endpoint,
+      protocol,
+      model: row.model,
+      apiKey: secret,
+    });
+    status = probe.status;
+    detail = probe.detail;
+    steps = probe.steps;
+    if (probe.models.length > 0) {
+      const merged = Array.from(
+        new Set([
+          ...parseModelsJson(row.models_json, row.model),
+          ...probe.models,
+        ]),
+      );
+      modelsJson = JSON.stringify(merged);
+    }
   }
 
   return withDb(dataDir, (db) => {
     db.prepare(
-      "UPDATE agent_connections SET status = ?, detail = ?, checked_at = ? WHERE id = ?",
-    ).run(status, detail, nowIso(), id);
+      "UPDATE agent_connections SET status = ?, detail = ?, models_json = ?, checked_at = ? WHERE id = ?",
+    ).run(status, detail, modelsJson, nowIso(), id);
     const updated = db
       .prepare(
-        `SELECT id, name, kind, endpoint, model, has_secret, status, detail, checked_at, created_at
+        `SELECT id, name, kind, endpoint, model, protocol, models_json, has_secret, status, detail, checked_at, created_at
          FROM agent_connections WHERE id = ?`,
       )
       .get(id) as Parameters<typeof rowToAgent>[0];
-    return rowToAgent(updated);
+    const result = rowToAgent(updated);
+    if (steps) result.steps = steps;
+    return result;
   });
 }
 
@@ -402,6 +476,17 @@ export async function agentDispatch(
   method: string,
   params: Data,
 ): Promise<Data> {
+  if (method === "agent.presets") {
+    return { presets: PROVIDER_PRESETS };
+  }
+  if (method === "agent.fetchModels") {
+    const endpoint = validText(params.endpoint, 512).trim();
+    const protocol: ApiProtocol = VALID_PROTOCOLS.has(params.protocol as ApiProtocol)
+      ? (params.protocol as ApiProtocol)
+      : "openai_chat";
+    const apiKey = String(params.apiKey ?? params._secret ?? "").trim();
+    return await fetchProviderModels({ endpoint, protocol, apiKey });
+  }
   if (method === "agent.detect") {
     const detected = await detectLocalAgents();
     logInfo(
