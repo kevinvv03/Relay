@@ -6,6 +6,7 @@ import {
   Moon,
   RotateCcw,
   ShieldCheck,
+  Smartphone,
   Sun,
   Upload,
   UserCircle2,
@@ -28,6 +29,7 @@ import type {
   RoleAccessMode,
   RoleSpec,
 } from "./model";
+import { RemoteControlPanel } from "./RemoteControlPanel";
 import { RolesPanel } from "./RolesPanel";
 import {
   AVATAR_PRESETS,
@@ -36,7 +38,13 @@ import {
   type UserProfile,
 } from "./userProfile";
 
-export type SettingsTab = "agents" | "roles" | "profile" | "appearance" | "about";
+export type SettingsTab =
+  | "agents"
+  | "roles"
+  | "profile"
+  | "remote"
+  | "appearance"
+  | "about";
 
 const NAV_ITEMS: {
   id: SettingsTab;
@@ -46,6 +54,7 @@ const NAV_ITEMS: {
   { id: "agents", label: "Agent 连接", icon: Zap },
   { id: "roles", label: "角色与提示词", icon: ShieldCheck },
   { id: "profile", label: "个人资料", icon: UserCircle2 },
+  { id: "remote", label: "手机远程控制", icon: Smartphone },
   { id: "appearance", label: "外观与主题", icon: Sun },
   { id: "about", label: "通用与说明", icon: Info },
 ];
@@ -322,6 +331,8 @@ export function SettingsModal({
                 </div>
               </div>
             )}
+
+            {activeTab === "remote" && <RemoteControlPanel onNotify={onNotify} />}
 
             {activeTab === "appearance" && (
               <div className="settings-section">

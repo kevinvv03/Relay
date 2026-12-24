@@ -217,6 +217,14 @@ export function ensureSchema(db: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_direct_messages_thread
       ON direct_messages (thread_id, created_at);
+    CREATE TABLE IF NOT EXISTS remote_devices (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL DEFAULT '',
+      revoked_at TEXT NOT NULL DEFAULT ''
+    );
   `);
 
   const memberCols = getTableColumns(db, "group_members");

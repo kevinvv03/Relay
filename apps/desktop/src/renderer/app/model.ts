@@ -439,6 +439,43 @@ declare global {
       }): Promise<{ userMessageId: string; messageId: string; threadId: string }>;
       directRegenerate(threadId: string): Promise<{ messageId: string; threadId: string }>;
       directStop(threadId: string): Promise<{ stopped: boolean; threadId: string }>;
+      remoteStatus(): Promise<{
+        enabled: boolean;
+        host: string;
+        port: number;
+        lanIp: string;
+        url: string;
+        pendingPair: { code: string; expiresAt: string; qrPayload: string } | null;
+        devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt: string }>;
+        allowlist: string[];
+      }>;
+      remoteStart(params: { allowLan?: boolean; port?: number }): Promise<{
+        enabled: boolean;
+        host: string;
+        port: number;
+        lanIp: string;
+        url: string;
+        pendingPair: { code: string; expiresAt: string; qrPayload: string } | null;
+        devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt: string }>;
+        allowlist: string[];
+      }>;
+      remoteStop(): Promise<{
+        enabled: boolean;
+        host: string;
+        port: number;
+        lanIp: string;
+        url: string;
+        pendingPair: { code: string; expiresAt: string; qrPayload: string } | null;
+        devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt: string }>;
+        allowlist: string[];
+      }>;
+      remoteCreatePairCode(): Promise<{
+        code: string;
+        expiresAt: string;
+        url: string;
+        qrPayload: string;
+      }>;
+      remoteRevokeDevice(id: string): Promise<{ revoked: boolean; id: string }>;
     };
   }
 }
