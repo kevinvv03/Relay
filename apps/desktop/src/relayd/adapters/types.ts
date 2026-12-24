@@ -3,6 +3,10 @@ export type AgentKind =
   | "codex_cli"
   | "antigravity_desktop"
   | "antigravity_cli"
+  | "zcode_desktop"
+  | "zcode_cli"
+  | "deepseek_desktop"
+  | "deepseek_cli"
   | "openai_compat";
 
 export type CompatibilityLevel = "verified" | "observed" | "unverified" | "blocked";

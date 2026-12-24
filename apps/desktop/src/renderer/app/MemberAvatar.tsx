@@ -72,9 +72,15 @@ export function MemberAvatar({
         <span className="agent-avatar-fallback" aria-hidden="true">
           {kind === "openai_compat" ? (
             <Globe size={iconSize} />
-          ) : kind === "codex_cli" || kind === "antigravity_cli" ? (
+          ) : kind === "codex_cli" ||
+            kind === "antigravity_cli" ||
+            kind === "zcode_cli" ||
+            kind === "deepseek_cli" ? (
             <Terminal size={iconSize} />
-          ) : kind === "codex_desktop" || kind === "antigravity_desktop" ? (
+          ) : kind === "codex_desktop" ||
+            kind === "antigravity_desktop" ||
+            kind === "zcode_desktop" ||
+            kind === "deepseek_desktop" ? (
             <Cpu size={iconSize} />
           ) : (
             name.slice(0, 1)

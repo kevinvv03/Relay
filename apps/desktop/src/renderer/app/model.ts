@@ -48,6 +48,10 @@ export type AgentKind =
   | "codex_cli"
   | "antigravity_desktop"
   | "antigravity_cli"
+  | "zcode_desktop"
+  | "zcode_cli"
+  | "deepseek_desktop"
+  | "deepseek_cli"
   | "openai_compat";
 export type AgentStatus =
   | "available"
@@ -64,6 +68,10 @@ export const agentKindLabels: Record<AgentKind, string> = {
   codex_cli: "Codex CLI",
   antigravity_desktop: "Antigravity 原生应用",
   antigravity_cli: "Antigravity CLI",
+  zcode_desktop: "ZCode 原生应用",
+  zcode_cli: "ZCode CLI",
+  deepseek_desktop: "DeepSeek Harness 原生应用",
+  deepseek_cli: "DeepSeek Harness CLI",
   openai_compat: "OpenAI 兼容 API",
 };
 

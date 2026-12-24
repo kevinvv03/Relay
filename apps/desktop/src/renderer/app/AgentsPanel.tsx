@@ -163,7 +163,10 @@ function AgentIcon({
     <span className="agent-icon-fallback">
       {kind === "openai_compat" ? (
         <Globe size={16} />
-      ) : kind === "codex_cli" || kind === "antigravity_cli" ? (
+      ) : kind === "codex_cli" ||
+        kind === "antigravity_cli" ||
+        kind === "zcode_cli" ||
+        kind === "deepseek_cli" ? (
         <Terminal size={16} />
       ) : (
         <Cpu size={16} />
@@ -375,6 +378,12 @@ export function AgentsPanel({
                   else if (next === "antigravity_desktop")
                     setEndpoint("/Applications/Antigravity.app");
                   else if (next === "antigravity_cli") setEndpoint("agy");
+                  else if (next === "zcode_desktop")
+                    setEndpoint("/Applications/ZCode.app");
+                  else if (next === "zcode_cli") setEndpoint("zcode");
+                  else if (next === "deepseek_desktop")
+                    setEndpoint("/Applications/DeepSeek Harness.app");
+                  else if (next === "deepseek_cli") setEndpoint("dsh");
                   else setEndpoint("https://api.deepseek.com/v1");
                 }}
               >
@@ -383,6 +392,10 @@ export function AgentsPanel({
                 <option value="codex_cli">Codex CLI</option>
                 <option value="antigravity_desktop">Antigravity 原生应用</option>
                 <option value="antigravity_cli">Antigravity CLI</option>
+                <option value="zcode_desktop">ZCode 原生应用</option>
+                <option value="zcode_cli">ZCode CLI</option>
+                <option value="deepseek_desktop">DeepSeek Harness 原生应用</option>
+                <option value="deepseek_cli">DeepSeek Harness CLI</option>
               </select>
             </label>
 
@@ -428,7 +441,9 @@ export function AgentsPanel({
               ? "Base URL（末尾加 # 可禁止自动补 /v1）"
               : kind === "codex_desktop"
                 ? "Socket 路径"
-                : kind === "antigravity_desktop"
+                : kind === "antigravity_desktop" ||
+                    kind === "zcode_desktop" ||
+                    kind === "deepseek_desktop"
                   ? "应用路径"
                   : "CLI 路径"}
             <input
