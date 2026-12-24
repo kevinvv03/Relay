@@ -244,6 +244,8 @@ declare global {
   interface Window {
     relay: {
       status(): Promise<{ runtime?: string; python?: string; mode?: string; transport?: string }>;
+      getLogs(limit?: number): Promise<{ path: string; entries: Array<{ ts: string; level: string; event: string; data?: Record<string, unknown> }> }>;
+      openLogsDir(): Promise<{ path: string; ok: boolean; error: string }>;
       remove(id: string, revision: number): Promise<void>;
       list(): Promise<{ tasks: Row[] }>;
       get(id: string, index: number): Promise<Task>;
