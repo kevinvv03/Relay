@@ -555,6 +555,8 @@ export function GroupChat({
                       memberId={m.id}
                       name={m.displayName}
                       role={m.role}
+                      iconDataUrl={m.agentIconDataUrl}
+                      kind={m.agentKind}
                       size={40}
                       presence={mapAgentStatusToPresence(m.agentStatus)}
                       showPresence
@@ -691,6 +693,8 @@ export function GroupChat({
                             memberId={msg.memberId}
                             name={msg.memberName}
                             role={msg.role}
+                            iconDataUrl={member?.agentIconDataUrl}
+                            kind={member?.agentKind}
                             size={38}
                             presence={presence}
                             showPresence
