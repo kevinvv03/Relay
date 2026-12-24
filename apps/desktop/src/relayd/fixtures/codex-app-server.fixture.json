@@ -1,0 +1,16 @@
+{
+  "fixture": "codex-app-server",
+  "codexVersion": "0.180.0",
+  "thread": {
+    "id": "thr_native_fixture_001",
+    "turns": [
+      {
+        "id": "turn_1",
+        "items": [
+          { "type": "userMessage", "content": [{ "text": "ping" }] },
+          { "type": "agentMessage", "text": "RELAY_NATIVE_E2E_OK" }
+        ]
+      }
+    ]
+  }
+}
