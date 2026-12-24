@@ -21,6 +21,7 @@ import {
   type DetectedAgent,
   type ProviderPreset,
 } from "./model";
+import { ProviderBrandAvatar, resolveProviderBrand } from "./providerIcons";
 
 const FALLBACK_PRESETS: ProviderPreset[] = [
   {
@@ -143,21 +144,29 @@ function AgentIcon({
   kind,
   iconDataUrl,
   name,
+  endpoint,
 }: {
   kind: AgentKind;
   iconDataUrl?: string;
   name: string;
+  endpoint?: string;
 }) {
   if (iconDataUrl) {
     return (
       <img className="agent-icon-img" src={iconDataUrl} alt={name} />
     );
   }
+  if (kind === "openai_compat" && resolveProviderBrand(endpoint, name) !== null) {
+    return <ProviderBrandAvatar endpoint={endpoint} name={name} size={34} />;
+  }
   return (
     <span className="agent-icon-fallback">
       {kind === "openai_compat" ? (
         <Globe size={16} />
-      ) : kind === "codex_cli" || kind === "antigravity_cli" ? (
+      ) : kind === "codex_cli" ||
+        kind === "antigravity_cli" ||
+        kind === "zcode_cli" ||
+        kind === "deepseek_cli" ? (
         <Terminal size={16} />
       ) : (
         <Cpu size={16} />
@@ -343,7 +352,10 @@ export function AgentsPanel({
                   title={p.hint}
                   onClick={() => applyPreset(p)}
                 >
-                  {p.label}
+                  {p.id !== "custom" && (
+                    <ProviderBrandAvatar endpoint={p.baseUrl} name={p.label} size={16} />
+                  )}
+                  <span>{p.label}</span>
                 </button>
               ))}
             </div>
@@ -366,6 +378,12 @@ export function AgentsPanel({
                   else if (next === "antigravity_desktop")
                     setEndpoint("/Applications/Antigravity.app");
                   else if (next === "antigravity_cli") setEndpoint("agy");
+                  else if (next === "zcode_desktop")
+                    setEndpoint("/Applications/ZCode.app");
+                  else if (next === "zcode_cli") setEndpoint("zcode");
+                  else if (next === "deepseek_desktop")
+                    setEndpoint("/Applications/DeepSeek Harness.app");
+                  else if (next === "deepseek_cli") setEndpoint("dsh");
                   else setEndpoint("https://api.deepseek.com/v1");
                 }}
               >
@@ -374,6 +392,10 @@ export function AgentsPanel({
                 <option value="codex_cli">Codex CLI</option>
                 <option value="antigravity_desktop">Antigravity 原生应用</option>
                 <option value="antigravity_cli">Antigravity CLI</option>
+                <option value="zcode_desktop">ZCode 原生应用</option>
+                <option value="zcode_cli">ZCode CLI</option>
+                <option value="deepseek_desktop">DeepSeek Harness 原生应用</option>
+                <option value="deepseek_cli">DeepSeek Harness CLI</option>
               </select>
             </label>
 
@@ -419,7 +441,9 @@ export function AgentsPanel({
               ? "Base URL（末尾加 # 可禁止自动补 /v1）"
               : kind === "codex_desktop"
                 ? "Socket 路径"
-                : kind === "antigravity_desktop"
+                : kind === "antigravity_desktop" ||
+                    kind === "zcode_desktop" ||
+                    kind === "deepseek_desktop"
                   ? "应用路径"
                   : "CLI 路径"}
             <input
@@ -538,6 +562,7 @@ export function AgentsPanel({
                     kind={agent.kind}
                     iconDataUrl={agent.iconDataUrl}
                     name={agent.name}
+                    endpoint={agent.endpoint}
                   />
                   <div className="agent-card-body">
                     <div className="row">
@@ -594,6 +619,7 @@ export function AgentsPanel({
                     kind={item.kind}
                     iconDataUrl={item.iconDataUrl}
                     name={item.name}
+                    endpoint={item.endpoint}
                   />
                   <div className="agent-card-body">
                     <div className="row">

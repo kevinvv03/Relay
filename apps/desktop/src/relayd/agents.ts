@@ -15,6 +15,14 @@ import {
   startCodexDaemon,
 } from "./nativeCodex.js";
 import {
+  inspectDeepseekDesktop,
+  probeDeepseekCli,
+} from "./nativeDeepseek.js";
+import {
+  inspectZcodeDesktop,
+  probeZcodeCli,
+} from "./nativeZcode.js";
+import {
   normalizeProviderBaseUrl,
   PROVIDER_PRESETS,
   type ApiProtocol,
@@ -29,6 +37,10 @@ const VALID_KINDS = new Set([
   "codex_cli",
   "antigravity_desktop",
   "antigravity_cli",
+  "zcode_desktop",
+  "zcode_cli",
+  "deepseek_desktop",
+  "deepseek_cli",
   "openai_compat",
 ]);
 
@@ -42,6 +54,20 @@ const iconCache = new Map<string, string>();
 function extractAppIconDataUrl(appPath: string): string {
   if (!existsSync(appPath)) return "";
   if (iconCache.has(appPath)) return iconCache.get(appPath) ?? "";
+  const directPng = join(appPath, "Contents/Resources/icon.png");
+  if (existsSync(directPng)) {
+    try {
+      const buf = readFileSync(directPng);
+      // Use direct PNG when compact (<= 512 KB) to avoid spawning sips.
+      if (buf.length > 0 && buf.length <= 512 * 1024) {
+        const url = `data:image/png;base64,${buf.toString("base64")}`;
+        iconCache.set(appPath, url);
+        return url;
+      }
+    } catch {
+      /* fall through to icns extraction */
+    }
+  }
   try {
     const plist = join(appPath, "Contents/Info.plist");
     let iconName = execFileSync("defaults", ["read", plist, "CFBundleIconFile"], {
@@ -92,7 +118,14 @@ export function iconForKind(kind: string): string {
         ]
       : kind === "antigravity_desktop" || kind === "antigravity_cli"
         ? ["/Applications/Antigravity.app", join(homedir(), "Applications/Antigravity.app")]
-        : [];
+        : kind === "zcode_desktop" || kind === "zcode_cli"
+          ? ["/Applications/ZCode.app", join(homedir(), "Applications/ZCode.app")]
+          : kind === "deepseek_desktop" || kind === "deepseek_cli"
+            ? [
+                "/Applications/DeepSeek Harness.app",
+                join(homedir(), "Applications/DeepSeek Harness.app"),
+              ]
+            : [];
   for (const app of candidates) {
     if (existsSync(app)) return extractAppIconDataUrl(app);
   }
@@ -141,6 +174,16 @@ export async function detectLocalAgents(): Promise<Data[]> {
   const agyCli = agyBin
     ? probeAgyCli(agyBin)
     : { status: "unavailable", detail: "未在 PATH 找到 agy" };
+  const zcInfo = inspectZcodeDesktop();
+  const zcBin = findBinary("zcode");
+  const zcCli = zcBin
+    ? probeZcodeCli(zcBin)
+    : { status: "unavailable", detail: "未在 PATH 找到 zcode" };
+  const dsInfo = inspectDeepseekDesktop();
+  const dshBin = findBinary("dsh");
+  const dsCli = dshBin
+    ? probeDeepseekCli(dshBin)
+    : { status: "unavailable", detail: "未在 PATH 找到 dsh" };
 
   return [
     {
@@ -196,6 +239,60 @@ export async function detectLocalAgents(): Promise<Data[]> {
       iconDataUrl: iconForKind("antigravity_cli"),
       capabilities: getAgentManifest("antigravity_cli").capabilities,
       compatibility: checkAgentCompatibility("antigravity_cli", agyCli.detail),
+    },
+    {
+      kind: "zcode_desktop",
+      mode: "native",
+      name: "ZCode 原生应用",
+      endpoint: String(zcInfo.endpoint),
+      model: "",
+      status: String(zcInfo.status),
+      detail: String(zcInfo.detail),
+      found: Boolean((zcInfo.diagnostics as Data)?.appInstalled),
+      iconDataUrl: iconForKind("zcode_desktop"),
+      diagnostics: zcInfo.diagnostics,
+      capabilities: getAgentManifest("zcode_desktop").capabilities,
+      compatibility: checkAgentCompatibility("zcode_desktop", String(zcInfo.detail ?? "")),
+    },
+    {
+      kind: "zcode_cli",
+      mode: "cli",
+      name: "ZCode CLI",
+      endpoint: zcBin ?? "zcode",
+      model: "",
+      status: zcCli.status,
+      detail: zcCli.detail,
+      found: Boolean(zcBin),
+      iconDataUrl: iconForKind("zcode_cli"),
+      capabilities: getAgentManifest("zcode_cli").capabilities,
+      compatibility: checkAgentCompatibility("zcode_cli", zcCli.detail),
+    },
+    {
+      kind: "deepseek_desktop",
+      mode: "native",
+      name: "DeepSeek Harness 原生应用",
+      endpoint: String(dsInfo.endpoint),
+      model: "",
+      status: String(dsInfo.status),
+      detail: String(dsInfo.detail),
+      found: Boolean((dsInfo.diagnostics as Data)?.appInstalled),
+      iconDataUrl: iconForKind("deepseek_desktop"),
+      diagnostics: dsInfo.diagnostics,
+      capabilities: getAgentManifest("deepseek_desktop").capabilities,
+      compatibility: checkAgentCompatibility("deepseek_desktop", String(dsInfo.detail ?? "")),
+    },
+    {
+      kind: "deepseek_cli",
+      mode: "cli",
+      name: "DeepSeek Harness CLI",
+      endpoint: dshBin ?? "dsh",
+      model: "",
+      status: dsCli.status,
+      detail: dsCli.detail,
+      found: Boolean(dshBin),
+      iconDataUrl: iconForKind("deepseek_cli"),
+      capabilities: getAgentManifest("deepseek_cli").capabilities,
+      compatibility: checkAgentCompatibility("deepseek_cli", dsCli.detail),
     },
   ];
 }
@@ -316,6 +413,22 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
       status = "unavailable";
       detail = `未找到 ${endpoint || "codex"}`;
     }
+  } else if (kind === "zcode_desktop") {
+    const info = inspectZcodeDesktop(endpoint || undefined);
+    endpoint = String(info.endpoint);
+    status = String(info.status);
+    detail = String(info.detail);
+  } else if (kind === "zcode_cli") {
+    endpoint = endpoint || "zcode";
+    ({ status, detail } = probeZcodeCli(endpoint));
+  } else if (kind === "deepseek_desktop") {
+    const info = inspectDeepseekDesktop(endpoint || undefined);
+    endpoint = String(info.endpoint);
+    status = String(info.status);
+    detail = String(info.detail);
+  } else if (kind === "deepseek_cli") {
+    endpoint = endpoint || "dsh";
+    ({ status, detail } = probeDeepseekCli(endpoint));
   } else {
     const bin = findBinary(endpoint || "agy");
     if (bin) {
@@ -434,6 +547,18 @@ export async function testAgent(dataDir: string, params: Data): Promise<Data> {
     ({ status, detail } = bin
       ? probeAgyCli(bin)
       : { status: "unavailable", detail: "未找到 agy" });
+  } else if (row.kind === "zcode_desktop") {
+    const info = inspectZcodeDesktop(row.endpoint);
+    status = String(info.status);
+    detail = String(info.detail);
+  } else if (row.kind === "zcode_cli") {
+    ({ status, detail } = probeZcodeCli(row.endpoint || "zcode"));
+  } else if (row.kind === "deepseek_desktop") {
+    const info = inspectDeepseekDesktop(row.endpoint);
+    status = String(info.status);
+    detail = String(info.detail);
+  } else if (row.kind === "deepseek_cli") {
+    ({ status, detail } = probeDeepseekCli(row.endpoint || "dsh"));
   } else {
     const probe = await probeProviderConnection({
       endpoint: row.endpoint,

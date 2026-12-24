@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Menu, MessageSquare, Plus, Settings, X } from "lucide-react";
+import { Menu, MessageSquare, PanelLeft, Plus, Settings, X } from "lucide-react";
 import {
   applyAppearance,
   loadAppearance,
@@ -26,6 +26,22 @@ import {
   type RoleSpec,
 } from "./model";
 import { SettingsModal, type SettingsTab } from "./SettingsModal";
+import {
+  loadUserProfile,
+  saveUserProfile,
+  type UserProfile,
+} from "./userProfile";
+
+const SIDEBAR_HIDDEN_KEY = "relay.sidebar_hidden.v1";
+
+function loadSidebarHidden(): boolean {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return false;
+    return window.localStorage.getItem(SIDEBAR_HIDDEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 function Modal({
   title,
@@ -222,6 +238,27 @@ export function App() {
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
     loadAppearance(),
   );
+  const [userProfile, setUserProfile] = useState<UserProfile>(() =>
+    loadUserProfile(),
+  );
+  const [sidebarHidden, setSidebarHidden] = useState<boolean>(() =>
+    loadSidebarHidden(),
+  );
+  const toggleSidebar = useCallback(() => {
+    setSidebarHidden((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage?.setItem(SIDEBAR_HIDDEN_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
+  const updateUserProfile = useCallback((next: UserProfile) => {
+    setUserProfile(next);
+    saveUserProfile(next);
+  }, []);
   const updateAppearance = (patch: Partial<AppearanceSettings>) => {
     setAppearance((prev) => {
       const next = { ...prev, ...patch };
@@ -402,8 +439,18 @@ export function App() {
       if (e.key === "Escape") slide("");
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setSidebarHidden(false);
+        try {
+          window.localStorage?.setItem(SIDEBAR_HIDDEN_KEY, "0");
+        } catch {
+          /* ignore */
+        }
         slide("left");
         requestAnimationFrame(() => searchBox.current?.focus());
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
       }
     };
     window.addEventListener("keydown", key);
@@ -418,7 +465,9 @@ export function App() {
   }, [toast]);
 
   return (
-    <main className={"shell " + drawer}>
+    <main
+      className={`shell ${drawer} ${sidebarHidden ? "sidebar-hidden" : ""}`.trim()}
+    >
       <div className="veil" onClick={() => slide("")} />
 
       <AppSidebar
@@ -432,10 +481,24 @@ export function App() {
         onQueryChange={search}
         runtime={runtime}
         busy={busy}
+        userProfile={userProfile}
         onPickGroup={(g) => pickGroup(g)}
         onPickDirect={(dm) => pickDirect(dm)}
+        onPinGroup={(g, pinned) => {
+          void attempt(async () => {
+            await window.relay.pinGroup(g.id, pinned);
+            await loadGroups();
+          });
+        }}
+        onPinDirect={(dm, pinned) => {
+          void attempt(async () => {
+            await window.relay.pinDirectThread(dm.id, pinned);
+            await loadDirectThreads();
+          });
+        }}
         onCreateGroup={() => open("group-create")}
         onCreateDirect={() => open("direct-create")}
+        onToggleSidebar={toggleSidebar}
         onOpenSettings={() => openSettings("agents")}
         onCloseMobile={() => slide("")}
         searchBoxRef={searchBox}
@@ -445,6 +508,9 @@ export function App() {
         {activeDirect ? (
           <DirectChat
             thread={activeDirect}
+            sidebarHidden={sidebarHidden}
+            userProfile={userProfile}
+            onToggleSidebar={toggleSidebar}
             onOpenNav={() => slide("left")}
             onThreadUpdated={handleDirectUpdated}
             onDeleted={() => {
@@ -460,6 +526,9 @@ export function App() {
           <GroupChat
             group={activeGroup}
             busy={busy}
+            sidebarHidden={sidebarHidden}
+            userProfile={userProfile}
+            onToggleSidebar={toggleSidebar}
             onOpenNav={() => slide("left")}
             onEdit={() => open("group-edit")}
             onManageAgents={() => openSettings("agents")}
@@ -478,6 +547,17 @@ export function App() {
               >
                 <Menu size={18} />
               </button>
+              {sidebarHidden && (
+                <button
+                  type="button"
+                  className="icon-btn-subtle desktop-only no-drag"
+                  title="显示侧边栏 (⌘ B)"
+                  aria-label="显示侧边栏"
+                  onClick={toggleSidebar}
+                >
+                  <PanelLeft size={17} />
+                </button>
+              )}
             </div>
             <div className="welcome-card">
               <div className="welcome-icon">
@@ -539,6 +619,9 @@ export function App() {
           detecting={detecting}
           appearance={appearance}
           onUpdateAppearance={updateAppearance}
+          userProfile={userProfile}
+          onUpdateUserProfile={updateUserProfile}
+          onNotify={notify}
           onDetect={async () => {
             if (detecting) return;
             setDetecting(true);

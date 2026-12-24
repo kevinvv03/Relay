@@ -5,6 +5,7 @@ import {
   Copy,
   Menu,
   MoreHorizontal,
+  PanelLeft,
   PanelRight,
   Pause,
   Pencil,
@@ -49,6 +50,7 @@ import {
   type GroupMessage,
   type GroupRun,
 } from "./model";
+import { DEFAULT_USER_PROFILE, type UserProfile } from "./userProfile";
 
 export { applyMention, findMentionQuery };
 
@@ -64,6 +66,9 @@ const runStateLabels: Record<GroupRun["state"], string> = {
 export function GroupChat({
   group,
   busy,
+  sidebarHidden = false,
+  userProfile = DEFAULT_USER_PROFILE,
+  onToggleSidebar,
   onOpenNav,
   onEdit,
   onManageAgents,
@@ -73,6 +78,9 @@ export function GroupChat({
 }: {
   group: Group;
   busy: boolean;
+  sidebarHidden?: boolean;
+  userProfile?: UserProfile;
+  onToggleSidebar?: () => void;
   onOpenNav?: () => void;
   onEdit: () => void;
   onManageAgents: () => void;
@@ -109,8 +117,12 @@ export function GroupChat({
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const knownNames = useMemo(
-    () => [...group.members.map((m) => m.displayName), "本地用户"],
-    [group.members],
+    () => [
+      ...group.members.map((m) => m.displayName),
+      userProfile.displayName,
+      "本地用户",
+    ],
+    [group.members, userProfile.displayName],
   );
 
   const allArtifacts = useMemo(() => {
@@ -321,7 +333,8 @@ export function GroupChat({
       .find(
         (m) =>
           (m.memberName === sender ||
-            (sender === "本地用户" && m.senderKind === "user")) &&
+            ((sender === "本地用户" || sender === userProfile.displayName) &&
+              m.senderKind === "user")) &&
           m.content.includes(clean),
       );
     if (!target) return;
@@ -349,6 +362,17 @@ export function GroupChat({
                 onClick={onOpenNav}
               >
                 <Menu size={18} />
+              </button>
+            )}
+            {sidebarHidden && onToggleSidebar && (
+              <button
+                type="button"
+                className="icon-btn-subtle desktop-only no-drag"
+                title="显示侧边栏 (⌘ B)"
+                aria-label="显示侧边栏"
+                onClick={onToggleSidebar}
+              >
+                <PanelLeft size={17} />
               </button>
             )}
             <GroupAvatar groupId={group.id} size={34} />
@@ -557,6 +581,7 @@ export function GroupChat({
                       role={m.role}
                       iconDataUrl={m.agentIconDataUrl}
                       kind={m.agentKind}
+                      endpoint={m.agentEndpoint}
                       size={40}
                       presence={mapAgentStatusToPresence(m.agentStatus)}
                       showPresence
@@ -618,7 +643,7 @@ export function GroupChat({
                             onClick={() => {
                               setReplyTarget({
                                 id: msg.id,
-                                sender: "本地用户",
+                                sender: userProfile.displayName,
                                 snippet: displayBody.replace(/\s+/g, " ").slice(0, 60),
                               });
                               textareaRef.current?.focus();
@@ -643,7 +668,7 @@ export function GroupChat({
                         <div className="user-msg-col">
                           {!collapsed && (
                             <div className="msg-head user">
-                              <span className="msg-name">本地用户</span>
+                              <span className="msg-name">{userProfile.displayName}</span>
                               <span className="msg-role">群主</span>
                               <span className="msg-time">
                                 {formatTime(msg.createdAt)}
@@ -674,8 +699,9 @@ export function GroupChat({
                           <span className="avatar-spacer" aria-hidden="true" />
                         ) : (
                           <MemberAvatar
-                            name="本地用户"
+                            name={userProfile.displayName}
                             isUser
+                            customAvatarUrl={userProfile.avatarUrl}
                             size={38}
                             presence="online"
                             showPresence
@@ -696,6 +722,7 @@ export function GroupChat({
                             role={msg.role}
                             iconDataUrl={member?.agentIconDataUrl}
                             kind={member?.agentKind}
+                            endpoint={member?.agentEndpoint}
                             size={38}
                             presence={presence}
                             showPresence
@@ -867,6 +894,7 @@ export function GroupChat({
             activeRun={activeRun}
             artifacts={allArtifacts}
             selectedMember={selectedMember}
+            userProfile={userProfile}
             onSelectMember={setSelectedMember}
             onMentionMember={insertMention}
             onEditGroup={onEdit}

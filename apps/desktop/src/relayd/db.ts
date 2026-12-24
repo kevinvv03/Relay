@@ -144,6 +144,7 @@ export function ensureSchema(db: DatabaseSync): void {
       workspace_path TEXT NOT NULL DEFAULT '',
       description TEXT NOT NULL DEFAULT '',
       revision INTEGER NOT NULL DEFAULT 1,
+      pinned INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS group_members (
@@ -197,6 +198,7 @@ export function ensureSchema(db: DatabaseSync): void {
       model TEXT NOT NULL DEFAULT '',
       system_prompt TEXT NOT NULL DEFAULT '',
       context_limit INTEGER NOT NULL DEFAULT 20,
+      pinned INTEGER NOT NULL DEFAULT 0,
       last_message_at TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -251,6 +253,17 @@ export function ensureSchema(db: DatabaseSync): void {
   if (!agentCols.has("models_json")) {
     db.exec(
       "ALTER TABLE agent_connections ADD COLUMN models_json TEXT NOT NULL DEFAULT '[]'",
+    );
+  }
+
+  const groupCols = getTableColumns(db, "groups");
+  if (!groupCols.has("pinned")) {
+    db.exec("ALTER TABLE groups ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0");
+  }
+  const directCols = getTableColumns(db, "direct_threads");
+  if (!directCols.has("pinned")) {
+    db.exec(
+      "ALTER TABLE direct_threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
     );
   }
 }

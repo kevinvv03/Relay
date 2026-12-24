@@ -48,6 +48,10 @@ export type AgentKind =
   | "codex_cli"
   | "antigravity_desktop"
   | "antigravity_cli"
+  | "zcode_desktop"
+  | "zcode_cli"
+  | "deepseek_desktop"
+  | "deepseek_cli"
   | "openai_compat";
 export type AgentStatus =
   | "available"
@@ -64,6 +68,10 @@ export const agentKindLabels: Record<AgentKind, string> = {
   codex_cli: "Codex CLI",
   antigravity_desktop: "Antigravity 原生应用",
   antigravity_cli: "Antigravity CLI",
+  zcode_desktop: "ZCode 原生应用",
+  zcode_cli: "ZCode CLI",
+  deepseek_desktop: "DeepSeek Harness 原生应用",
+  deepseek_cli: "DeepSeek Harness CLI",
   openai_compat: "OpenAI 兼容 API",
 };
 
@@ -176,12 +184,14 @@ export type DirectThread = {
   model: string;
   systemPrompt: string;
   contextLimit: number;
+  pinned?: boolean;
   lastMessageAt: string;
   lastSnippet?: string;
   createdAt: string;
   updatedAt: string;
   agentName: string;
   agentKind: AgentKind | "";
+  agentEndpoint?: string;
   agentStatus: AgentStatus;
   agentProtocol: ApiProtocol;
   agentModels: string[];
@@ -228,6 +238,7 @@ export type GroupMember = {
   createdAt: string;
   agentName: string;
   agentKind: AgentKind | "";
+  agentEndpoint?: string;
   agentIconDataUrl?: string;
   agentModel: string;
   agentStatus: AgentStatus;
@@ -282,6 +293,7 @@ export type Group = {
   workspacePath: string;
   description: string;
   revision: number;
+  pinned?: boolean;
   createdAt: string;
   members: GroupMember[];
 };
@@ -378,6 +390,7 @@ declare global {
         description?: string;
         members: GroupMemberDraft[];
       }): Promise<{ group: Group }>;
+      pinGroup(id: string, pinned: boolean): Promise<{ group: Group }>;
       removeGroup(id: string): Promise<{ removed: boolean; id: string }>;
       chatState(groupId: string): Promise<{
         group: Group;
@@ -412,6 +425,7 @@ declare global {
         systemPrompt?: string;
         contextLimit?: number;
       }): Promise<{ thread: DirectThread }>;
+      pinDirectThread(id: string, pinned: boolean): Promise<{ thread: DirectThread }>;
       removeDirectThread(id: string): Promise<{ removed: boolean; id: string }>;
       clearDirectThread(id: string): Promise<{ cleared: boolean; id: string }>;
       directState(threadId: string): Promise<{

@@ -4,6 +4,8 @@ import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { logError, logInfo } from "./logger.js";
 import { runAntigravityDesktopTurn } from "./nativeAntigravity.js";
 import { runCodexDesktopTurn } from "./nativeCodex.js";
+import { runDeepseekTurn } from "./nativeDeepseek.js";
+import { runZcodeTurn } from "./nativeZcode.js";
 import type { ApiProtocol } from "./providerPresets.js";
 import {
   callOpenAiCompatibleStream,
@@ -19,6 +21,7 @@ interface DirectThreadRow {
   model: string;
   system_prompt: string;
   context_limit: number;
+  pinned?: number;
   last_message_at: string;
   created_at: string;
   updated_at: string;
@@ -71,12 +74,14 @@ function rowToThread(r: DirectThreadRow, lastSnippet = ""): Data {
     model: r.model || r.agent_model || "",
     systemPrompt: r.system_prompt,
     contextLimit: r.context_limit,
+    pinned: Boolean(r.pinned),
     lastMessageAt: r.last_message_at || r.updated_at || r.created_at,
     lastSnippet,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     agentName: r.agent_name ?? "",
     agentKind: kind,
+    agentEndpoint: r.agent_endpoint ?? "",
     agentStatus: r.agent_status ?? "unavailable",
     agentProtocol: r.agent_protocol ?? "openai_chat",
     agentModels: parseModels(r.agent_models_json, r.agent_model),
@@ -103,7 +108,7 @@ function queryThread(dataDir: string, id: string): DirectThreadRow | undefined {
   return withDb(dataDir, (db) =>
     db
       .prepare(
-        `SELECT t.id, t.title, t.agent_id, t.model, t.system_prompt, t.context_limit,
+        `SELECT t.id, t.title, t.agent_id, t.model, t.system_prompt, t.context_limit, t.pinned,
                 t.last_message_at, t.created_at, t.updated_at,
                 a.name AS agent_name, a.kind AS agent_kind, a.endpoint AS agent_endpoint,
                 a.model AS agent_model, a.protocol AS agent_protocol,
@@ -120,14 +125,14 @@ export function listDirectThreads(dataDir: string): Data[] {
   return withDb(dataDir, (db) => {
     const rows = db
       .prepare(
-        `SELECT t.id, t.title, t.agent_id, t.model, t.system_prompt, t.context_limit,
+        `SELECT t.id, t.title, t.agent_id, t.model, t.system_prompt, t.context_limit, t.pinned,
                 t.last_message_at, t.created_at, t.updated_at,
                 a.name AS agent_name, a.kind AS agent_kind, a.endpoint AS agent_endpoint,
                 a.model AS agent_model, a.protocol AS agent_protocol,
                 a.models_json AS agent_models_json, a.status AS agent_status
          FROM direct_threads t
          LEFT JOIN agent_connections a ON a.id = t.agent_id
-         ORDER BY COALESCE(NULLIF(t.last_message_at, ''), t.created_at) DESC`,
+         ORDER BY t.pinned DESC, COALESCE(NULLIF(t.last_message_at, ''), t.created_at) DESC`,
       )
       .all() as unknown as DirectThreadRow[];
 
@@ -419,6 +424,33 @@ function startAssistantGeneration(
         ok = res.ok;
         reply = res.reply;
         error = res.error;
+      } else if (kind === "zcode_desktop" || kind === "zcode_cli") {
+        const latestUser = messages.filter((m) => m.role === "user").pop()?.content ?? "";
+        const res = await runZcodeTurn({
+          endpoint: thread.agent_endpoint || (kind === "zcode_desktop" ? "/Applications/ZCode.app" : "zcode"),
+          prompt: latestUser,
+          systemPrompt: thread.system_prompt || undefined,
+          readOnly: true,
+          signal: controller.signal,
+          onDelta: (t) => flushDelta(t, ""),
+        });
+        ok = res.ok;
+        reply = res.reply;
+        error = res.error;
+      } else if (kind === "deepseek_desktop" || kind === "deepseek_cli") {
+        const latestUser = messages.filter((m) => m.role === "user").pop()?.content ?? "";
+        const res = await runDeepseekTurn({
+          endpoint:
+            thread.agent_endpoint ||
+            (kind === "deepseek_desktop" ? "/Applications/DeepSeek Harness.app" : "dsh"),
+          prompt: latestUser,
+          systemPrompt: thread.system_prompt || undefined,
+          signal: controller.signal,
+          onDelta: (t) => flushDelta(t, ""),
+        });
+        ok = res.ok;
+        reply = res.reply;
+        error = res.error;
       } else {
         error = `私聊暂不支持该 Agent 类型：${kind || "未绑定"}`;
       }
@@ -542,6 +574,17 @@ export function directDispatch(
   if (method === "direct.list") return { threads: listDirectThreads(dataDir) };
   if (method === "direct.create") return { thread: createDirectThread(dataDir, params) };
   if (method === "direct.update") return { thread: updateDirectThread(dataDir, params) };
+  if (method === "direct.pin") {
+    const id = validText(params.id, 128).trim();
+    const pinned = params.pinned ? 1 : 0;
+    withDb(dataDir, (db) => {
+      const info = db
+        .prepare("UPDATE direct_threads SET pinned = ?, updated_at = ? WHERE id = ?")
+        .run(pinned, nowIso(), id);
+      if (info.changes === 0) throw new Error("私聊会话不存在");
+    });
+    return { thread: rowToThread(queryThread(dataDir, id)!) };
+  }
   if (method === "direct.remove") return removeDirectThread(dataDir, params);
   if (method === "direct.clear") return clearDirectThread(dataDir, params);
   if (method === "direct.state") {
