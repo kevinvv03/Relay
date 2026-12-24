@@ -17,6 +17,7 @@ import {
 
 const MAX_AUTO_ROUNDS = 2;
 const DEFAULT_TIMEOUT_MS = 180_000;
+const DEFAULT_MAX_TIMEOUT_MS = 900_000;
 
 interface ActiveRunCtx {
   controller: AbortController;
@@ -461,6 +462,7 @@ function spawnCollected(
   opts: {
     cwd?: string;
     timeoutMs: number;
+    maxTimeoutMs?: number;
     outputFile?: string;
     emptyMessage: string;
     startErrorPrefix: string;
@@ -470,10 +472,33 @@ function spawnCollected(
     let stdout = "";
     let stderr = "";
     let settled = false;
+    const maxTimeoutMs = opts.maxTimeoutMs ?? Math.max(opts.timeoutMs * 5, DEFAULT_MAX_TIMEOUT_MS);
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const maxTimer = setTimeout(() => {
+      if (ctx.proc) killProcessGroup(ctx.proc);
+      finish({
+        ok: false,
+        reply: "",
+        error: `执行超过总时长上限（${Math.round(maxTimeoutMs / 60000)} 分钟）`,
+      });
+    }, maxTimeoutMs);
+    const resetIdleTimer = () => {
+      if (settled) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        if (ctx.proc) killProcessGroup(ctx.proc);
+        finish({
+          ok: false,
+          reply: "",
+          error: `执行空闲超时（连续 ${Math.round(opts.timeoutMs / 1000)} 秒无输出）`,
+        });
+      }, opts.timeoutMs);
+    };
     const finish = (res: { ok: boolean; reply: string; error: string }) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (idleTimer) clearTimeout(idleTimer);
+      clearTimeout(maxTimer);
       ctx.controller.signal.removeEventListener("abort", onAbort);
       ctx.proc = undefined;
       if (opts.outputFile) {
@@ -514,21 +539,16 @@ function spawnCollected(
     }
     ctx.controller.signal.addEventListener("abort", onAbort, { once: true });
 
-    const timer = setTimeout(() => {
-      killProcessGroup(proc);
-      finish({
-        ok: false,
-        reply: "",
-        error: `执行超时（超过 ${Math.round(opts.timeoutMs / 1000)} 秒）`,
-      });
-    }, opts.timeoutMs);
+    resetIdleTimer();
 
     proc.stdout?.setEncoding("utf8");
     proc.stderr?.setEncoding("utf8");
     proc.stdout?.on("data", (chunk: string) => {
+      resetIdleTimer();
       stdout += chunk;
     });
     proc.stderr?.on("data", (chunk: string) => {
+      resetIdleTimer();
       stderr += chunk;
     });
     proc.on("error", (err) => {
@@ -675,6 +695,9 @@ async function executeMember(opts: {
         error: `未找到 Codex 原生控制套接字：${agent.endpoint}`,
       };
     }
+    const existingThreadId = opts.ephemeral
+      ? ""
+      : String(opts.member.sessionId ?? "").trim();
     const res = await runCodexDesktopTurn({
       socketPath: sock,
       workspacePath: opts.workspacePath,
@@ -682,9 +705,19 @@ async function executeMember(opts: {
       readOnly: opts.readOnly,
       ephemeral: opts.ephemeral,
       threadTitle: `Relay · ${String(opts.member.displayName ?? "成员")}`,
+      threadId: existingThreadId,
+      onThreadCreated: (newTid) => {
+        opts.member.sessionId = newTid;
+        updateMemberSession(opts.dataDir, String(opts.member.id), newTid);
+      },
       signal: opts.ctx.controller.signal,
-      timeoutMs: DEFAULT_TIMEOUT_MS,
+      idleTimeoutMs: DEFAULT_TIMEOUT_MS,
+      maxTimeoutMs: DEFAULT_MAX_TIMEOUT_MS,
     });
+    if (!opts.ephemeral && res.threadId && res.threadId !== existingThreadId) {
+      opts.member.sessionId = res.threadId;
+      updateMemberSession(opts.dataDir, String(opts.member.id), res.threadId);
+    }
     return { ok: res.ok, reply: res.reply, error: res.error };
   }
   if (kind === "antigravity_desktop") {

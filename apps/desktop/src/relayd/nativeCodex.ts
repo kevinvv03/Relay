@@ -527,12 +527,18 @@ export async function runCodexDesktopTurn(opts: {
   ephemeral: boolean;
   threadTitle: string;
   signal: AbortSignal;
+  threadId?: string;
+  onThreadCreated?: (threadId: string) => void;
   timeoutMs?: number;
+  idleTimeoutMs?: number;
+  maxTimeoutMs?: number;
 }): Promise<{ ok: boolean; reply: string; error: string; threadId: string }> {
-  const timeoutMs = opts.timeoutMs ?? 180000;
+  const idleTimeoutMs = opts.idleTimeoutMs ?? opts.timeoutMs ?? 180_000;
+  const maxTimeoutMs = opts.maxTimeoutMs ?? Math.max(idleTimeoutMs * 5, 900_000);
   let client: CodexWsClient | null = null;
   let threadId = "";
   let turnId = "";
+  let resetIdleTimer = () => {};
   try {
     let replyText = "";
     let resolveDone!: (status: string) => void;
@@ -541,6 +547,8 @@ export async function runCodexDesktopTurn(opts: {
     });
 
     client = await CodexWsClient.connect(opts.socketPath, 15000, (ev) => {
+      // Any server notification proves the turn is still making progress.
+      resetIdleTimer();
       const params = (ev.params ?? {}) as Data;
       if (
         ev.method === "item/completed" &&
@@ -563,25 +571,45 @@ export async function runCodexDesktopTurn(opts: {
       opts.workspacePath && existsSync(opts.workspacePath)
         ? opts.workspacePath
         : process.cwd();
-    const started = await client.rpc("thread/start", {
-      cwd,
-      ephemeral: opts.ephemeral,
-      sandbox: opts.readOnly ? "read-only" : "workspace-write",
-      approvalPolicy: "never",
-    });
-    const thread = started.thread as Data | undefined;
-    if (!thread?.id) {
-      return { ok: false, reply: "", error: "未返回有效 threadId", threadId: "" };
-    }
-    threadId = String(thread.id);
-    if (!opts.ephemeral && opts.threadTitle) {
+    const existingThreadId = !opts.ephemeral ? String(opts.threadId ?? "").trim() : "";
+    let resumed = false;
+    if (existingThreadId) {
       try {
-        await client.rpc("thread/name/set", {
-          threadId,
-          name: opts.threadTitle,
+        const res = await client.rpc("thread/resume", {
+          threadId: existingThreadId,
         });
+        const resumedThread = res.thread as Data | undefined;
+        threadId = String(resumedThread?.id || existingThreadId);
+        resumed = Boolean(threadId);
       } catch {
-        /* ignore rename failure */
+        resumed = false;
+        threadId = "";
+      }
+    }
+    if (!resumed) {
+      const started = await client.rpc("thread/start", {
+        cwd,
+        ephemeral: opts.ephemeral,
+        sandbox: opts.readOnly ? "read-only" : "workspace-write",
+        approvalPolicy: "never",
+      });
+      const thread = started.thread as Data | undefined;
+      if (!thread?.id) {
+        return { ok: false, reply: "", error: "未返回有效 threadId", threadId: "" };
+      }
+      threadId = String(thread.id);
+      if (!opts.ephemeral) {
+        opts.onThreadCreated?.(threadId);
+        if (opts.threadTitle) {
+          try {
+            await client.rpc("thread/name/set", {
+              threadId,
+              name: opts.threadTitle,
+            });
+          } catch {
+            /* ignore rename failure */
+          }
+        }
       }
     }
 
@@ -601,20 +629,41 @@ export async function runCodexDesktopTurn(opts: {
       resolveDone("aborted");
     };
     opts.signal.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => resolveDone("timeout"), timeoutMs);
+
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => resolveDone("idle_timeout"), idleTimeoutMs);
+    };
+    resetIdleTimer();
+    const maxTimer = setTimeout(() => resolveDone("max_timeout"), maxTimeoutMs);
     let finalStatus = "";
     try {
       finalStatus = await donePromise;
     } finally {
-      clearTimeout(timer);
+      if (idleTimer) clearTimeout(idleTimer);
+      clearTimeout(maxTimer);
       opts.signal.removeEventListener("abort", onAbort);
     }
 
     if (finalStatus === "aborted" || opts.signal.aborted) {
       return { ok: false, reply: "", error: "任务已被用户终止", threadId };
     }
-    if (finalStatus === "timeout") {
-      return { ok: false, reply: "", error: "Codex 原生执行超时", threadId };
+    if (finalStatus === "idle_timeout") {
+      return {
+        ok: false,
+        reply: "",
+        error: `Codex 原生执行空闲超时（连续 ${Math.round(idleTimeoutMs / 1000)} 秒无响应）`,
+        threadId,
+      };
+    }
+    if (finalStatus === "max_timeout") {
+      return {
+        ok: false,
+        reply: "",
+        error: `Codex 原生执行超过总时长上限（${Math.round(maxTimeoutMs / 60000)} 分钟）`,
+        threadId,
+      };
     }
     if (finalStatus === "failed" || finalStatus === "interrupted") {
       return { ok: false, reply: "", error: `轮次状态：${finalStatus}`, threadId };
