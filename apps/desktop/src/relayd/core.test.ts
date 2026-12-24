@@ -131,6 +131,31 @@ describe("TS relayd core", () => {
       ).run(created.group.id);
     });
 
+    const pinned = (await dispatch(data, "group.pin", {
+      id: created.group.id,
+      pinned: true,
+    })) as { group: { pinned: boolean } };
+    expect(pinned.group.pinned).toBe(true);
+    const second = (await dispatch(data, "group.create", {
+      name: "Second group",
+      workspacePath: data,
+      description: "",
+      members: [
+        {
+          displayName: "开发2",
+          role: "developer",
+          agentId: "a1",
+        },
+      ],
+    })) as { group: { id: string } };
+    const listedAfterPin = (await dispatch(data, "group.list", {})) as {
+      groups: Array<{ id: string; pinned: boolean }>;
+    };
+    expect(listedAfterPin.groups[0]?.id).toBe(created.group.id);
+    expect(listedAfterPin.groups[0]?.pinned).toBe(true);
+    expect(listedAfterPin.groups[1]?.id).toBe(second.group.id);
+    await dispatch(data, "group.remove", { id: second.group.id });
+
     await dispatch(data, "group.remove", { id: created.group.id });
     withDb(data, (db) => {
       const m = db

@@ -3,10 +3,12 @@ import {
   Code2,
   Layers,
   Palette,
+  PanelLeft,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Settings,
-  SquarePen,
   Terminal,
   Users,
   X,
@@ -15,6 +17,7 @@ import { resolveGroupAvatarTheme } from "./avatars";
 import { formatRelativeDateTime } from "./chatUtils";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
 import type { DirectThread, Group } from "./model";
+import { DEFAULT_USER_PROFILE, type UserProfile } from "./userProfile";
 
 export interface GroupSummaryMeta {
   lastSender?: string;
@@ -99,10 +102,14 @@ export function AppSidebar({
   onQueryChange,
   runtime,
   busy,
+  userProfile = DEFAULT_USER_PROFILE,
   onPickGroup,
   onPickDirect,
+  onPinGroup,
+  onPinDirect,
   onCreateGroup,
   onCreateDirect,
+  onToggleSidebar,
   onOpenSettings,
   onCloseMobile,
   searchBoxRef,
@@ -117,10 +124,14 @@ export function AppSidebar({
   onQueryChange: (q: string) => void;
   runtime: string;
   busy: boolean;
+  userProfile?: UserProfile;
   onPickGroup: (group: Group) => void;
   onPickDirect?: (thread: DirectThread) => void;
+  onPinGroup?: (group: Group, pinned: boolean) => void;
+  onPinDirect?: (thread: DirectThread, pinned: boolean) => void;
   onCreateGroup: () => void;
   onCreateDirect?: () => void;
+  onToggleSidebar?: () => void;
   onOpenSettings: () => void;
   onCloseMobile?: () => void;
   searchBoxRef: React.RefObject<HTMLInputElement | null>;
@@ -133,16 +144,17 @@ export function AppSidebar({
           <h1>Relay</h1>
         </div>
         <div className="brand-actions no-drag">
-          <button
-            type="button"
-            className="icon-btn-subtle"
-            title="新建群聊"
-            aria-label="新建群聊"
-            disabled={busy}
-            onClick={onCreateGroup}
-          >
-            <SquarePen size={17} />
-          </button>
+          {onToggleSidebar && (
+            <button
+              type="button"
+              className="icon-btn-subtle desktop-only"
+              title="隐藏侧边栏 (⌘ B)"
+              aria-label="隐藏侧边栏"
+              onClick={onToggleSidebar}
+            >
+              <PanelLeft size={17} />
+            </button>
+          )}
           {onCloseMobile && (
             <button
               type="button"
@@ -175,13 +187,13 @@ export function AppSidebar({
           <span>群聊</span>
           <button
             type="button"
-            className="icon-btn-tiny"
+            className="icon-btn-tiny section-plus"
             aria-label="创建群聊"
             title="创建群聊"
             disabled={busy}
             onClick={onCreateGroup}
           >
-            <Plus size={15} />
+            <Plus size={17} strokeWidth={2.2} />
           </button>
         </div>
 
@@ -189,6 +201,7 @@ export function AppSidebar({
           {filteredGroups.map((g) => {
             const summary = groupSummaries[g.id];
             const isSelected = activeGroupId === g.id;
+            const isPinned = Boolean(g.pinned);
             const snippetText = summary?.lastSnippet
               ? summary.lastSender
                 ? `${summary.lastSender}: ${summary.lastSnippet}`
@@ -199,27 +212,51 @@ export function AppSidebar({
               : "";
 
             return (
-              <button
+              <div
                 key={g.id}
-                type="button"
-                disabled={busy}
-                className={`conv-item ${isSelected ? "selected" : ""}`.trim()}
-                onClick={() => onPickGroup(g)}
+                className={`conv-item-wrap ${isSelected ? "selected" : ""} ${isPinned ? "pinned" : ""}`.trim()}
               >
-                <GroupGlyph groupId={g.id} />
-                <div className="conv-meta">
-                  <div className="conv-row-top">
-                    <span className="conv-name">{g.name}</span>
-                    {timeText && <span className="conv-time">{timeText}</span>}
+                <button
+                  type="button"
+                  disabled={busy}
+                  className={`conv-item ${isSelected ? "selected" : ""}`.trim()}
+                  onClick={() => onPickGroup(g)}
+                >
+                  <GroupGlyph groupId={g.id} />
+                  <div className="conv-meta">
+                    <div className="conv-row-top">
+                      <span className="conv-name">
+                        {isPinned && (
+                          <Pin size={11} className="conv-pin-badge" aria-hidden="true" />
+                        )}
+                        {g.name}
+                      </span>
+                      {timeText && <span className="conv-time">{timeText}</span>}
+                    </div>
+                    <div className="conv-row-bottom">
+                      <span className="conv-snippet">{snippetText}</span>
+                      {(summary?.unread ?? 0) > 0 && (
+                        <span className="conv-unread">{summary?.unread}</span>
+                      )}
+                    </div>
                   </div>
-                  <div className="conv-row-bottom">
-                    <span className="conv-snippet">{snippetText}</span>
-                    {(summary?.unread ?? 0) > 0 && (
-                      <span className="conv-unread">{summary?.unread}</span>
-                    )}
-                  </div>
-                </div>
-              </button>
+                </button>
+                {onPinGroup && (
+                  <button
+                    type="button"
+                    className={`conv-pin-btn ${isPinned ? "active" : ""}`.trim()}
+                    title={isPinned ? "取消置顶" : "置顶会话"}
+                    aria-label={isPinned ? `取消置顶 ${g.name}` : `置顶 ${g.name}`}
+                    disabled={busy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onPinGroup(g, !isPinned);
+                    }}
+                  >
+                    {isPinned ? <PinOff size={13} /> : <Pin size={13} />}
+                  </button>
+                )}
+              </div>
             );
           })}
           {!filteredGroups.length && (
@@ -238,13 +275,13 @@ export function AppSidebar({
           {onCreateDirect && (
             <button
               type="button"
-              className="icon-btn-tiny"
+              className="icon-btn-tiny section-plus"
               aria-label="新建私聊"
               title="新建私聊"
               disabled={busy}
               onClick={onCreateDirect}
             >
-              <Plus size={15} />
+              <Plus size={17} strokeWidth={2.2} />
             </button>
           )}
         </div>
@@ -253,38 +290,64 @@ export function AppSidebar({
           {directThreads.length > 0 ? (
             directThreads.map((dm) => {
               const isSelected = activeDirectId === dm.id;
+              const isPinned = Boolean(dm.pinned);
               return (
-                <button
+                <div
                   key={dm.id}
-                  type="button"
-                  disabled={busy}
-                  className={`conv-item dm-item ${isSelected ? "selected" : ""}`.trim()}
-                  onClick={() => onPickDirect?.(dm)}
+                  className={`conv-item-wrap ${isSelected ? "selected" : ""} ${isPinned ? "pinned" : ""}`.trim()}
                 >
-                  <MemberAvatar
-                    name={dm.agentName || dm.title}
-                    iconDataUrl={dm.agentIconDataUrl}
-                    kind={dm.agentKind}
-                    size={34}
-                    presence={mapAgentStatusToPresence(dm.agentStatus)}
-                    showPresence
-                  />
-                  <div className="conv-meta">
-                    <div className="conv-row-top">
-                      <span className="conv-name">{dm.title}</span>
-                      {dm.lastMessageAt && (
-                        <span className="conv-time">
-                          {formatRelativeDateTime(dm.lastMessageAt)}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className={`conv-item dm-item ${isSelected ? "selected" : ""}`.trim()}
+                    onClick={() => onPickDirect?.(dm)}
+                  >
+                    <MemberAvatar
+                      name={dm.agentName || dm.title}
+                      iconDataUrl={dm.agentIconDataUrl}
+                      kind={dm.agentKind}
+                      endpoint={dm.agentEndpoint}
+                      size={34}
+                      presence={mapAgentStatusToPresence(dm.agentStatus)}
+                      showPresence
+                    />
+                    <div className="conv-meta">
+                      <div className="conv-row-top">
+                        <span className="conv-name">
+                          {isPinned && (
+                            <Pin size={11} className="conv-pin-badge" aria-hidden="true" />
+                          )}
+                          {dm.title}
                         </span>
-                      )}
+                        {dm.lastMessageAt && (
+                          <span className="conv-time">
+                            {formatRelativeDateTime(dm.lastMessageAt)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="conv-row-bottom">
+                        <span className="conv-snippet">
+                          {dm.lastSnippet || dm.model || dm.agentName}
+                        </span>
+                      </div>
                     </div>
-                    <div className="conv-row-bottom">
-                      <span className="conv-snippet">
-                        {dm.lastSnippet || dm.model || dm.agentName}
-                      </span>
-                    </div>
-                  </div>
-                </button>
+                  </button>
+                  {onPinDirect && (
+                    <button
+                      type="button"
+                      className={`conv-pin-btn ${isPinned ? "active" : ""}`.trim()}
+                      title={isPinned ? "取消置顶" : "置顶私聊"}
+                      aria-label={isPinned ? `取消置顶 ${dm.title}` : `置顶 ${dm.title}`}
+                      disabled={busy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPinDirect(dm, !isPinned);
+                      }}
+                    >
+                      {isPinned ? <PinOff size={13} /> : <Pin size={13} />}
+                    </button>
+                  )}
+                </div>
               );
             })
           ) : (
@@ -298,14 +361,15 @@ export function AppSidebar({
       <div className="sidebar-user-bar">
         <div className="user-bar-profile">
           <MemberAvatar
-            name="本地用户"
+            name={userProfile.displayName}
             isUser
+            customAvatarUrl={userProfile.avatarUrl}
             size={34}
             presence={runtime ? "online" : "offline"}
             showPresence
           />
           <div className="user-bar-meta">
-            <b>本地用户</b>
+            <b>{userProfile.displayName}</b>
             <small>{runtime ? "本机已连接" : "后台未连接"}</small>
           </div>
         </div>

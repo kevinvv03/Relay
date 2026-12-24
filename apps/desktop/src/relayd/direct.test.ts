@@ -10,6 +10,7 @@ import { closeDatabase } from "./db.js";
 import {
   clearDirectThread,
   createDirectThread,
+  directDispatch,
   getDirectState,
   listDirectThreads,
   recoverStaleDirectRuns,
@@ -275,6 +276,21 @@ describe("multi-provider transport & direct chat", () => {
       });
       expect(updated.title).toBe("重命名会话");
       expect(updated.model).toBe("deepseek-reasoner");
+
+      const secondThread = createDirectThread(dataDir, {
+        agentId: String(agent.id),
+        model: "deepseek-chat",
+        title: "较新会话",
+      });
+      await directDispatch(dataDir, "direct.pin", {
+        id: String(thread.id),
+        pinned: true,
+      });
+      const pinnedOrder = listDirectThreads(dataDir);
+      expect(pinnedOrder[0]?.id).toBe(thread.id);
+      expect(pinnedOrder[0]?.pinned).toBe(true);
+      expect(pinnedOrder[1]?.id).toBe(secondThread.id);
+      removeDirectThread(dataDir, { id: String(secondThread.id) });
 
       regenerateDirectMessage(dataDir, {
         threadId: String(thread.id),

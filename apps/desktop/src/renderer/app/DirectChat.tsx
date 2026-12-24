@@ -7,6 +7,7 @@ import {
   Copy,
   Eraser,
   Menu,
+  PanelLeft,
   RefreshCw,
   Send,
   SlidersHorizontal,
@@ -17,6 +18,7 @@ import { formatTime } from "./chatUtils";
 import { MarkdownView } from "./MarkdownView";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
 import type { DirectMessage, DirectThread } from "./model";
+import { DEFAULT_USER_PROFILE, type UserProfile } from "./userProfile";
 
 function ReasoningBlock({ text, streaming }: { text: string; streaming: boolean }) {
   const [open, setOpen] = useState(streaming);
@@ -42,12 +44,18 @@ function ReasoningBlock({ text, streaming }: { text: string; streaming: boolean 
 
 export function DirectChat({
   thread,
+  sidebarHidden = false,
+  userProfile = DEFAULT_USER_PROFILE,
+  onToggleSidebar,
   onOpenNav,
   onThreadUpdated,
   onDeleted,
   onNotify,
 }: {
   thread: DirectThread;
+  sidebarHidden?: boolean;
+  userProfile?: UserProfile;
+  onToggleSidebar?: () => void;
   onOpenNav?: () => void;
   onThreadUpdated: (next: DirectThread) => void;
   onDeleted: () => void;
@@ -231,10 +239,22 @@ export function DirectChat({
                 <Menu size={18} />
               </button>
             )}
+            {sidebarHidden && onToggleSidebar && (
+              <button
+                type="button"
+                className="icon-btn-subtle desktop-only no-drag"
+                title="显示侧边栏 (⌘ B)"
+                aria-label="显示侧边栏"
+                onClick={onToggleSidebar}
+              >
+                <PanelLeft size={17} />
+              </button>
+            )}
             <MemberAvatar
               name={thread.agentName || thread.title}
               iconDataUrl={thread.agentIconDataUrl}
               kind={thread.agentKind}
+              endpoint={thread.agentEndpoint}
               size={34}
               presence={mapAgentStatusToPresence(thread.agentStatus, streaming)}
               showPresence
@@ -354,6 +374,7 @@ export function DirectChat({
                   name={thread.agentName || thread.title}
                   iconDataUrl={thread.agentIconDataUrl}
                   kind={thread.agentKind}
+                  endpoint={thread.agentEndpoint}
                   size={48}
                   presence={mapAgentStatusToPresence(thread.agentStatus)}
                   showPresence
@@ -387,7 +408,7 @@ export function DirectChat({
                       </div>
                       <div className="user-msg-col">
                         <div className="msg-head user">
-                          <span className="msg-name">本地用户</span>
+                          <span className="msg-name">{userProfile.displayName}</span>
                           <span className="msg-time">{formatTime(msg.createdAt)}</span>
                         </div>
                         <div className="user-bubble">
@@ -395,8 +416,9 @@ export function DirectChat({
                         </div>
                       </div>
                       <MemberAvatar
-                        name="本地用户"
+                        name={userProfile.displayName}
                         isUser
+                        customAvatarUrl={userProfile.avatarUrl}
                         size={38}
                         presence="online"
                         showPresence
@@ -410,6 +432,7 @@ export function DirectChat({
                       name={thread.agentName || "AI"}
                       iconDataUrl={thread.agentIconDataUrl}
                       kind={thread.agentKind}
+                      endpoint={thread.agentEndpoint}
                       size={38}
                       presence={mapAgentStatusToPresence(
                         thread.agentStatus,

@@ -49,6 +49,8 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "group.create", params),
   updateGroup: (params: unknown) =>
     ipcRenderer.invoke("relay", "group.update", params),
+  pinGroup: (id: string, pinned: boolean) =>
+    ipcRenderer.invoke("relay", "group.pin", { id, pinned }),
   removeGroup: (id: string) =>
     ipcRenderer.invoke("relay", "group.remove", { id }),
   chatState: (groupId: string) =>
@@ -68,6 +70,8 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "direct.create", params),
   updateDirectThread: (params: unknown) =>
     ipcRenderer.invoke("relay", "direct.update", params),
+  pinDirectThread: (id: string, pinned: boolean) =>
+    ipcRenderer.invoke("relay", "direct.pin", { id, pinned }),
   removeDirectThread: (id: string) =>
     ipcRenderer.invoke("relay", "direct.remove", { id }),
   clearDirectThread: (id: string) =>
