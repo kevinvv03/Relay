@@ -26,12 +26,12 @@ try {
   await see("创建你的第一个协作群聊");
   assert.equal(await page.getByText("副本整理").count(), 0);
 
-  // Verify roles modal shows 6 built-in roles
+  // Verify roles tab inside Codex-style Settings modal shows built-in roles
+  await page.getByRole("button", { name: "打开设置" }).first().click();
   await page.getByRole("button", { name: /角色与提示词/ }).click();
-  await see("角色与系统提示词");
   await see("开发者");
   await see("代码评审者");
-  await page.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "关闭设置" }).click();
 
   // Seed an agent via real IPC and create a group through the UI modal
   const savedAgent = await page.evaluate(() =>
@@ -44,19 +44,19 @@ try {
   );
   assert.ok(savedAgent.agent?.id);
 
-  // Open Agents modal to confirm connected tab lists it
-  await page.getByRole("button", { name: /Agent 连接/ }).first().click();
-  await see("Agent 连接与检测");
+  // Open Agents tab inside Settings modal to confirm connected tab lists it
+  await page.getByRole("button", { name: "打开设置" }).first().click();
+  await page.getByRole("button", { name: /Agent 连接/ }).click();
   await see("Smoke API");
-  await page.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "关闭设置" }).click();
 
   // Create group via modal
   await page.getByRole("button", { name: "新建群聊" }).first().click();
   await see("创建协作群聊");
   await page.getByPlaceholder("例如：Bug 修复小组").fill("UI E2E 群聊");
-  await page.getByRole("button", { name: "创建群聊" }).click();
+  await page.locator("dialog").getByRole("button", { name: "创建群聊" }).click();
   await see("UI E2E 群聊");
-  await see("编辑成员");
+  await see("群成员 · 3");
 
   // Responsive breakpoint check (no horizontal overflow)
   for (const width of [1340, 1000, 760]) {

@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vitest";
+import {
+  extractMessageArtifacts,
+  formatBytes,
+  formatQuotePrefix,
+  parseReplyQuote,
+  parseVerdictMessage,
+  shouldCollapseMessage,
+} from "./chatUtils";
+import { resolveGroupAvatarTheme, resolveMemberAvatar } from "./avatars";
+import type { GroupMessage } from "./model";
+
+const makeMsg = (overrides: Partial<GroupMessage> = {}): GroupMessage => ({
+  id: "m1",
+  groupId: "g1",
+  senderKind: "agent",
+  memberId: "mem-1",
+  memberName: "Alice",
+  role: "architect",
+  content: "hello",
+  status: "succeeded",
+  runId: "",
+  mode: "chat",
+  verdict: "",
+  diffText: "",
+  error: "",
+  createdAt: "2026-12-24T10:22:00Z",
+  updatedAt: "2026-12-24T10:22:00Z",
+  ...overrides,
+});
+
+describe("chatUtils", () => {
+  it("parses standalone internal verdict JSON without hiding normal JSON code blocks", () => {
+    const internal = JSON.stringify({
+      verdict: "approved",
+      summary: "未发现阻塞问题",
+      blocking: [],
+      suggestions: ["建议补充边界测试"],
+    });
+    const parsed = parseVerdictMessage(internal, true);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.verdict).toBe("approved");
+    expect(parsed?.suggestions).toEqual(["建议补充边界测试"]);
+
+    const normalJson = '示例配置：\n```json\n{"host":"localhost","port":8080}\n```';
+    expect(parseVerdictMessage(normalJson, false)).toBeNull();
+  });
+
+  it("parses fenced verdict JSON and keeps surrounding prose", () => {
+    const content =
+      '评审完成。\n```json\n{"verdict":"changes_required","summary":"缺少回滚兜底","blocking":["DB 回滚未清理缓存"]}\n```';
+    const parsed = parseVerdictMessage(content, true);
+    expect(parsed?.verdict).toBe("changes_required");
+    expect(parsed?.prose).toBe("评审完成。");
+    expect(parsed?.blocking).toEqual(["DB 回滚未清理缓存"]);
+  });
+
+  it("extracts quote prefixes and parses replies back", () => {
+    const prefix = formatQuotePrefix("Alice", "我打算用 Redis 做幂等控制");
+    const parsed = parseReplyQuote(`${prefix}如果数据库回滚了呢？`);
+    expect(parsed).toEqual({
+      sender: "Alice",
+      snippet: "我打算用 Redis 做幂等控制",
+      body: "如果数据库回滚了呢？",
+    });
+  });
+
+  it("extracts diff and long markdown artifacts with byte sizes", () => {
+    const diffMsg = makeMsg({
+      diffText: "--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-return a/b\n+return 0\n",
+    });
+    const arts = extractMessageArtifacts(diffMsg, 2);
+    expect(arts).toHaveLength(1);
+    expect(arts[0]?.kind).toBe("diff");
+    expect(arts[0]?.title).toBe("calc.py.diff");
+    expect(formatBytes(arts[0]?.sizeBytes ?? 0)).toMatch(/B$/);
+
+    const longDoc = makeMsg({
+      content: `# 消息去重方案\n\n## 背景\n${"细节内容 ".repeat(200)}`,
+    });
+    const docArts = extractMessageArtifacts(longDoc, 1);
+    expect(docArts.some((a) => a.kind === "markdown" && a.title === "消息去重方案.md")).toBe(true);
+  });
+
+  it("collapses consecutive messages from same member within 5 minutes", () => {
+    const a = makeMsg({ id: "a", createdAt: "2026-12-24T10:20:00Z" });
+    const b = makeMsg({ id: "b", createdAt: "2026-12-24T10:22:00Z" });
+    const c = makeMsg({ id: "c", memberId: "mem-2", createdAt: "2026-12-24T10:23:00Z" });
+    expect(shouldCollapseMessage(a, b)).toBe(true);
+    expect(shouldCollapseMessage(b, c)).toBe(false);
+  });
+
+  it("deterministically binds avatars to memberId and group themes to groupId", () => {
+    expect(resolveMemberAvatar("mem-alice").src).toBe(resolveMemberAvatar("mem-alice").src);
+    expect(resolveGroupAvatarTheme("grp-1")).toEqual(resolveGroupAvatarTheme("grp-1"));
+  });
+});

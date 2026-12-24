@@ -1,30 +1,56 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUp,
+  ArrowDown,
   Check,
-  Code2,
-  Folder,
-  Globe,
+  Copy,
   Menu,
   MoreHorizontal,
+  PanelRight,
   Pause,
   Pencil,
+  Play,
+  Reply,
+  Search,
   Settings2,
   Square,
-  Terminal,
   Trash2,
-  Users,
+  X,
 } from "lucide-react";
-import { AgentStatusBadge } from "./AgentsPanel";
-import { MarkdownView } from "./MarkdownView";
+import { ArtifactPreview } from "./ArtifactPreview";
+import { GroupAvatar } from "./AppSidebar";
+import { AttachmentCard } from "./AttachmentCard";
 import {
-  agentKindLabels,
+  applyMention,
+  extractMessageArtifacts,
+  extractShortConclusion,
+  findMentionQuery,
+  formatDateDivider,
+  formatQuotePrefix,
+  formatTime,
+  parseReplyQuote,
+  parseVerdictMessage,
+  shouldCollapseMessage,
+  shouldShowDateDivider,
+  type ChatArtifact,
+} from "./chatUtils";
+import { ExecutionIndicator } from "./ExecutionIndicator";
+import { GroupMemberPanel } from "./GroupMemberPanel";
+import { MarkdownView } from "./MarkdownView";
+import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
+import { MentionText } from "./MentionText";
+import { MessageComposer, type AttachedSnippet } from "./MessageComposer";
+import { QuoteMessage } from "./QuoteMessage";
+import { ReviewCard } from "./ReviewCard";
+import {
   roleLabels,
   type ChatMode,
   type Group,
+  type GroupMember,
   type GroupMessage,
   type GroupRun,
 } from "./model";
+
+export { applyMention, findMentionQuery };
 
 const runStateLabels: Record<GroupRun["state"], string> = {
   running: "执行中",
@@ -35,96 +61,6 @@ const runStateLabels: Record<GroupRun["state"], string> = {
   failed: "执行失败",
 };
 
-const verdictLabels: Record<string, string> = {
-  approved: "审查通过",
-  changes_required: "需修改",
-  needs_info: "待补充",
-};
-
-const modeLabels: Record<ChatMode, string> = {
-  chat: "普通对话（@ 点名触发）",
-  repair_review: "修复并审查（自动交接）",
-  review_once: "只审一次（只读）",
-};
-
-export interface MentionRange {
-  start: number;
-  end: number;
-  query: string;
-}
-
-export function findMentionQuery(text: string, caret: number): MentionRange | null {
-  const safeCaret = Math.max(0, Math.min(caret, text.length));
-  const before = text.slice(0, safeCaret);
-  const match = before.match(/(?:^|\s)@([^\s@]*)$/);
-  if (!match) return null;
-  const query = match[1] ?? "";
-  const atIndex = safeCaret - query.length - 1;
-  return { start: atIndex, end: safeCaret, query };
-}
-
-export function applyMention(
-  text: string,
-  range: MentionRange,
-  displayName: string,
-): { nextText: string; nextCaret: number } {
-  const insert = `@${displayName} `;
-  const nextText = text.slice(0, range.start) + insert + text.slice(range.end);
-  return { nextText, nextCaret: range.start + insert.length };
-}
-
-function MemberAvatar({
-  iconDataUrl,
-  kind,
-  name,
-  role,
-  variant = "stack",
-}: {
-  iconDataUrl?: string;
-  kind?: string;
-  name: string;
-  role?: string;
-  variant?: "stack" | "bubble";
-}) {
-  const isReview =
-    role === "code_reviewer" ||
-    role === "reviewer" ||
-    role === "design_reviewer";
-  const cls =
-    variant === "bubble"
-      ? "avatar " + (isReview ? "review" : "format")
-      : "stack-avatar " + (isReview ? "review" : "format");
-  if (iconDataUrl) {
-    return (
-      <img
-        className={cls + " member-icon-img"}
-        src={iconDataUrl}
-        alt={name}
-        title={name}
-      />
-    );
-  }
-  if (kind === "openai_compat") {
-    return (
-      <span className={cls} title={name}>
-        <Globe size={variant === "bubble" ? 16 : 13} />
-      </span>
-    );
-  }
-  if (kind === "codex_cli" || kind === "antigravity_cli") {
-    return (
-      <span className={cls} title={name}>
-        <Terminal size={variant === "bubble" ? 16 : 13} />
-      </span>
-    );
-  }
-  return (
-    <span className={cls} title={name}>
-      {name.slice(0, 1)}
-    </span>
-  );
-}
-
 export function GroupChat({
   group,
   busy,
@@ -133,6 +69,7 @@ export function GroupChat({
   onManageAgents,
   onDelete,
   onNotify,
+  onMessagesChange,
 }: {
   group: Group;
   busy: boolean;
@@ -141,66 +78,89 @@ export function GroupChat({
   onManageAgents: () => void;
   onDelete: () => void;
   onNotify: (msg: string) => void;
+  onMessagesChange?: (groupId: string, messages: GroupMessage[]) => void;
 }) {
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [activeRun, setActiveRun] = useState<GroupRun | null>(null);
   const [mode, setMode] = useState<ChatMode>("repair_review");
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
-  const [showMembers, setShowMembers] = useState(false);
+  const [showRightPanel, setShowRightPanel] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1120 : true,
+  );
   const [showMenu, setShowMenu] = useState(false);
-  const [mentionRange, setMentionRange] = useState<MentionRange | null>(null);
-  const [mentionIdx, setMentionIdx] = useState(0);
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [replyTarget, setReplyTarget] = useState<{
+    id: string;
+    sender: string;
+    snippet: string;
+  } | null>(null);
+  const [selectedMember, setSelectedMember] = useState<GroupMember | null>(null);
+  const [previewArtifact, setPreviewArtifact] = useState<ChatArtifact | null>(null);
+  const [copiedId, setCopiedId] = useState("");
+  const [highlightedId, setHighlightedId] = useState("");
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
+
   const feedRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const mentionCandidates = mentionRange
-    ? group.members.filter((m) => {
-        const q = mentionRange.query.trim().toLowerCase();
-        if (!q) return true;
-        const roleName = (m.roleName || roleLabels[m.role] || m.role).toLowerCase();
-        return (
-          m.displayName.toLowerCase().includes(q) || roleName.includes(q)
-        );
-      })
-    : [];
-  const selectMentionCandidate = (displayName: string) => {
-    if (!mentionRange) return;
-    const { nextText, nextCaret } = applyMention(input, mentionRange, displayName);
-    setInput(nextText);
-    setMentionRange(null);
-    setMentionIdx(0);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(nextCaret, nextCaret);
-    });
-  };
-  const updateMentionFromEl = (el: HTMLTextAreaElement) => {
-    const caret = el.selectionStart ?? el.value.length;
-    const range = findMentionQuery(el.value, caret);
-    setMentionRange(range);
-    setMentionIdx(0);
-  };
-  const workspaceName = group.workspacePath
-    ? group.workspacePath.split("/").filter(Boolean).pop() || group.workspacePath
-    : "";
+  const menuRef = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const refresh = async () => {
+  const knownNames = useMemo(
+    () => [...group.members.map((m) => m.displayName), "本地用户"],
+    [group.members],
+  );
+
+  const allArtifacts = useMemo(() => {
+    const out: ChatArtifact[] = [];
+    messages.forEach((m, idx) => {
+      out.push(...extractMessageArtifacts(m, idx + 1));
+    });
+    return out;
+  }, [messages]);
+
+  const filteredMessages = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return messages;
+    return messages.filter(
+      (m) =>
+        m.content.toLowerCase().includes(q) ||
+        m.memberName.toLowerCase().includes(q),
+    );
+  }, [messages, searchQuery]);
+
+  const activeMember = useMemo(
+    () =>
+      activeRun?.state === "running" && activeRun.activeMemberId
+        ? group.members.find((m) => m.id === activeRun.activeMemberId)
+        : undefined,
+    [activeRun, group.members],
+  );
+
+  const refresh = useCallback(async () => {
     try {
       const state = await window.relay.chatState(group.id);
       setMessages(state.messages);
       setActiveRun(state.activeRun);
+      onMessagesChange?.(group.id, state.messages);
     } catch {
       /* handled by outer toast when user triggers action */
     }
-  };
+  }, [group.id, onMessagesChange]);
 
   useEffect(() => {
     setMessages([]);
     setActiveRun(null);
+    setReplyTarget(null);
+    setSelectedMember(null);
+    setPreviewArtifact(null);
+    setShowSearch(false);
+    setSearchQuery("");
+    nearBottomRef.current = true;
     void refresh();
-  }, [group.id]);
+  }, [group.id, refresh]);
 
   useEffect(() => {
     if (activeRun?.state !== "running") return;
@@ -208,17 +168,69 @@ export function GroupChat({
       void refresh();
     }, 400);
     return () => clearInterval(id);
-  }, [group.id, activeRun?.state]);
+  }, [activeRun?.state, refresh]);
+
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth < 1120) {
+        setShowRightPanel(false);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    if (!showMenu) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setShowMenu(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [showMenu]);
+
+  const scrollToBottom = useCallback((smooth = false) => {
+    const el = feedRef.current;
+    if (!el) return;
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: smooth ? "smooth" : "auto",
+    });
+    nearBottomRef.current = true;
+    setShowJumpBottom(false);
+  }, []);
 
   const lastMessageContentLen = messages[messages.length - 1]?.content?.length ?? 0;
   useEffect(() => {
-    if (feedRef.current) {
-      feedRef.current.scrollTop = feedRef.current.scrollHeight;
+    if (nearBottomRef.current) {
+      scrollToBottom(false);
+    } else if (messages.length > 0) {
+      setShowJumpBottom(true);
     }
-  }, [messages.length, lastMessageContentLen]);
+  }, [messages.length, lastMessageContentLen, scrollToBottom]);
 
-  const send = async () => {
-    const content = input.trim();
+  const handleFeedScroll = () => {
+    const el = feedRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const isNear = distance < 100;
+    nearBottomRef.current = isNear;
+    if (isNear) setShowJumpBottom(false);
+  };
+
+  const send = async (attachments: AttachedSnippet[]) => {
+    const parts: string[] = [];
+    if (replyTarget) {
+      parts.push(formatQuotePrefix(replyTarget.sender, replyTarget.snippet));
+    }
+    if (input.trim()) {
+      parts.push(input.trim());
+    }
+    for (const att of attachments) {
+      const ext = att.name.split(".").pop() || "txt";
+      parts.push(`\n\n附件：\`${att.name}\`\n\`\`\`${ext}\n${att.content}\n\`\`\``);
+    }
+    const content = parts.join("").trim();
     if (!content || sending) return;
     setSending(true);
     try {
@@ -228,6 +240,8 @@ export function GroupChat({
         mode,
       });
       setInput("");
+      setReplyTarget(null);
+      nearBottomRef.current = true;
       if (res.run) {
         onNotify(
           res.targets.length
@@ -259,467 +273,604 @@ export function GroupChat({
   const insertMention = (name: string) => {
     const token = `@${name} `;
     setInput((prev) => (prev.includes(token) ? prev : `${token}${prev}`));
+    requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
+  const handleMentionClick = (name: string) => {
+    const found = group.members.find(
+      (m) => m.displayName.toLowerCase() === name.toLowerCase(),
+    );
+    if (found) {
+      setSelectedMember(found);
+      setShowRightPanel(true);
+    }
+  };
+
+  const handleCopyMessage = (msg: GroupMessage) => {
+    void navigator.clipboard?.writeText(msg.content).then(() => {
+      setCopiedId(msg.id);
+      setTimeout(() => setCopiedId(""), 1400);
+    });
+  };
+
+  const handleDownloadArtifact = async (artifact: ChatArtifact) => {
+    try {
+      if (window.relay?.save) {
+        const saved = await window.relay.save(artifact.title, artifact.content);
+        if (saved) onNotify(`已保存 ${artifact.title}`);
+        return;
+      }
+    } catch {
+      /* fallback to browser download below */
+    }
+    const blob = new Blob([artifact.content], {
+      type: "text/plain;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = artifact.title;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const jumpToQuotedMessage = (sender: string, snippet: string) => {
+    const clean = snippet.slice(0, 24).trim();
+    const target = [...messages]
+      .reverse()
+      .find(
+        (m) =>
+          (m.memberName === sender ||
+            (sender === "本地用户" && m.senderKind === "user")) &&
+          m.content.includes(clean),
+      );
+    if (!target) return;
+    const node = document.getElementById(`msg-${target.id}`);
+    if (node) {
+      node.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedId(target.id);
+      setTimeout(() => setHighlightedId(""), 1800);
+    }
+  };
+
+  const totalMembers = group.members.length + 1;
+
   return (
-    <div className="group-chat">
-      <div className="gc-header drag">
-        <div className="gc-head-left">
-          {onOpenNav && (
-            <button
-              type="button"
-              className="compact no-drag"
-              aria-label="打开菜单"
-              onClick={onOpenNav}
-            >
-              <Menu size={16} />
-            </button>
-          )}
-          <h2 className="gc-title" title={group.name}>
-            {group.name}
-          </h2>
-          <button
-            type="button"
-            className="gc-meta-pill no-drag"
-            onClick={() => {
-              setShowMenu(false);
-              setShowMembers((v) => !v);
-            }}
-          >
-            <Users size={12} />
-            {group.members.length}
-          </button>
-          {activeRun && (
-            <span className={"agent-status " + activeRun.state}>
-              {runStateLabels[activeRun.state]}
-              {activeRun.round > 0
-                ? ` · 第 ${activeRun.round}${activeRun.maxRounds ? `/${activeRun.maxRounds}` : ""} 轮`
-                : ""}
-              {activeRun.state === "running" && activeRun.activeMemberId
-                ? ` · @${group.members.find((m) => m.id === activeRun.activeMemberId)?.displayName || "处理中"}`
-                : ""}
-            </span>
-          )}
-          {workspaceName && (
-            <span
-              className="gc-workspace-pill"
-              title={`项目目录：${group.workspacePath}`}
-            >
-              <Folder size={12} />
-              {workspaceName}
-            </span>
-          )}
-        </div>
-
-        <div className="gc-head-right no-drag">
-          {activeRun?.state === "running" && (
-            <>
+    <div className="group-chat-layout">
+      <div className="group-chat-main">
+        {/* Top Header */}
+        <header className="gc-header drag">
+          <div className="gc-head-left">
+            {onOpenNav && (
               <button
-                className="gc-icon-btn"
-                title="暂停交接"
-                onClick={() => void control("pause")}
+                type="button"
+                className="icon-btn-subtle compact no-drag"
+                aria-label="打开菜单"
+                onClick={onOpenNav}
               >
-                <Pause size={13} />
-                暂停
+                <Menu size={18} />
               </button>
-              <button
-                className="gc-icon-btn danger"
-                title="终止接管"
-                onClick={() => void control("stop")}
-              >
-                <Square size={12} />
-                终止
-              </button>
-            </>
-          )}
-          {activeRun?.state === "paused" && (
-            <>
-              <button
-                className="primary gc-action-sm"
-                onClick={() => void control("resume")}
-              >
-                恢复
-              </button>
-              <button
-                className="gc-icon-btn danger"
-                onClick={() => void control("stop")}
-              >
-                <Square size={12} />
-                终止
-              </button>
-            </>
-          )}
-          {activeRun?.state === "awaiting_accept" && (
-            <button
-              className="primary gc-action-sm"
-              onClick={() => void control("accept")}
-            >
-              <Check size={13} />
-              验收
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="avatar-stack"
-            aria-label="查看成员"
-            onClick={() => {
-              setShowMenu(false);
-              setShowMembers((v) => !v);
-            }}
-          >
-            {group.members.slice(0, 4).map((m) => (
-              <MemberAvatar
-                key={m.id}
-                iconDataUrl={m.agentIconDataUrl}
-                kind={m.agentKind}
-                name={m.displayName}
-                role={m.role}
-                variant="stack"
-              />
-            ))}
-            {group.members.length > 4 && (
-              <span className="stack-avatar more">
-                +{group.members.length - 4}
-              </span>
             )}
-          </button>
+            <GroupAvatar groupId={group.id} size={34} />
+            <div className="gc-head-title-group">
+              <h2 className="gc-title" title={group.name}>
+                {group.name}
+              </h2>
+              <span className="gc-member-count">{totalMembers} 人</span>
+            </div>
+          </div>
 
-          <button
-            type="button"
-            className="gc-icon-btn"
-            disabled={busy}
-            onClick={onEdit}
-          >
-            <Pencil size={13} />
-            编辑成员
-          </button>
-
-          <div className="gc-menu-anchor">
+          <div className="gc-head-right no-drag">
             <button
               type="button"
-              className="gc-icon-btn icon-only"
-              aria-label="更多操作"
-              disabled={busy}
+              className={`icon-btn-subtle ${showSearch ? "active" : ""}`.trim()}
+              aria-label="搜索消息"
+              title="搜索消息"
               onClick={() => {
-                setShowMembers(false);
-                setShowMenu((v) => !v);
+                setShowSearch((v) => {
+                  const next = !v;
+                  if (next) requestAnimationFrame(() => searchInputRef.current?.focus());
+                  else setSearchQuery("");
+                  return next;
+                });
               }}
             >
-              <MoreHorizontal size={16} />
+              <Search size={17} />
             </button>
-            {showMenu && (
-              <div className="gc-popover menu">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMenu(false);
-                    onManageAgents();
-                  }}
-                >
-                  <Settings2 size={14} />
-                  Agent 连接
-                </button>
-                <button
-                  type="button"
-                  className="danger"
-                  onClick={() => {
-                    setShowMenu(false);
-                    onDelete();
-                  }}
-                >
-                  <Trash2 size={14} />
-                  删除群聊
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {showMembers && (
-          <div className="gc-popover members-pop no-drag">
-            <div className="gc-pop-head">
-              <b>群成员（{group.members.length}）</b>
-              <small>点击 @ 提及</small>
-            </div>
-            <div className="gc-pop-list">
-              {group.members.map((m) => (
-                <button
-                  type="button"
-                  key={m.id}
-                  className="gc-pop-member"
-                  onClick={() => {
-                    insertMention(m.displayName);
-                    setShowMembers(false);
-                  }}
-                >
-                  <MemberAvatar
-                    iconDataUrl={m.agentIconDataUrl}
-                    kind={m.agentKind}
-                    name={m.displayName}
-                    role={m.role}
-                    variant="stack"
-                  />
-                  <div className="gc-pop-meta">
-                    <b>@{m.displayName}</b>
-                    <small>
-                      {m.roleName || roleLabels[m.role] || m.role}
-                      {m.agentName ? ` · ${m.agentName}` : ""}
-                      {m.agentKind ? ` (${agentKindLabels[m.agentKind]})` : ""}
-                    </small>
-                  </div>
-                  <AgentStatusBadge status={m.agentStatus} />
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="chat-canvas scroll" ref={feedRef}>
-        {messages.length === 0 ? (
-          <div className="empty-chat">
-            <small>暂无消息，点击右上角成员头像可快速 @</small>
-          </div>
-        ) : (
-          messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={
-                msg.senderKind === "system"
-                  ? "chat-system"
-                  : msg.senderKind === "user"
-                    ? "chat-row user"
-                    : "chat-row agent"
-              }
+            <button
+              type="button"
+              className={`icon-btn-subtle ${showRightPanel ? "active" : ""}`.trim()}
+              aria-label={showRightPanel ? "收起群成员面板" : "展开群成员面板"}
+              title={showRightPanel ? "收起群成员面板" : "展开群成员面板"}
+              onClick={() => setShowRightPanel((v) => !v)}
             >
-              {msg.senderKind === "system" ? (
-                <small>{msg.content}</small>
-              ) : msg.senderKind === "user" ? (
-                <div className="bubble user">
-                  <div className="chat-content">{msg.content}</div>
+              <PanelRight size={17} />
+            </button>
+
+            <div className="gc-menu-anchor" ref={menuRef}>
+              <button
+                type="button"
+                className="icon-btn-subtle"
+                aria-label="更多操作"
+                disabled={busy}
+                onClick={() => setShowMenu((v) => !v)}
+              >
+                <MoreHorizontal size={18} />
+              </button>
+              {showMenu && (
+                <div className="gc-popover menu">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMenu(false);
+                      onEdit();
+                    }}
+                  >
+                    <Pencil size={14} />
+                    编辑成员与群设置
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMenu(false);
+                      onManageAgents();
+                    }}
+                  >
+                    <Settings2 size={14} />
+                    Agent 连接
+                  </button>
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() => {
+                      setShowMenu(false);
+                      onDelete();
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    删除群聊
+                  </button>
                 </div>
-              ) : (
-                <>
-                  {(() => {
-                    const member = group.members.find((m) => m.id === msg.memberId);
-                    return (
-                      <MemberAvatar
-                        iconDataUrl={member?.agentIconDataUrl}
-                        kind={member?.agentKind}
-                        name={msg.memberName}
-                        role={msg.role}
-                        variant="bubble"
-                      />
-                    );
-                  })()}
-                  <div className="bubble agent">
-                    <div className="bubble-head">
-                      <b>@{msg.memberName}</b>
-                      {msg.role && (
-                        <span className="pill">
-                          {group.members.find((m) => m.id === msg.memberId)
-                            ?.roleName ||
-                            roleLabels[msg.role] ||
-                            msg.role}
-                        </span>
-                      )}
-                      {msg.verdict && (
-                        <span
-                          className={
-                            "agent-status " +
-                            (msg.verdict === "approved"
-                              ? "available"
-                              : "needs_login")
-                          }
-                        >
-                          {verdictLabels[msg.verdict] || msg.verdict}
-                        </span>
-                      )}
-                      {msg.status === "running" && (
-                        <small className="running-dot">执行中…</small>
-                      )}
-                      {msg.status === "failed" && (
-                        <small className="red">失败</small>
-                      )}
-                      {msg.status === "cancelled" && <small>已终止</small>}
-                    </div>
-                    <div className="chat-content">
-                      <MarkdownView
-                        content={msg.content}
-                        streaming={msg.status === "running"}
-                      />
-                    </div>
-                    {msg.error && (
-                      <div className="form-error">错误：{msg.error}</div>
-                    )}
-                    {msg.diffText && (
-                      <details className="diff-details">
-                        <summary>
-                          <Code2 size={13} />
-                          代码差异
-                        </summary>
-                        <pre>
-                          {msg.diffText.split("\n").map((line, i) => (
-                            <div
-                              key={i}
-                              className={
-                                line.startsWith("+")
-                                  ? "plus"
-                                  : line.startsWith("-")
-                                    ? "minus"
-                                    : ""
-                              }
-                            >
-                              {line || " "}
-                            </div>
-                          ))}
-                        </pre>
-                      </details>
-                    )}
-                  </div>
-                </>
               )}
             </div>
-          ))
-        )}
-      </div>
+          </div>
+        </header>
 
-      <footer className="chat-footer">
-        <div className="composer-wrap">
-          {mentionRange && mentionCandidates.length > 0 && (
-            <div
-              className="mention-popover"
-              role="listbox"
-              aria-label="选择要 @ 的成员"
+        {/* Inline Message Search Bar */}
+        {showSearch && (
+          <div className="gc-search-bar">
+            <Search size={14} />
+            <input
+              ref={searchInputRef}
+              value={searchQuery}
+              placeholder="搜索当前群聊消息…"
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            {searchQuery && (
+              <small className="gc-search-count">{filteredMessages.length} 条</small>
+            )}
+            <button
+              type="button"
+              className="icon-btn-tiny"
+              aria-label="关闭消息搜索"
+              onClick={() => {
+                setShowSearch(false);
+                setSearchQuery("");
+              }}
             >
-              {mentionCandidates.map((m, idx) => (
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={idx === mentionIdx}
-                  key={m.id}
-                  className={
-                    "mention-option" + (idx === mentionIdx ? " active" : "")
-                  }
-                  onMouseEnter={() => setMentionIdx(idx)}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    selectMentionCandidate(m.displayName);
-                  }}
-                >
-                  <MemberAvatar
-                    iconDataUrl={m.agentIconDataUrl}
-                    kind={m.agentKind}
-                    name={m.displayName}
-                    role={m.role}
-                    variant="stack"
-                  />
-                  <div className="gc-pop-meta">
-                    <b>@{m.displayName}</b>
-                    <small>
-                      {m.roleName || roleLabels[m.role] || m.role}
-                      {m.agentName ? ` · ${m.agentName}` : ""}
-                    </small>
-                  </div>
-                  <AgentStatusBadge status={m.agentStatus} />
-                </button>
-              ))}
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {/* Active Task Status / Acceptance Bar */}
+        {activeRun &&
+          ["running", "paused", "awaiting_accept", "failed"].includes(
+            activeRun.state,
+          ) && (
+            <div className={`run-banner ${activeRun.state}`}>
+              <div className="run-banner-meta">
+                <span className={`run-dot ${activeRun.state}`} />
+                <strong>{runStateLabels[activeRun.state]}</strong>
+                {activeRun.round > 0 && (
+                  <span>
+                    第 {activeRun.round}
+                    {activeRun.maxRounds ? `/${activeRun.maxRounds}` : ""} 轮
+                  </span>
+                )}
+                {activeRun.state === "running" && activeMember && (
+                  <span className="run-banner-actor">
+                    · @{activeMember.displayName}
+                  </span>
+                )}
+              </div>
+              <div className="run-banner-actions">
+                {activeRun.state === "running" && (
+                  <>
+                    <button
+                      type="button"
+                      className="run-btn"
+                      onClick={() => void control("pause")}
+                    >
+                      <Pause size={13} />
+                      暂停
+                    </button>
+                    <button
+                      type="button"
+                      className="run-btn danger"
+                      onClick={() => void control("stop")}
+                    >
+                      <Square size={12} />
+                      终止
+                    </button>
+                  </>
+                )}
+                {activeRun.state === "paused" && (
+                  <>
+                    <button
+                      type="button"
+                      className="run-btn primary"
+                      onClick={() => void control("resume")}
+                    >
+                      <Play size={12} />
+                      恢复
+                    </button>
+                    <button
+                      type="button"
+                      className="run-btn danger"
+                      onClick={() => void control("stop")}
+                    >
+                      <Square size={12} />
+                      终止
+                    </button>
+                  </>
+                )}
+                {activeRun.state === "awaiting_accept" && (
+                  <button
+                    type="button"
+                    className="run-btn primary"
+                    onClick={() => void control("accept")}
+                  >
+                    <Check size={13} />
+                    确认验收
+                  </button>
+                )}
+              </div>
             </div>
           )}
-          <div className="composer-card">
-            <div className="mode-row">
-              {(Object.keys(modeLabels) as ChatMode[]).map((m) => (
-                <button
-                  type="button"
-                  key={m}
-                  className={mode === m ? "on" : ""}
-                  onClick={() => setMode(m)}
-                >
-                  {modeLabels[m]}
-                </button>
-              ))}
-            </div>
-            <div className="composer-input-row">
-              <textarea
-                ref={textareaRef}
-                rows={2}
-                aria-label="群聊消息"
-                placeholder="输入消息或 @成员…"
-                value={input}
-                onChange={(e) => {
-                  setInput(e.target.value);
-                  updateMentionFromEl(e.target);
-                }}
-                onClick={(e) => updateMentionFromEl(e.currentTarget)}
-                onKeyUp={(e) => {
-                  if (
-                    e.key === "ArrowLeft" ||
-                    e.key === "ArrowRight" ||
-                    e.key === "Home" ||
-                    e.key === "End"
-                  ) {
-                    updateMentionFromEl(e.currentTarget);
-                  }
-                }}
-                onBlur={() => setMentionRange(null)}
-                onKeyDown={(e) => {
-                  if (
-                    mentionRange &&
-                    mentionCandidates.length > 0 &&
-                    !e.nativeEvent.isComposing
-                  ) {
-                    if (e.key === "ArrowDown") {
-                      e.preventDefault();
-                      setMentionIdx((i) => (i + 1) % mentionCandidates.length);
-                      return;
-                    }
-                    if (e.key === "ArrowUp") {
-                      e.preventDefault();
-                      setMentionIdx(
-                        (i) =>
-                          (i - 1 + mentionCandidates.length) %
-                          mentionCandidates.length,
-                      );
-                      return;
-                    }
-                    if (e.key === "Escape") {
-                      e.preventDefault();
-                      setMentionRange(null);
-                      return;
-                    }
-                    if (e.key === "Enter" || e.key === "Tab") {
-                      e.preventDefault();
-                      const chosen =
-                        mentionCandidates[mentionIdx] ?? mentionCandidates[0];
-                      if (chosen) selectMentionCandidate(chosen.displayName);
-                      return;
-                    }
-                  }
-                  if (
-                    e.key === "Enter" &&
-                    !e.shiftKey &&
-                    !e.nativeEvent.isComposing
-                  ) {
-                    e.preventDefault();
-                    void send();
-                  }
-                }}
+
+        {/* Open Message Feed */}
+        <div className="chat-canvas-wrap">
+          <div
+            className="chat-canvas scroll"
+            ref={feedRef}
+            onScroll={handleFeedScroll}
+          >
+            {filteredMessages.length === 0 ? (
+              <div className="empty-chat">
+                <div className="empty-chat-avatars">
+                  {group.members.slice(0, 4).map((m) => (
+                    <MemberAvatar
+                      key={m.id}
+                      memberId={m.id}
+                      name={m.displayName}
+                      role={m.role}
+                      size={40}
+                      presence={mapAgentStatusToPresence(m.agentStatus)}
+                      showPresence
+                    />
+                  ))}
+                </div>
+                <p>
+                  {searchQuery.trim()
+                    ? "没有找到匹配的消息"
+                    : "在下方输入需求，或 @ 成员开始协作"}
+                </p>
+              </div>
+            ) : (
+              filteredMessages.map((msg, idx) => {
+                const prev = idx > 0 ? filteredMessages[idx - 1] : undefined;
+                const showDate = shouldShowDateDivider(prev, msg);
+                const collapsed = !showDate && shouldCollapseMessage(prev, msg);
+                const member = group.members.find((m) => m.id === msg.memberId);
+                const isRunningMsg = msg.status === "running";
+                const presence = mapAgentStatusToPresence(
+                  member?.agentStatus,
+                  isRunningMsg,
+                );
+                const roleLabel =
+                  member?.roleName || roleLabels[msg.role] || msg.role;
+                const quote = parseReplyQuote(msg.content);
+                const displayBody = quote ? quote.body : msg.content;
+                const parsedVerdict =
+                  msg.senderKind === "agent"
+                    ? parseVerdictMessage(displayBody, Boolean(msg.verdict))
+                    : null;
+                const artifacts = extractMessageArtifacts(msg, idx + 1);
+                const longDoc = artifacts.find((a) => a.kind === "markdown");
+                const diffArt = artifacts.find((a) => a.kind === "diff");
+
+                return (
+                  <div key={msg.id}>
+                    {showDate && (
+                      <div className="date-divider">
+                        <span>{formatDateDivider(msg.createdAt)}</span>
+                      </div>
+                    )}
+
+                    {msg.senderKind === "system" ? (
+                      <div className="chat-system">
+                        <span>{msg.content}</span>
+                      </div>
+                    ) : msg.senderKind === "user" ? (
+                      <div
+                        id={`msg-${msg.id}`}
+                        className={`chat-row user ${collapsed ? "collapsed" : ""} ${highlightedId === msg.id ? "highlighted" : ""}`.trim()}
+                      >
+                        <div className="msg-hover-bar user">
+                          <button
+                            type="button"
+                            title="引用回复"
+                            aria-label="引用回复"
+                            onClick={() => {
+                              setReplyTarget({
+                                id: msg.id,
+                                sender: "本地用户",
+                                snippet: displayBody.replace(/\s+/g, " ").slice(0, 60),
+                              });
+                              textareaRef.current?.focus();
+                            }}
+                          >
+                            <Reply size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            title="复制"
+                            aria-label="复制消息"
+                            onClick={() => handleCopyMessage(msg)}
+                          >
+                            {copiedId === msg.id ? (
+                              <Check size={14} />
+                            ) : (
+                              <Copy size={14} />
+                            )}
+                          </button>
+                        </div>
+
+                        <div className="user-msg-col">
+                          {!collapsed && (
+                            <div className="msg-head user">
+                              <span className="msg-name">本地用户</span>
+                              <span className="msg-role">群主</span>
+                              <span className="msg-time">
+                                {formatTime(msg.createdAt)}
+                              </span>
+                            </div>
+                          )}
+                          <div className="user-bubble">
+                            {quote && (
+                              <QuoteMessage
+                                sender={quote.sender}
+                                snippet={quote.snippet}
+                                onJump={() =>
+                                  jumpToQuotedMessage(quote.sender, quote.snippet)
+                                }
+                              />
+                            )}
+                            <div className="msg-body-text">
+                              <MentionText
+                                text={displayBody}
+                                knownNames={knownNames}
+                                onMentionClick={handleMentionClick}
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        {collapsed ? (
+                          <span className="avatar-spacer" aria-hidden="true" />
+                        ) : (
+                          <MemberAvatar
+                            name="本地用户"
+                            isUser
+                            size={38}
+                            presence="online"
+                            showPresence
+                          />
+                        )}
+                      </div>
+                    ) : (
+                      <div
+                        id={`msg-${msg.id}`}
+                        className={`chat-row agent ${collapsed ? "collapsed" : ""} ${highlightedId === msg.id ? "highlighted" : ""}`.trim()}
+                      >
+                        {collapsed ? (
+                          <span className="avatar-spacer" aria-hidden="true" />
+                        ) : (
+                          <MemberAvatar
+                            memberId={msg.memberId}
+                            name={msg.memberName}
+                            role={msg.role}
+                            size={38}
+                            presence={presence}
+                            showPresence
+                          />
+                        )}
+
+                        <div className="agent-msg-col">
+                          {!collapsed && (
+                            <div className="msg-head agent">
+                              <span className="msg-name">{msg.memberName}</span>
+                              {roleLabel && (
+                                <span className="msg-role">{roleLabel}</span>
+                              )}
+                              <span className="msg-time">
+                                {formatTime(msg.createdAt)}
+                              </span>
+                              {msg.status === "failed" && (
+                                <span className="msg-status-tag error">
+                                  失败
+                                </span>
+                              )}
+                              {msg.status === "cancelled" && (
+                                <span className="msg-status-tag">已终止</span>
+                              )}
+                            </div>
+                          )}
+
+                          {quote && (
+                            <QuoteMessage
+                              sender={quote.sender}
+                              snippet={quote.snippet}
+                              onJump={() =>
+                                jumpToQuotedMessage(quote.sender, quote.snippet)
+                              }
+                            />
+                          )}
+
+                          <div className="agent-open-body">
+                            {parsedVerdict ? (
+                              <ReviewCard verdict={parsedVerdict} />
+                            ) : longDoc ? (
+                              <div className="deliverable-inline">
+                                <p className="msg-body-text">
+                                  {extractShortConclusion(displayBody) ||
+                                    "已生成完整方案文档，点击下方卡片查看详情。"}
+                                </p>
+                                <AttachmentCard
+                                  artifact={longDoc}
+                                  onPreview={(art) => setPreviewArtifact(art)}
+                                  onDownload={(art) =>
+                                    void handleDownloadArtifact(art)
+                                  }
+                                />
+                              </div>
+                            ) : (
+                              <MarkdownView
+                                content={displayBody}
+                                streaming={isRunningMsg}
+                                knownNames={knownNames}
+                                onMentionClick={handleMentionClick}
+                              />
+                            )}
+
+                            {diffArt && (
+                              <div className="deliverable-diff-wrap">
+                                <AttachmentCard
+                                  artifact={diffArt}
+                                  onPreview={(art) => setPreviewArtifact(art)}
+                                  onDownload={(art) =>
+                                    void handleDownloadArtifact(art)
+                                  }
+                                />
+                              </div>
+                            )}
+
+                            {msg.error && (
+                              <div className="msg-error-line">
+                                错误：{msg.error}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="msg-hover-bar agent">
+                          <button
+                            type="button"
+                            title="引用回复"
+                            aria-label="引用回复"
+                            onClick={() => {
+                              setReplyTarget({
+                                id: msg.id,
+                                sender: msg.memberName,
+                                snippet: displayBody.replace(/\s+/g, " ").slice(0, 60),
+                              });
+                              textareaRef.current?.focus();
+                            }}
+                          >
+                            <Reply size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            title="复制"
+                            aria-label="复制消息"
+                            onClick={() => handleCopyMessage(msg)}
+                          >
+                            {copiedId === msg.id ? (
+                              <Check size={14} />
+                            ) : (
+                              <Copy size={14} />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+
+            {activeRun?.state === "running" && activeMember && (
+              <ExecutionIndicator
+                memberName={activeMember.displayName}
+                role={activeMember.role}
               />
-              <button
-                className="send-btn"
-                aria-label="发送消息"
-                disabled={
-                  !input.trim() || sending || activeRun?.state === "running"
-                }
-                onClick={() => void send()}
-              >
-                <ArrowUp size={17} />
-              </button>
-            </div>
+            )}
           </div>
+
+          {showJumpBottom && (
+            <button
+              type="button"
+              className="jump-bottom-btn"
+              onClick={() => scrollToBottom(true)}
+            >
+              <ArrowDown size={14} />
+              新消息
+            </button>
+          )}
         </div>
-      </footer>
+
+        {/* Bottom Composer */}
+        <MessageComposer
+          members={group.members}
+          input={input}
+          onInputChange={setInput}
+          mode={mode}
+          onModeChange={setMode}
+          sending={sending}
+          isRunning={activeRun?.state === "running"}
+          replyTarget={replyTarget}
+          onClearReply={() => setReplyTarget(null)}
+          onSend={send}
+          onStop={() => void control("stop")}
+          onNotify={onNotify}
+          textareaRef={textareaRef}
+        />
+      </div>
+
+      {/* Right Slide-Over Artifact Preview OR Collapsible Members Panel */}
+      {previewArtifact ? (
+        <ArtifactPreview
+          artifact={previewArtifact}
+          onClose={() => setPreviewArtifact(null)}
+          onDownload={(art) => void handleDownloadArtifact(art)}
+        />
+      ) : (
+        showRightPanel && (
+          <GroupMemberPanel
+            group={group}
+            activeRun={activeRun}
+            artifacts={allArtifacts}
+            selectedMember={selectedMember}
+            onSelectMember={setSelectedMember}
+            onMentionMember={insertMention}
+            onEditGroup={onEdit}
+            onPreviewArtifact={(art) => setPreviewArtifact(art)}
+            onDownloadArtifact={(art) => void handleDownloadArtifact(art)}
+            onCloseMobile={() => setShowRightPanel(false)}
+          />
+        )
+      )}
     </div>
   );
 }

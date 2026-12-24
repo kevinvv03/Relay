@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
+import { MentionText } from "./MentionText";
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
@@ -25,7 +26,11 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   );
 }
 
-function renderInline(text: string): ReactNode[] {
+function renderInline(
+  text: string,
+  knownNames?: string[],
+  onMentionClick?: (name: string) => void,
+): ReactNode[] {
   const nodes: ReactNode[] = [];
   const tokenRe =
     /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
@@ -33,7 +38,16 @@ function renderInline(text: string): ReactNode[] {
   let key = 0;
   for (const m of text.matchAll(tokenRe)) {
     const start = m.index ?? 0;
-    if (start > last) nodes.push(text.slice(last, start));
+    if (start > last) {
+      nodes.push(
+        <MentionText
+          key={key++}
+          text={text.slice(last, start)}
+          knownNames={knownNames}
+          onMentionClick={onMentionClick}
+        />,
+      );
+    }
     const tok = m[0];
     if (tok.startsWith("`") && tok.endsWith("`")) {
       nodes.push(
@@ -63,7 +77,16 @@ function renderInline(text: string): ReactNode[] {
     }
     last = start + tok.length;
   }
-  if (last < text.length) nodes.push(text.slice(last));
+  if (last < text.length) {
+    nodes.push(
+      <MentionText
+        key={key}
+        text={text.slice(last)}
+        knownNames={knownNames}
+        onMentionClick={onMentionClick}
+      />,
+    );
+  }
   return nodes;
 }
 
@@ -79,10 +102,15 @@ function parseTableRow(line: string): string[] {
 export function MarkdownView({
   content,
   streaming,
+  knownNames,
+  onMentionClick,
 }: {
   content: string;
   streaming?: boolean;
+  knownNames?: string[];
+  onMentionClick?: (name: string) => void;
 }) {
+  const inline = (text: string) => renderInline(text, knownNames, onMentionClick);
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
@@ -118,7 +146,7 @@ export function MarkdownView({
     const heading = line.match(/^(#{1,4})\s+(.*)$/);
     if (heading) {
       const level = heading[1].length;
-      const body = renderInline(heading[2]);
+      const body = inline(heading[2]);
       if (level === 1) blocks.push(<h3 key={key++} className="md-h">{body}</h3>);
       else if (level === 2)
         blocks.push(<h4 key={key++} className="md-h">{body}</h4>);
@@ -137,7 +165,7 @@ export function MarkdownView({
       blocks.push(
         <blockquote key={key++} className="md-quote">
           {quoteLines.map((q, idx) => (
-            <p key={idx}>{renderInline(q)}</p>
+            <p key={idx}>{inline(q)}</p>
           ))}
         </blockquote>,
       );
@@ -163,7 +191,7 @@ export function MarkdownView({
             <thead>
               <tr>
                 {headers.map((h, idx) => (
-                  <th key={idx}>{renderInline(h)}</th>
+                  <th key={idx}>{inline(h)}</th>
                 ))}
               </tr>
             </thead>
@@ -171,7 +199,7 @@ export function MarkdownView({
               {rows.map((r, rIdx) => (
                 <tr key={rIdx}>
                   {headers.map((_, cIdx) => (
-                    <td key={cIdx}>{renderInline(r[cIdx] ?? "")}</td>
+                    <td key={cIdx}>{inline(r[cIdx] ?? "")}</td>
                   ))}
                 </tr>
               ))}
@@ -192,7 +220,7 @@ export function MarkdownView({
       blocks.push(
         <ul key={key++} className="md-list">
           {items.map((item, idx) => (
-            <li key={idx}>{renderInline(item)}</li>
+            <li key={idx}>{inline(item)}</li>
           ))}
         </ul>,
       );
@@ -209,7 +237,7 @@ export function MarkdownView({
       blocks.push(
         <ol key={key++} className="md-list">
           {items.map((item, idx) => (
-            <li key={idx}>{renderInline(item)}</li>
+            <li key={idx}>{inline(item)}</li>
           ))}
         </ol>,
       );
@@ -235,7 +263,7 @@ export function MarkdownView({
         {para.map((p, idx) => (
           <span key={idx}>
             {idx > 0 && <br />}
-            {renderInline(p)}
+            {inline(p)}
           </span>
         ))}
       </p>,
