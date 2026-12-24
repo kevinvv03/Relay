@@ -4,6 +4,8 @@ import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { logError, logInfo } from "./logger.js";
 import { runAntigravityDesktopTurn } from "./nativeAntigravity.js";
 import { runCodexDesktopTurn } from "./nativeCodex.js";
+import { runDeepseekTurn } from "./nativeDeepseek.js";
+import { runZcodeTurn } from "./nativeZcode.js";
 import type { ApiProtocol } from "./providerPresets.js";
 import {
   callOpenAiCompatibleStream,
@@ -413,6 +415,33 @@ function startAssistantGeneration(
           workspacePath: "",
           title: thread.title,
           prompt: latestUser,
+          signal: controller.signal,
+          onDelta: (t) => flushDelta(t, ""),
+        });
+        ok = res.ok;
+        reply = res.reply;
+        error = res.error;
+      } else if (kind === "zcode_desktop" || kind === "zcode_cli") {
+        const latestUser = messages.filter((m) => m.role === "user").pop()?.content ?? "";
+        const res = await runZcodeTurn({
+          endpoint: thread.agent_endpoint || (kind === "zcode_desktop" ? "/Applications/ZCode.app" : "zcode"),
+          prompt: latestUser,
+          systemPrompt: thread.system_prompt || undefined,
+          readOnly: true,
+          signal: controller.signal,
+          onDelta: (t) => flushDelta(t, ""),
+        });
+        ok = res.ok;
+        reply = res.reply;
+        error = res.error;
+      } else if (kind === "deepseek_desktop" || kind === "deepseek_cli") {
+        const latestUser = messages.filter((m) => m.role === "user").pop()?.content ?? "";
+        const res = await runDeepseekTurn({
+          endpoint:
+            thread.agent_endpoint ||
+            (kind === "deepseek_desktop" ? "/Applications/DeepSeek Harness.app" : "dsh"),
+          prompt: latestUser,
+          systemPrompt: thread.system_prompt || undefined,
           signal: controller.signal,
           onDelta: (t) => flushDelta(t, ""),
         });

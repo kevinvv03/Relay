@@ -15,6 +15,8 @@ import {
   resolveCodexSocket,
   runCodexDesktopTurn,
 } from "./nativeCodex.js";
+import { runDeepseekTurn } from "./nativeDeepseek.js";
+import { runZcodeTurn } from "./nativeZcode.js";
 import {
   buildExecutionPrompt,
   resolvePrompt,
@@ -908,6 +910,47 @@ async function executeMember(opts: {
       startErrorPrefix: "启动 Antigravity CLI 失败",
       onDelta: opts.onDelta,
     });
+  }
+  if (kind === "zcode_desktop" || kind === "zcode_cli") {
+    const prevSession = opts.ephemeral
+      ? ""
+      : String(opts.member.sessionId ?? "").trim();
+    const res = await runZcodeTurn({
+      endpoint: String(agent.endpoint),
+      workspacePath: opts.workspacePath,
+      prompt: opts.prompt,
+      systemPrompt: opts.systemPrompt,
+      readOnly: opts.readOnly,
+      sessionId: prevSession || undefined,
+      signal: opts.ctx.controller.signal,
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      onDelta: opts.onDelta,
+    });
+    if (!opts.ephemeral && res.sessionId && res.sessionId !== prevSession) {
+      opts.member.sessionId = res.sessionId;
+      updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId);
+    }
+    return res;
+  }
+  if (kind === "deepseek_desktop" || kind === "deepseek_cli") {
+    const prevSession = opts.ephemeral
+      ? ""
+      : String(opts.member.sessionId ?? "").trim();
+    const res = await runDeepseekTurn({
+      endpoint: String(agent.endpoint),
+      workspacePath: opts.workspacePath,
+      prompt: opts.prompt,
+      systemPrompt: opts.systemPrompt,
+      sessionId: prevSession || undefined,
+      signal: opts.ctx.controller.signal,
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      onDelta: opts.onDelta,
+    });
+    if (!opts.ephemeral && res.sessionId && res.sessionId !== prevSession) {
+      opts.member.sessionId = res.sessionId;
+      updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId);
+    }
+    return res;
   }
   return callOpenAiCompatibleStream({
     endpoint: String(agent.endpoint),
