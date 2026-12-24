@@ -1,0 +1,380 @@
+import { useEffect, useRef, useState } from "react";
+import { AtSign, FileText, Paperclip, Send, Smile, Square, X } from "lucide-react";
+import { applyMention, findMentionQuery, type MentionRange } from "./chatUtils";
+import { CollaborationModeSelector } from "./CollaborationModeSelector";
+import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
+import { roleLabels, type ChatMode, type GroupMember } from "./model";
+
+const QUICK_EMOJIS = ["👍", "❤️", "🎉", "👀", "🚀", "✅", "🤔", "🙏", "💡", "🛠️"];
+
+export interface AttachedSnippet {
+  name: string;
+  size: number;
+  content: string;
+}
+
+export function MessageComposer({
+  members,
+  input,
+  onInputChange,
+  mode,
+  onModeChange,
+  sending,
+  isRunning,
+  replyTarget,
+  onClearReply,
+  onSend,
+  onStop,
+  onNotify,
+  textareaRef,
+}: {
+  members: GroupMember[];
+  input: string;
+  onInputChange: (val: string) => void;
+  mode: ChatMode;
+  onModeChange: (mode: ChatMode) => void;
+  sending: boolean;
+  isRunning: boolean;
+  replyTarget: { id: string; sender: string; snippet: string } | null;
+  onClearReply: () => void;
+  onSend: (attachments: AttachedSnippet[]) => Promise<void>;
+  onStop: () => void;
+  onNotify: (msg: string) => void;
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
+}) {
+  const [mentionRange, setMentionRange] = useState<MentionRange | null>(null);
+  const [mentionIdx, setMentionIdx] = useState(0);
+  const [showEmoji, setShowEmoji] = useState(false);
+  const [attachments, setAttachments] = useState<AttachedSnippet[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const emojiRef = useRef<HTMLDivElement>(null);
+
+  const mentionCandidates = mentionRange
+    ? members.filter((m) => {
+        const q = mentionRange.query.trim().toLowerCase();
+        if (!q) return true;
+        const roleName = (m.roleName || roleLabels[m.role] || m.role).toLowerCase();
+        return m.displayName.toLowerCase().includes(q) || roleName.includes(q);
+      })
+    : [];
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [input, textareaRef]);
+
+  useEffect(() => {
+    if (!showEmoji) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (!emojiRef.current?.contains(e.target as Node)) setShowEmoji(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [showEmoji]);
+
+  const selectMentionCandidate = (displayName: string) => {
+    if (!mentionRange) return;
+    const { nextText, nextCaret } = applyMention(input, mentionRange, displayName);
+    onInputChange(nextText);
+    setMentionRange(null);
+    setMentionIdx(0);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextCaret, nextCaret);
+    });
+  };
+
+  const updateMentionFromEl = (el: HTMLTextAreaElement) => {
+    const caret = el.selectionStart ?? el.value.length;
+    setMentionRange(findMentionQuery(el.value, caret));
+    setMentionIdx(0);
+  };
+
+  const triggerMentionButton = () => {
+    const el = textareaRef.current;
+    const needsSpace = input.length > 0 && !/\s$/.test(input);
+    const next = `${input}${needsSpace ? " " : ""}@`;
+    onInputChange(next);
+    const caret = next.length;
+    setMentionRange({ start: caret - 1, end: caret, query: "" });
+    setMentionIdx(0);
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(caret, caret);
+    });
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    for (const file of files) {
+      if (file.size > 64 * 1024) {
+        onNotify(`文件「${file.name}」超过 64 KB，暂不支持直接附带全文`);
+        continue;
+      }
+      try {
+        const content = await file.text();
+        setAttachments((prev) => [
+          ...prev.filter((a) => a.name !== file.name),
+          { name: file.name, size: file.size, content },
+        ]);
+      } catch {
+        onNotify(`无法读取文件「${file.name}」`);
+      }
+    }
+  };
+
+  const submit = async () => {
+    if ((!input.trim() && attachments.length === 0) || sending || isRunning) {
+      return;
+    }
+    const currentAttachments = attachments;
+    setAttachments([]);
+    setShowEmoji(false);
+    setMentionRange(null);
+    await onSend(currentAttachments);
+  };
+
+  return (
+    <footer className="chat-footer">
+      <div className="composer-wrap">
+        {mentionRange && mentionCandidates.length > 0 && (
+          <div
+            className="mention-popover"
+            role="listbox"
+            aria-label="选择要 @ 的成员"
+          >
+            {mentionCandidates.map((m, idx) => (
+              <button
+                type="button"
+                role="option"
+                aria-selected={idx === mentionIdx}
+                key={m.id}
+                className={`mention-option ${idx === mentionIdx ? "active" : ""}`.trim()}
+                onMouseEnter={() => setMentionIdx(idx)}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  selectMentionCandidate(m.displayName);
+                }}
+              >
+                <MemberAvatar
+                  memberId={m.id}
+                  name={m.displayName}
+                  role={m.role}
+                  size={30}
+                  presence={mapAgentStatusToPresence(m.agentStatus)}
+                  showPresence
+                />
+                <div className="mention-meta">
+                  <b>{m.displayName}</b>
+                  <small>{m.roleName || roleLabels[m.role] || m.role}</small>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="composer-card">
+          {replyTarget && (
+            <div className="composer-reply-strip">
+              <span className="quote-ref-bar" aria-hidden="true" />
+              <span className="composer-reply-text">
+                回复 <strong>{replyTarget.sender}</strong>：{replyTarget.snippet}
+              </span>
+              <button
+                type="button"
+                className="icon-btn-tiny"
+                aria-label="取消引用"
+                onClick={onClearReply}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
+
+          {attachments.length > 0 && (
+            <div className="composer-attachments">
+              {attachments.map((att) => (
+                <span key={att.name} className="composer-file-chip">
+                  <FileText size={13} />
+                  <span>{att.name}</span>
+                  <button
+                    type="button"
+                    aria-label={`移除 ${att.name}`}
+                    onClick={() =>
+                      setAttachments((prev) =>
+                        prev.filter((item) => item.name !== att.name),
+                      )
+                    }
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <textarea
+            ref={textareaRef}
+            rows={2}
+            aria-label="群聊消息"
+            placeholder="发送消息，输入 @ 提及成员…"
+            value={input}
+            onChange={(e) => {
+              onInputChange(e.target.value);
+              updateMentionFromEl(e.target);
+            }}
+            onClick={(e) => updateMentionFromEl(e.currentTarget)}
+            onKeyUp={(e) => {
+              if (
+                e.key === "ArrowLeft" ||
+                e.key === "ArrowRight" ||
+                e.key === "Home" ||
+                e.key === "End"
+              ) {
+                updateMentionFromEl(e.currentTarget);
+              }
+            }}
+            onBlur={() => setTimeout(() => setMentionRange(null), 120)}
+            onKeyDown={(e) => {
+              if (
+                mentionRange &&
+                mentionCandidates.length > 0 &&
+                !e.nativeEvent.isComposing
+              ) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setMentionIdx((i) => (i + 1) % mentionCandidates.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setMentionIdx(
+                    (i) =>
+                      (i - 1 + mentionCandidates.length) %
+                      mentionCandidates.length,
+                  );
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setMentionRange(null);
+                  return;
+                }
+                if (e.key === "Enter" || e.key === "Tab") {
+                  e.preventDefault();
+                  const chosen =
+                    mentionCandidates[mentionIdx] ?? mentionCandidates[0];
+                  if (chosen) selectMentionCandidate(chosen.displayName);
+                  return;
+                }
+              }
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing
+              ) {
+                e.preventDefault();
+                void submit();
+              }
+            }}
+          />
+
+          <div className="composer-toolbar">
+            <div className="composer-tools-left">
+              <input
+                ref={fileInputRef}
+                type="file"
+                hidden
+                multiple
+                accept=".md,.txt,.json,.ts,.tsx,.js,.jsx,.py,.css,.html,.yaml,.yml,.sql,.diff"
+                onChange={(e) => void handleFileChange(e)}
+              />
+              <button
+                type="button"
+                className="composer-tool-btn"
+                title="附加文本或代码文件（≤ 64 KB）"
+                aria-label="添加附件"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip size={17} />
+              </button>
+              <button
+                type="button"
+                className="composer-tool-btn"
+                title="提及成员 (@)"
+                aria-label="提及成员"
+                onClick={triggerMentionButton}
+              >
+                <AtSign size={17} />
+              </button>
+              <div className="emoji-anchor" ref={emojiRef}>
+                <button
+                  type="button"
+                  className="composer-tool-btn"
+                  title="插入表情"
+                  aria-label="插入表情"
+                  onClick={() => setShowEmoji((v) => !v)}
+                >
+                  <Smile size={17} />
+                </button>
+                {showEmoji && (
+                  <div className="emoji-popover" role="menu" aria-label="快捷表情">
+                    {QUICK_EMOJIS.map((em) => (
+                      <button
+                        type="button"
+                        key={em}
+                        onClick={() => {
+                          onInputChange(`${input}${em}`);
+                          setShowEmoji(false);
+                          textareaRef.current?.focus();
+                        }}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <span className="toolbar-divider" aria-hidden="true" />
+              <CollaborationModeSelector value={mode} onChange={onModeChange} />
+            </div>
+
+            <div className="composer-tools-right">
+              {isRunning && (
+                <button
+                  type="button"
+                  className="stop-btn"
+                  aria-label="停止执行"
+                  title="停止当前执行"
+                  onClick={onStop}
+                >
+                  <Square size={13} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="send-btn"
+                aria-label="发送消息"
+                disabled={
+                  (!input.trim() && attachments.length === 0) ||
+                  sending ||
+                  isRunning
+                }
+                onClick={() => void submit()}
+              >
+                <Send size={15} />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </footer>
+  );
+}

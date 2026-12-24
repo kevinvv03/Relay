@@ -1,0 +1,307 @@
+import type { GroupMessage } from "./model";
+
+export interface MentionRange {
+  start: number;
+  end: number;
+  query: string;
+}
+
+export function findMentionQuery(text: string, caret: number): MentionRange | null {
+  const safeCaret = Math.max(0, Math.min(caret, text.length));
+  const before = text.slice(0, safeCaret);
+  const match = before.match(/(?:^|\s)@([^\s@]*)$/);
+  if (!match) return null;
+  const query = match[1] ?? "";
+  const atIndex = safeCaret - query.length - 1;
+  return { start: atIndex, end: safeCaret, query };
+}
+
+export function applyMention(
+  text: string,
+  range: MentionRange,
+  displayName: string,
+): { nextText: string; nextCaret: number } {
+  const insert = `@${displayName} `;
+  const nextText = text.slice(0, range.start) + insert + text.slice(range.end);
+  return { nextText, nextCaret: range.start + insert.length };
+}
+
+export interface ParsedVerdict {
+  verdict: "approved" | "changes_required" | "needs_info";
+  summary: string;
+  blocking: string[];
+  suggestions: string[];
+  rawJson: string;
+  prose: string;
+}
+
+const VERDICT_VALUES = new Set(["approved", "changes_required", "needs_info"]);
+
+function tryExtractVerdictObject(raw: string): Omit<ParsedVerdict, "prose"> | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  try {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!obj || typeof obj !== "object") return null;
+    const verdict = typeof obj.verdict === "string" ? obj.verdict : "";
+    if (!VERDICT_VALUES.has(verdict)) return null;
+    const summary = typeof obj.summary === "string" ? obj.summary.trim() : "";
+    const toList = (val: unknown): string[] => {
+      if (!Array.isArray(val)) return [];
+      return val
+        .map((item) => {
+          if (typeof item === "string") return item;
+          if (item && typeof item === "object") {
+            const rec = item as Record<string, unknown>;
+            const msg = rec.message || rec.title || rec.description || rec.issue;
+            if (typeof msg === "string") return msg;
+            return JSON.stringify(item);
+          }
+          return String(item);
+        })
+        .filter(Boolean);
+    };
+    const blocking = toList(obj.blocking ?? obj.blockers ?? obj.issues);
+    const suggestions = toList(obj.suggestions ?? obj.notes ?? obj.improvements);
+    return {
+      verdict: verdict as ParsedVerdict["verdict"],
+      summary,
+      blocking,
+      suggestions,
+      rawJson: trimmed,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseVerdictMessage(
+  content: string,
+  hasMsgVerdict = false,
+): ParsedVerdict | null {
+  // 1. Check standalone raw JSON object
+  const direct = tryExtractVerdictObject(content);
+  if (direct) {
+    return { ...direct, prose: "" };
+  }
+
+  // 2. Check fenced ```json block containing an internal verdict payload
+  const fenceRe = /```json\s*\n([\s\S]*?)\n```/i;
+  const m = content.match(fenceRe);
+  if (m && m[1]) {
+    const parsed = tryExtractVerdictObject(m[1]);
+    if (parsed && (hasMsgVerdict || /"blocking"|"summary"|"verdict"/.test(m[1]))) {
+      const prose = (content.slice(0, m.index) + content.slice((m.index ?? 0) + m[0].length))
+        .trim();
+      return { ...parsed, prose };
+    }
+  }
+  return null;
+}
+
+export interface ReplyQuote {
+  sender: string;
+  snippet: string;
+  body: string;
+  messageId?: string;
+}
+
+export function formatQuotePrefix(sender: string, content: string): string {
+  const clean = content.replace(/\s+/g, " ").trim().slice(0, 80);
+  return `> @${sender}：${clean}\n\n`;
+}
+
+export function parseReplyQuote(content: string): ReplyQuote | null {
+  const m = content.match(/^>\s*@?([^：\n:]{1,40})[：:]\s*([^\n]+)\n+(.*)$/s);
+  if (!m) return null;
+  return {
+    sender: (m[1] ?? "").trim(),
+    snippet: (m[2] ?? "").trim(),
+    body: (m[3] ?? "").trim(),
+  };
+}
+
+export interface ChatArtifact {
+  id: string;
+  messageId: string;
+  title: string;
+  kind: "markdown" | "diff" | "code";
+  version: string;
+  sizeBytes: number;
+  content: string;
+  authorName: string;
+  createdAt: string;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  return `${(kb / 1024).toFixed(1)} MB`;
+}
+
+function byteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+export function extractMessageArtifacts(
+  msg: GroupMessage,
+  roundIndex = 1,
+): ChatArtifact[] {
+  const artifacts: ChatArtifact[] = [];
+
+  if (msg.diffText && msg.diffText.trim()) {
+    const fileMatch = msg.diffText.match(/^(?:\+\+\+|diff --git a\/[\S]+ b\/)\s*(?:b\/)?([^\s]+)/m);
+    const title = fileMatch?.[1]
+      ? `${fileMatch[1].split("/").pop()}.diff`
+      : `变更补丁-v${roundIndex}.diff`;
+    artifacts.push({
+      id: `${msg.id}-diff`,
+      messageId: msg.id,
+      title,
+      kind: "diff",
+      version: `v${roundIndex}.0`,
+      sizeBytes: byteLength(msg.diffText),
+      content: msg.diffText,
+      authorName: msg.memberName,
+      createdAt: msg.createdAt,
+    });
+  }
+
+  // Long markdown deliverables (over 900 chars or >= 2 headings and over 500 chars)
+  const headingCount = (msg.content.match(/^#{1,3}\s+/gm) || []).length;
+  const isLongMarkdown =
+    msg.senderKind === "agent" &&
+    !parseVerdictMessage(msg.content, Boolean(msg.verdict)) &&
+    (msg.content.length > 900 || (headingCount >= 2 && msg.content.length > 500));
+
+  if (isLongMarkdown) {
+    const hMatch = msg.content.match(/^#{1,3}\s+([^\n]+)/m);
+    const rawTitle = (hMatch?.[1] || `${msg.memberName || "交付"}文档`)
+      .replace(/[*`#]/g, "")
+      .trim()
+      .slice(0, 32);
+    const title = rawTitle.endsWith(".md") ? rawTitle : `${rawTitle}.md`;
+    artifacts.push({
+      id: `${msg.id}-doc`,
+      messageId: msg.id,
+      title,
+      kind: "markdown",
+      version: `v${roundIndex}.0`,
+      sizeBytes: byteLength(msg.content),
+      content: msg.content,
+      authorName: msg.memberName,
+      createdAt: msg.createdAt,
+    });
+  }
+
+  return artifacts;
+}
+
+export function extractShortConclusion(content: string): string {
+  const lines = content
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#") && !l.startsWith("```") && !l.startsWith("|"));
+  const first = lines[0] || "";
+  if (first.length > 140) return `${first.slice(0, 140)}…`;
+  return first;
+}
+
+export function formatTime(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+export function formatRelativeDateTime(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const time = formatTime(iso);
+  if (sameDay) return time;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday =
+    d.getFullYear() === yesterday.getFullYear() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getDate() === yesterday.getDate();
+  if (isYesterday) return `昨天 ${time}`;
+  return `${d.getMonth() + 1}/${d.getDate()} ${time}`;
+}
+
+export function formatDateDivider(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const time = formatTime(iso);
+  if (sameDay) return `今天 ${time}`;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday =
+    d.getFullYear() === yesterday.getFullYear() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getDate() === yesterday.getDate();
+  if (isYesterday) return `昨天 ${time}`;
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${time}`;
+}
+
+export function shouldShowDateDivider(prev?: GroupMessage, curr?: GroupMessage): boolean {
+  if (!curr) return false;
+  if (!prev) return true;
+  const a = new Date(prev.createdAt).getTime();
+  const b = new Date(curr.createdAt).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b)) return false;
+  return b - a > 15 * 60 * 1000;
+}
+
+export function shouldCollapseMessage(prev?: GroupMessage, curr?: GroupMessage): boolean {
+  if (!prev || !curr) return false;
+  if (prev.senderKind === "system" || curr.senderKind === "system") return false;
+  if (prev.senderKind !== curr.senderKind) return false;
+  if (curr.senderKind === "agent" && prev.memberId !== curr.memberId) return false;
+  if (curr.verdict || prev.verdict) return false;
+  const a = new Date(prev.createdAt).getTime();
+  const b = new Date(curr.createdAt).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b)) return false;
+  return b - a < 5 * 60 * 1000;
+}
+
+export function formatMessageSnippet(msg: GroupMessage): string {
+  const verdict = parseVerdictMessage(msg.content, Boolean(msg.verdict));
+  if (verdict) {
+    const label =
+      verdict.verdict === "approved"
+        ? "审查通过"
+        : verdict.verdict === "changes_required"
+          ? "需修改"
+          : "待补充";
+    return verdict.summary ? `${label}：${verdict.summary}` : label;
+  }
+  const quote = parseReplyQuote(msg.content);
+  const raw = quote ? quote.body : msg.content;
+  return raw.replace(/[#*`>]/g, "").replace(/\s+/g, " ").trim().slice(0, 48);
+}
+
+export function hashString(input: string): number {
+  // FNV-1a 32-bit hash for even bucket distribution across short IDs
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
