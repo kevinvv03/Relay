@@ -1,94 +1,91 @@
 <p align="center">
-  <img src=".github/assets/relay.png" width="92" height="92" alt="Relay">
+  <img src=".github/assets/relay.png" width="96" height="96" alt="Relay logo">
 </p>
 
-# Relay — Different Agents. One Continuous Workflow.
-## 让 AI 自由接力，让工作持续向前。
+<h1 align="center">Relay</h1>
 
 <p align="center">
-  <a href="#downloads"><strong>Downloads</strong></a> ·
-  <a href="#核心能力与当前状态">核心能力</a> ·
-  <a href="#快速体验">快速体验</a> ·
-  <a href="#核心引擎">核心引擎</a> ·
-  <a href="#从源码构建">从源码构建</a> ·
-  <a href="https://github.com/kevinvv03/Relay/issues">反馈问题</a>
+  <strong>Different Agents. One Continuous Workflow.</strong><br>
+  面向研发者的桌面端 AI 群聊协作工作台：连接本机 Coding Agent 或大模型 API，为成员分配角色，通过 <code>@</code> 点名、流式对话与自主审查交接完成复杂研发任务。
 </p>
 
-Relay 是一款面向研发者的 AI 群聊协作产品。用户可以接入已有的 Code Agent 或大模型 API，为 AI 成员分配角色，通过群聊、@ 和自主交接完成复杂研发任务，并通过手机远程管理电脑上的 AI 工作。
+<p align="center">
+  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.1.0-preview"><img src="https://img.shields.io/badge/release-v0.1.0--preview-6549e9" alt="Release"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20arm64-1f2937" alt="Platform">
+  <img src="https://img.shields.io/badge/runtime-Electron%20%2B%20Node.js%2024-339933" alt="Runtime">
+</p>
 
-> **当前进度 · 0.1.0 预览版（`v0.1.0-preview` Pre-release 已更新，含 PR #35–#37）**
-> 后台服务 `relayd` 已完成向 **TypeScript + Node.js 24（Electron 内置运行时，`node:sqlite` + 私有 Unix Domain Socket）** 的重构，不再打包独立 Python 3.12（DMG **127M**）。桌面端界面已聚焦为 **2 栏「协作群聊」主布局**，并完成：60px 紧凑单行群聊 Header（头像组浮层 + `···` 菜单）、左侧 Logo 放大至 `44×44px`、现代 `<select>` 下拉框、`AgentsPanel` 单行按钮与浅背景状态色、**Codex 原生同群 `@` 会话复用（`thread/resume`）**、**180 秒空闲超时 + 15 分钟总上限**，以及 **流式输出 + 零依赖 XSS 安全 Markdown 渲染**。手机远程管理、Antigravity Sidecar 真机多轮联调与 Apple 正式公证仍在规划/验证中。
+<p align="center">
+  <a href="#功能特性">功能特性</a> ·
+  <a href="#支持的-agent">支持的 Agent</a> ·
+  <a href="#下载与安装">下载与安装</a> ·
+  <a href="#快速上手">快速上手</a> ·
+  <a href="#架构概览">架构概览</a> ·
+  <a href="#从源码构建">从源码构建</a>
+</p>
 
-## Downloads
+---
 
-登录有仓库访问权限的 GitHub 账号后，按系统选择下载。Apple Silicon Mac 可直接下载 [`v0.1.0-preview`](https://github.com/kevinvv03/Relay/releases/tag/v0.1.0-preview) 预览版 DMG：
+## 功能特性
 
-| 系统 | 获取方式 | 桌面端支持情况 |
+- **多 Agent 群聊协作** — 在同一个群聊内接入多个真实 Agent，绑定项目 Git 目录，通过 `@` 补全候选浮层精确指派成员。
+- **内置与自定义角色库** — 内置 6 个基础角色（方案设计者、方案评审者、开发者、代码评审者、测试工程师、通用成员），支持自定义角色；提示词支持**默认 / 增量补充 / 覆盖**三种模式，并可按群聊单独覆写。
+- **自主交接与只读审查** — `repair_review` 模式下，开发者完成后自动捕获真实 `git diff` 交由独立只读无历史审查线程复核；支持多轮退回返修、暂停、恢复、终止与人工验收。
+- **会话复用与流式渲染** — 同一群聊 `@` 同一 Codex 成员自动复用持久化会话（失效自动回退新会话）；支持 180 秒空闲超时 + 15 分钟总上限；流式输出配零依赖 XSS 安全 Markdown 渲染（标题、表格、引用、带复制按钮的代码块）。
+- **原生应用自动检测与安全存储** — 自动发现本机原生桌面应用与 CLI，提取对应图标并显示版本兼容等级；API Key 通过 Electron `safeStorage` 加密存储，仅按目标群成员最小范围解密传递。
+- **轻量、开箱即用** — 直接复用 Electron 内置 Node.js 24（`node:sqlite` + 私有 `0600` Unix Domain Socket），不捆绑独立 Python 运行时。
+
+## 支持的 Agent
+
+| 类型 | 接入方式 | 会话复用 | 流式输出 | 说明 |
+| :--- | :--- | :---: | :---: | :--- |
+| **Codex 原生应用** | App Server JSON-RPC（Unix Socket） | ✅ | ✅ | 自动复用托管 Daemon 登录状态与配置 |
+| **Codex CLI** | `codex exec --json` / `resume` | ✅ | ✅ | 隔离沙箱支持 `workspace-write` 与 `read-only` |
+| **Antigravity 原生应用** | Sidecar `agentapi` + 取消 Hook | ✅ | — | 需在注入 `ANTIGRAVITY_LS_ADDRESS` 的 Sidecar 环境运行 |
+| **Antigravity CLI (`agy`)** | CLI stdio | — | ✅ | 自动扫描 `PATH` 与常见安装目录 |
+| **OpenAI 兼容 API** | HTTP + SSE（自动回退 JSON） | — | ✅ | 支持自定义 Base URL、模型名与加密 API Key |
+
+## 下载与安装
+
+### macOS（Apple Silicon，M 系列芯片）
+
+| 文件 | 大小 | SHA-256 |
 | :--- | :--- | :--- |
-| macOS · Apple Silicon（M 系列） | [下载 DMG（127 MB）][dmg] · [SHA-256][sha] · [源码 ZIP][zip] | 已发布预览包（临时 ad-hoc 签名，未公证） |
-| macOS · Intel | [源码 ZIP][zip] | 暂不支持 Intel 打包 |
-| Windows | [源码 ZIP][zip] | 仅供查阅，暂无 Windows 构建流程 |
-| Linux | [源码 tar.gz][tar] | 可运行离线工程检查，暂无桌面安装包 |
+| [Relay-0.1.0-arm64.dmg][dmg] | 127 MB | `927c8adcd73918ce789f832fe6ea8f2a25885ae865662ff6fca3c17fdfb8e557` |
+| [Relay-0.1.0-arm64.dmg.sha256][sha] | — | 校验文件 |
 
 [dmg]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg
 [sha]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg.sha256
-[zip]: https://github.com/kevinvv03/Relay/archive/main.zip
-[tar]: https://github.com/kevinvv03/Relay/archive/main.tar.gz
 
-`Relay-0.1.0-arm64.dmg` SHA-256：`bc39fa18fbfa5736417b5f914766e478c09849a25dcbc0a00c27855adfea0b63`
+> 当前预览包使用临时 ad-hoc 签名，未经 Apple Developer ID 公证。若首次打开提示“无法验证开发者”，请在终端执行：
+> ```sh
+> xattr -dr com.apple.quarantine /Applications/Relay.app
+> ```
 
-**在其他 Apple Silicon Mac 上打开临时签名包（测试版）：**
-当前本地测试包使用 ad-hoc 签名，未经 Apple Developer ID 公证。若首次打开提示“无法验证开发者”，请在终端执行：
+Intel Mac、Windows 与 Linux 目前仅提供源码查阅，暂未发布预编译安装包。
 
-```sh
-xattr -dr com.apple.quarantine /Applications/Relay.app
-```
+## 快速上手
 
-**如何选择 Mac 版本？** 打开苹果菜单 →「关于本机」。看到「芯片 Apple M…」请选择 Apple Silicon，看到「处理器 Intel…」请选择 Intel。
+1. 打开侧栏 **Agent 连接 → 本机检测**，接入本机已安装的原生应用 / CLI，或手动添加 OpenAI 兼容 API。
+2. （可选）在 **角色与提示词** 中调整内置角色提示词模式，或创建自定义角色。
+3. 点击 **新建群聊**，选择项目目录并在弹窗内直接添加 AI 成员、绑定 Agent 与分配角色。
+4. 在输入框输入 `@` 选择成员发送消息；切换到 **修复并审查** 模式即可体验开发 → 自动捕获差异 → 独立只读审查 → 人工验收闭环。
 
-## 核心能力与当前状态
+## 架构概览
 
-| 能力 | 状态 | 说明 |
-| :--- | :--- | :--- |
-| **Codex 原生应用（App Server）** | 已实测真实对话返回 | Node.js RFC 6455 WebSocket 直连 `~/.codex/app-server-control/app-server-control.sock`；支持同群 `@` 持久化会话复用（`thread/resume`）、180s 空闲超时 + 15 分钟总上限及流式 delta 输出 |
-| **Codex CLI 接入** | 已实测通过 | 保留无头 CLI 通道；打包运行时已检测 `codex-cli 0.179.0`（`Logged in using ChatGPT`），并在隔离 Git 仓库内跑通真实修改、测试、只读审查自动交接与验收 |
-| **Antigravity 原生应用（Sidecar）** | 适配器已迁入，待 Sidecar 环境联调 | 已迁入 `nativeAntigravity.ts` 与 `integrations/antigravity/cancel_hook.py`，支持绑定会话、读回执与取消拦截；检测到 `Antigravity 2.42.0` 与 Sidecar `agentapi` |
-| **Antigravity CLI（`agy`）接入** | 已实现入口，待真机安装实测 | 保留 CLI 探测与路径配置；未在 `PATH` 找到 `agy` 时诚实报告不可用与提示 |
-| **OpenAI 兼容 API 接入** | 已实现，待付费端点实测 | 支持自定义 Base URL、模型名与连通性测试；API Key 使用 Electron `safeStorage` 加密存储，不写入 SQLite |
-| **建群内联建人与角色绑定** | 已实测通过 | 创建群聊时直接添加 AI 成员、绑定 Agent 与分配角色，事务持久化且重启可恢复 |
-| **角色与提示词库** | 已实测通过 | 内置 6 个基础角色（方案设计者、方案评审者、开发者、代码评审者、测试工程师、通用成员）+ 自定义角色；内置角色提示词支持 **默认 / 增量补充 / 覆盖** 三种配置（支持一键恢复默认） |
-| **真实群聊与自主审查交接** | 单轮已真机通过，多轮已自动化验证 | 支持 `chat`（`@` 触发、流式 Markdown 渲染）、`repair_review`（自动交接至 `--ephemeral --sandbox read-only` 审查线程）、`review_once`（只读），60px 紧凑单行 Header 显示轮次进度与当前执行成员 |
-| **多轮退回返修 / 正式公证 / 手机端** | 自动化已验证，真机待补齐 | 真实 HTTP 多轮返修（`changes_required` → 第 2 轮返修 → `approved` → `accepted`）已通过 `runtime.test.ts`；Antigravity 桌面 Sidecar 回显、Apple 公证与手机远程管理仍待验证 |
+![Relay 架构图](.github/assets/engine.svg)
 
-## 快速体验
-
-### 真实群聊与角色协作（需本机已登录 `codex` 或配置 OpenAI 兼容 API）
-
-1. 打开侧栏 **Agent 连接** → **检测本机 Agent**，自动发现本机的 **原生应用** 与 **CLI**（`Codex 原生应用`、`Codex CLI`、`Antigravity 原生应用`、`Antigravity CLI`），点击 **确认接入**（也可手动添加 OpenAI 兼容 API）。
-2. （可选）打开 **角色与提示词**，查看 6 个系统内置基础角色，按需切换「默认系统提示词 / 系统提示词基础上增量补充 / 覆盖系统提示词」，或新建自定义角色。
-3. 点击侧栏 **新建群聊**，填写群名并选择隔离的 Git 项目目录，直接在弹窗内创建成员（如 `@开发者` 绑定 `开发者` 角色、`@代码评审者` 绑定 `代码评审者` 角色）。
-4. 在群聊中选择 **修复并审查（自动交接）**，输入任务并 `@开发者`。完成后 Relay 会自动捕获真实 `git diff` 并交由独立只读审查线程复核，最后由你验收。
-
-## 核心引擎
-
-![桌面端通过本机管道与 relayd 通信，relayd 检查副本并把版本和复核依据存入 SQLite。虚线框标出尚未接入的能力](.github/assets/engine.svg)
-
-**每条结论都对应一个版本。** Electron、React 和 TypeScript 构建的桌面端通过受限 IPC 调用内置 Node.js `24.24.0` 运行的 `relayd`（`ELECTRON_RUN_AS_NODE=1` + 私有 `0600` Unix Domain Socket）。SQLite（`node:sqlite`，WAL 模式）保存任务、Agent 连接、角色配置、群聊消息与执行状态；API Key 独立保存在系统安全存储中，仅按目标群成员绑定的 `agentId` 解密传递。应用重启时自动通过 `recoverStaleRuns()` 收敛遗留的 `running` 任务；HTTP 调用支持 `fetch` + `AbortController` 真正中断，并支持 `chat.resume` 恢复暂停的交接流程。开发者不能自行核销审查阻塞项，评审类角色即使在覆盖提示词模式下仍强制保留结构化 JSON 结论约束。
-
-| 策略 | 如何决定下一步 | 接入计划 |
-| :--- | :--- | :--- |
-| **Goal** | 按验收目标和未解决的问题决定返修、复核或结束 | 一期核心（单轮真实闭环已验证） |
-| **Team** | 由负责人分派任务、汇总成员结果 | 后续扩展 |
-| **Workflow** | 按预设步骤、条件和依赖推进 | 后续扩展 |
-| **Handoff** | 由当前角色选择下一位接手者 | 后续扩展 |
+- **桌面端**：Electron + React + TypeScript（`apps/desktop/src/renderer/`），紧凑两栏群聊布局。
+- **后台服务 (`relayd`)**：运行在 Electron 内置 Node.js 24（`ELECTRON_RUN_AS_NODE=1`），经私有 Unix Domain Socket 提供 JSON-RPC 2.0 服务，退出时自动终止活跃子进程，重启时自动收敛遗留任务。
+- **存储与安全**：`node:sqlite`（WAL 模式）保存群聊、消息、角色与执行状态；密钥独立存储于系统安全存储（`safeStorage`）；本机请求自动注入 `NO_PROXY=127.0.0.1,localhost`。
+- **协议与适配器层**：`apps/desktop/src/relayd/transports/`（JSON-RPC、HTTP+SSE、ACP）与 `adapters/`（能力清单、Codex CLI JSONL 解析器、标准 `-c mcp_servers.*` 参数工具及脱敏 Fixture 回放测试）。
+- **兼容矩阵**：`config/agent-compatibility.json` 记录各 Agent 版本的验证等级（`verified` / `observed` / `unverified`）。
 
 ## 从源码构建
 
-以下步骤适用于 Apple Silicon Mac。准备好 Xcode Command Line Tools、Node.js 24.x、pnpm 10.34.5 和 uv 0.12.7（仅用于离线契约检查与构建脚本，**安装包不再打包独立 Python 运行时**）。首次安装依赖和下载 Electron 需要联网。
+环境要求：Apple Silicon Mac、Xcode Command Line Tools、Node.js 24.x、pnpm 10.34.5、uv 0.12.7（仅用于离线契约检查与构建脚本，不打包进安装包）。
 
 ```sh
-uv python install 3.12
-export PATH="$(dirname "$(uv python find --managed-python 3.12)"):$PATH"
 make doctor
 make bootstrap
 make check
@@ -96,8 +93,18 @@ make package-macos
 open build/Relay.app
 ```
 
-如需生成分发压缩包，退出应用后运行 `make archive-macos`。脚本会验证应用并运行桌面端回归测试，成功后在 `build/` 下生成 `Relay-0.1.0-arm64.zip` 和对应的 `.sha256` 文件。本地构建使用临时签名，未经 Apple 公证。
+执行本机 Agent 健康检查（构建后可用）：
+
+```sh
+node scripts/agent-health-check.mjs
+```
+
+生成分发归档并运行桌面端回归测试：
+
+```sh
+make archive-macos
+```
 
 ## 反馈与贡献
 
-请在 [Issues](https://github.com/kevinvv03/Relay/issues) 中附上系统版本、芯片类型、复现步骤和脱敏后的错误信息。提交代码前运行 `make check`，并在 [Pull Request](https://github.com/kevinvv03/Relay/pulls) 中说明改动范围与验证结果。
+提交问题请前往 [Issues](https://github.com/kevinvv03/Relay/issues)，并附上 macOS 版本、芯片类型、复现步骤及脱敏日志。提交 PR 前请确保通过 `make check`，并在描述中说明改动范围与验证结果。
