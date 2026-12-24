@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  ChevronRight,
   Menu,
   MessageSquare,
   Plus,
@@ -255,41 +254,30 @@ export function App() {
       </aside>
 
       <div className="center">
-        <header className="row drag">
-          <button
-            className="compact"
-            aria-label="打开菜单"
-            onClick={() => slide("left")}
-          >
-            <Menu size={17} />
-          </button>
-          <div className="crumb">
-            <Users size={16} />
-            <span>协作群聊</span>
-            <ChevronRight size={13} />
-            <b>{activeGroup ? activeGroup.name : "欢迎使用"}</b>
-          </div>
-          <div className="actions">
-            {activeGroup && (
-              <button disabled={busy} onClick={() => open("group-create")}>
-                <Plus size={14} />
-                新建群聊
-              </button>
-            )}
-          </div>
-        </header>
-
         {activeGroup ? (
           <GroupChat
             group={activeGroup}
             busy={busy}
+            onOpenNav={() => slide("left")}
             onEdit={() => open("group-edit")}
-            onManageAgents={() => open("agents")}
+            onManageAgents={() => {
+              void loadAgents();
+              open("agents");
+            }}
             onDelete={() => open("group-remove")}
             onNotify={notify}
           />
         ) : (
           <section className="welcome-wrap scroll">
+            <div className="welcome-drag drag">
+              <button
+                className="compact"
+                aria-label="打开菜单"
+                onClick={() => slide("left")}
+              >
+                <Menu size={17} />
+              </button>
+            </div>
             <div className="welcome-card">
               <div className="welcome-icon">
                 <MessageSquare size={26} />

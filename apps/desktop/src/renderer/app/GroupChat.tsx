@@ -3,6 +3,9 @@ import {
   ArrowUp,
   Check,
   Code2,
+  Folder,
+  Menu,
+  MoreHorizontal,
   Pause,
   Pencil,
   Settings2,
@@ -45,6 +48,7 @@ const modeLabels: Record<ChatMode, string> = {
 export function GroupChat({
   group,
   busy,
+  onOpenNav,
   onEdit,
   onManageAgents,
   onDelete,
@@ -52,6 +56,7 @@ export function GroupChat({
 }: {
   group: Group;
   busy: boolean;
+  onOpenNav?: () => void;
   onEdit: () => void;
   onManageAgents: () => void;
   onDelete: () => void;
@@ -62,7 +67,12 @@ export function GroupChat({
   const [mode, setMode] = useState<ChatMode>("repair_review");
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [showMembers, setShowMembers] = useState(false);
+  const [showMenu, setShowMenu] = useState(false);
   const feedRef = useRef<HTMLDivElement>(null);
+  const workspaceName = group.workspacePath
+    ? group.workspacePath.split("/").filter(Boolean).pop() || group.workspacePath
+    : "";
 
   const refresh = async () => {
     try {
@@ -141,13 +151,32 @@ export function GroupChat({
 
   return (
     <div className="group-chat">
-      <div className="intro">
-        <div className="heading">
-          <h2>{group.name}</h2>
-          <span className="badge pending">
+      <div className="gc-header drag">
+        <div className="gc-head-left">
+          {onOpenNav && (
+            <button
+              type="button"
+              className="compact no-drag"
+              aria-label="打开菜单"
+              onClick={onOpenNav}
+            >
+              <Menu size={16} />
+            </button>
+          )}
+          <h2 className="gc-title" title={group.name}>
+            {group.name}
+          </h2>
+          <button
+            type="button"
+            className="gc-meta-pill no-drag"
+            onClick={() => {
+              setShowMenu(false);
+              setShowMembers((v) => !v);
+            }}
+          >
             <Users size={12} />
-            {group.members.length} 名成员
-          </span>
+            {group.members.length}
+          </button>
           {activeRun && (
             <span className={"agent-status " + activeRun.state}>
               {runStateLabels[activeRun.state]}
@@ -159,92 +188,197 @@ export function GroupChat({
                 : ""}
             </span>
           )}
+          {workspaceName && (
+            <span
+              className="gc-workspace-pill"
+              title={`项目目录：${group.workspacePath}`}
+            >
+              <Folder size={12} />
+              {workspaceName}
+            </span>
+          )}
         </div>
-        <div className="row">
-          <small>
-            {group.workspacePath
-              ? `项目目录：${group.workspacePath}`
-              : "未绑定项目目录（仅对话，无法修改代码）"}
-          </small>
-          <div className="actions">
-            {activeRun?.state === "running" && (
-              <>
-                <button onClick={() => void control("pause")}>
-                  <Pause size={13} />
-                  暂停交接
-                </button>
-                <button
-                  className="danger"
-                  onClick={() => void control("stop")}
-                >
-                  <Square size={12} />
-                  终止接管
-                </button>
-              </>
-            )}
-            {activeRun?.state === "paused" && (
-              <>
-                <button
-                  className="primary"
-                  onClick={() => void control("resume")}
-                >
-                  恢复交接
-                </button>
-                <button
-                  className="danger"
-                  onClick={() => void control("stop")}
-                >
-                  <Square size={12} />
-                  终止接管
-                </button>
-              </>
-            )}
-            {activeRun?.state === "awaiting_accept" && (
+
+        <div className="gc-head-right no-drag">
+          {activeRun?.state === "running" && (
+            <>
               <button
-                className="primary"
-                onClick={() => void control("accept")}
+                className="gc-icon-btn"
+                title="暂停交接"
+                onClick={() => void control("pause")}
               >
-                <Check size={14} />
-                验收交付
+                <Pause size={13} />
+                暂停
               </button>
+              <button
+                className="gc-icon-btn danger"
+                title="终止接管"
+                onClick={() => void control("stop")}
+              >
+                <Square size={12} />
+                终止
+              </button>
+            </>
+          )}
+          {activeRun?.state === "paused" && (
+            <>
+              <button
+                className="primary gc-action-sm"
+                onClick={() => void control("resume")}
+              >
+                恢复
+              </button>
+              <button
+                className="gc-icon-btn danger"
+                onClick={() => void control("stop")}
+              >
+                <Square size={12} />
+                终止
+              </button>
+            </>
+          )}
+          {activeRun?.state === "awaiting_accept" && (
+            <button
+              className="primary gc-action-sm"
+              onClick={() => void control("accept")}
+            >
+              <Check size={13} />
+              验收
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="avatar-stack"
+            aria-label="查看成员"
+            onClick={() => {
+              setShowMenu(false);
+              setShowMembers((v) => !v);
+            }}
+          >
+            {group.members.slice(0, 4).map((m) => (
+              <span
+                key={m.id}
+                className={
+                  "stack-avatar " +
+                  (m.role === "code_reviewer" ||
+                  m.role === "reviewer" ||
+                  m.role === "design_reviewer"
+                    ? "review"
+                    : "format")
+                }
+                title={`@${m.displayName} · ${m.roleName || roleLabels[m.role] || m.role}`}
+              >
+                {m.displayName.slice(0, 1)}
+              </span>
+            ))}
+            {group.members.length > 4 && (
+              <span className="stack-avatar more">
+                +{group.members.length - 4}
+              </span>
             )}
-            <button disabled={busy} onClick={onEdit}>
-              <Pencil size={13} />
-              编辑成员
-            </button>
-            <button disabled={busy} onClick={onManageAgents}>
-              <Settings2 size={13} />
-              Agent 连接
-            </button>
-            <button className="danger" disabled={busy} onClick={onDelete}>
-              <Trash2 size={13} />
-              删除
-            </button>
-          </div>
-        </div>
-        <div className="member-strip">
-          {group.members.map((m) => (
+          </button>
+
+          <button
+            type="button"
+            className="gc-icon-btn"
+            disabled={busy}
+            onClick={onEdit}
+          >
+            <Pencil size={13} />
+            编辑成员
+          </button>
+
+          <div className="gc-menu-anchor">
             <button
               type="button"
-              key={m.id}
-              className="member-chip"
-              title={`${m.agentName}${m.agentKind ? ` · ${agentKindLabels[m.agentKind]}` : ""}`}
-              onClick={() => insertMention(m.displayName)}
+              className="gc-icon-btn icon-only"
+              aria-label="更多操作"
+              disabled={busy}
+              onClick={() => {
+                setShowMembers(false);
+                setShowMenu((v) => !v);
+              }}
             >
-              <b>@{m.displayName}</b>
-              <span className="pill">
-                {m.roleName || roleLabels[m.role] || m.role}
-              </span>
-              <AgentStatusBadge status={m.agentStatus} />
+              <MoreHorizontal size={16} />
             </button>
-          ))}
+            {showMenu && (
+              <div className="gc-popover menu">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenu(false);
+                    onManageAgents();
+                  }}
+                >
+                  <Settings2 size={14} />
+                  Agent 连接
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() => {
+                    setShowMenu(false);
+                    onDelete();
+                  }}
+                >
+                  <Trash2 size={14} />
+                  删除群聊
+                </button>
+              </div>
+            )}
+          </div>
         </div>
+
+        {showMembers && (
+          <div className="gc-popover members-pop no-drag">
+            <div className="gc-pop-head">
+              <b>群成员（{group.members.length}）</b>
+              <small>点击 @ 提及</small>
+            </div>
+            <div className="gc-pop-list">
+              {group.members.map((m) => (
+                <button
+                  type="button"
+                  key={m.id}
+                  className="gc-pop-member"
+                  onClick={() => {
+                    insertMention(m.displayName);
+                    setShowMembers(false);
+                  }}
+                >
+                  <span
+                    className={
+                      "stack-avatar " +
+                      (m.role === "code_reviewer" ||
+                      m.role === "reviewer" ||
+                      m.role === "design_reviewer"
+                        ? "review"
+                        : "format")
+                    }
+                  >
+                    {m.displayName.slice(0, 1)}
+                  </span>
+                  <div className="gc-pop-meta">
+                    <b>@{m.displayName}</b>
+                    <small>
+                      {m.roleName || roleLabels[m.role] || m.role}
+                      {m.agentName ? ` · ${m.agentName}` : ""}
+                      {m.agentKind ? ` (${agentKindLabels[m.agentKind]})` : ""}
+                    </small>
+                  </div>
+                  <AgentStatusBadge status={m.agentStatus} />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="chat-canvas scroll" ref={feedRef}>
         {messages.length === 0 ? (
           <div className="empty-chat">
-            <small>暂无消息，点击上方成员可快速 @</small>
+            <small>暂无消息，点击右上角成员头像可快速 @</small>
           </div>
         ) : (
           messages.map((msg) => (
