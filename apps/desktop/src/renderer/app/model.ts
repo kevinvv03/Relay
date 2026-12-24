@@ -134,6 +134,11 @@ export type DetectedAgent = {
   found: boolean;
   iconDataUrl?: string;
   diagnostics?: AgentDiagnostics;
+  compatibility?: {
+    detectedVersion?: string;
+    level: "verified" | "observed" | "unverified" | "blocked";
+    note?: string;
+  };
 };
 
 export type AgentConnection = {

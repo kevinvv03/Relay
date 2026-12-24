@@ -25,6 +25,36 @@ import { callOpenAiCompatibleStream } from "./transports/httpSse.js";
 const MAX_AUTO_ROUNDS = 2;
 const DEFAULT_TIMEOUT_MS = 180_000;
 const DEFAULT_MAX_TIMEOUT_MS = 900_000;
+const MAX_STREAM_BUFFER_BYTES = 2 * 1024 * 1024;
+
+function appendTail(current: string, chunk: string, limit = MAX_STREAM_BUFFER_BYTES): string {
+  const next = current + chunk;
+  return next.length > limit ? next.slice(next.length - limit) : next;
+}
+
+export function withLocalNoProxy(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const raw = baseEnv.NO_PROXY || baseEnv.no_proxy || "";
+  const entries = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const host of ["127.0.0.1", "localhost"]) {
+    if (!entries.includes(host)) entries.push(host);
+  }
+  const value = entries.join(",");
+  return { ...baseEnv, NO_PROXY: value, no_proxy: value };
+}
+
+export function abortAllActiveRuns(): number {
+  let count = 0;
+  for (const ctx of activeRuns.values()) {
+    count += 1;
+    ctx.controller.abort();
+    if (ctx.proc) killProcessGroup(ctx.proc);
+  }
+  activeRuns.clear();
+  return count;
+}
 
 interface ActiveRunCtx {
   controller: AbortController;
@@ -556,7 +586,7 @@ function spawnCollected(
         cwd: opts.cwd,
         stdio: ["ignore", "pipe", "pipe"],
         detached: true,
-        env: { ...process.env },
+        env: withLocalNoProxy(process.env),
       });
     } catch (err) {
       finish({
@@ -584,12 +614,12 @@ function spawnCollected(
     proc.stderr?.setEncoding("utf8");
     proc.stdout?.on("data", (chunk: string) => {
       resetIdleTimer();
-      stdout += chunk;
+      stdout = appendTail(stdout, chunk);
       opts.onDelta?.(stdout);
     });
     proc.stderr?.on("data", (chunk: string) => {
       resetIdleTimer();
-      stderr += chunk;
+      stderr = appendTail(stderr, chunk);
     });
     proc.on("error", (err) => {
       finish({
@@ -732,65 +762,75 @@ async function executeMember(opts: {
         error: `未找到 codex 可执行文件：${agent.endpoint}`,
       };
     }
-    const outputFile = join(tmpdir(), `relay-codex-${randomUUID()}.txt`);
+    const runCodexOnce = async (resumeSessionId: string) => {
+      const outputFile = join(tmpdir(), `relay-codex-${randomUUID()}.txt`);
+      const args = resumeSessionId
+        ? ["exec", "resume", "--json", "--skip-git-repo-check", "-o", outputFile]
+        : [
+            "exec",
+            "--json",
+            "--sandbox",
+            opts.readOnly ? "read-only" : "workspace-write",
+            "--skip-git-repo-check",
+            "-o",
+            outputFile,
+          ];
+      if (!resumeSessionId && opts.ephemeral) args.push("--ephemeral");
+      if (!resumeSessionId && opts.workspacePath && existsSync(opts.workspacePath)) {
+        args.push("-C", opts.workspacePath);
+      }
+      if (resumeSessionId) args.push(resumeSessionId);
+      args.push(`${opts.systemPrompt}\n\n${opts.prompt}`);
+
+      const parser = new CodexCliStreamState();
+      let streamedLen = 0;
+      const res = await spawnCollected(opts.ctx, bin, args, {
+        cwd: resumeSessionId && opts.workspacePath && existsSync(opts.workspacePath)
+          ? opts.workspacePath
+          : undefined,
+        timeoutMs: DEFAULT_TIMEOUT_MS,
+        outputFile,
+        emptyMessage: "Codex 未返回有效文本结果",
+        startErrorPrefix: "启动 Codex 失败",
+        onDelta: (rawStdout) => {
+          const slice = rawStdout.slice(streamedLen);
+          streamedLen = rawStdout.length;
+          if (!slice) return;
+          for (const ev of parser.pushChunk(slice)) {
+            if (ev.type === "session" && !opts.ephemeral) {
+              opts.member.sessionId = ev.sessionId;
+              updateMemberSession(opts.dataDir, String(opts.member.id), ev.sessionId);
+            } else if (ev.type === "delta" || ev.type === "message") {
+              opts.onDelta?.(ev.text);
+            }
+          }
+        },
+      });
+      for (const ev of parser.flush()) {
+        if (ev.type === "session" && !opts.ephemeral) {
+          opts.member.sessionId = ev.sessionId;
+          updateMemberSession(opts.dataDir, String(opts.member.id), ev.sessionId);
+        }
+      }
+      if (res.ok && parser.lastMessage) {
+        return { ok: true, reply: parser.lastMessage, error: "" };
+      }
+      if (!res.ok && parser.lastError && !res.error) {
+        return { ok: false, reply: res.reply, error: parser.lastError };
+      }
+      return res;
+    };
+
     const existingSessionId = opts.ephemeral
       ? ""
       : String(opts.member.sessionId ?? "").trim();
-    const args = existingSessionId
-      ? ["exec", "resume", "--json", "--skip-git-repo-check", "-o", outputFile]
-      : [
-          "exec",
-          "--json",
-          "--sandbox",
-          opts.readOnly ? "read-only" : "workspace-write",
-          "--skip-git-repo-check",
-          "-o",
-          outputFile,
-        ];
-    if (!existingSessionId && opts.ephemeral) args.push("--ephemeral");
-    if (!existingSessionId && opts.workspacePath && existsSync(opts.workspacePath)) {
-      args.push("-C", opts.workspacePath);
+    const first = await runCodexOnce(existingSessionId);
+    if (!first.ok && existingSessionId && !opts.ctx.controller.signal.aborted) {
+      opts.member.sessionId = "";
+      updateMemberSession(opts.dataDir, String(opts.member.id), "");
+      return runCodexOnce("");
     }
-    if (existingSessionId) args.push(existingSessionId);
-    args.push(`${opts.systemPrompt}\n\n${opts.prompt}`);
-
-    const parser = new CodexCliStreamState();
-    let streamedLen = 0;
-    const res = await spawnCollected(opts.ctx, bin, args, {
-      cwd: existingSessionId && opts.workspacePath && existsSync(opts.workspacePath)
-        ? opts.workspacePath
-        : undefined,
-      timeoutMs: DEFAULT_TIMEOUT_MS,
-      outputFile,
-      emptyMessage: "Codex 未返回有效文本结果",
-      startErrorPrefix: "启动 Codex 失败",
-      onDelta: (rawStdout) => {
-        const slice = rawStdout.slice(streamedLen);
-        streamedLen = rawStdout.length;
-        if (!slice) return;
-        for (const ev of parser.pushChunk(slice)) {
-          if (ev.type === "session" && !opts.ephemeral) {
-            opts.member.sessionId = ev.sessionId;
-            updateMemberSession(opts.dataDir, String(opts.member.id), ev.sessionId);
-          } else if (ev.type === "delta" || ev.type === "message") {
-            opts.onDelta?.(ev.text);
-          }
-        }
-      },
-    });
-    for (const ev of parser.flush()) {
-      if (ev.type === "session" && !opts.ephemeral) {
-        opts.member.sessionId = ev.sessionId;
-        updateMemberSession(opts.dataDir, String(opts.member.id), ev.sessionId);
-      }
-    }
-    if (res.ok && parser.lastMessage) {
-      return { ok: true, reply: parser.lastMessage, error: "" };
-    }
-    if (!res.ok && parser.lastError && !res.error) {
-      return { ok: false, reply: res.reply, error: parser.lastError };
-    }
-    return res;
+    return first;
   }
   if (kind === "antigravity_cli") {
     const bin = findBinary(String(agent.endpoint) || "agy");

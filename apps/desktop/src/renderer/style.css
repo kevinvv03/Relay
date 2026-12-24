@@ -1990,3 +1990,29 @@ select:focus {
 .spin {
   animation: relay-spin 0.8s linear infinite;
 }
+
+/* Agent compatibility pills */
+.compat-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.compat-pill.verified {
+  background: #eaf8f0;
+  color: #16794f;
+}
+.compat-pill.observed {
+  background: #eef4ff;
+  color: #2558b8;
+}
+.compat-pill.unverified {
+  background: #fff7e6;
+  color: #9c6200;
+}
+.compat-pill.blocked {
+  background: #fdf0f2;
+  color: #b52b3f;
+}

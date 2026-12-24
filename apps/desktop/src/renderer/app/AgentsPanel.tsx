@@ -321,6 +321,20 @@ export function AgentsPanel({
                         {item.mode === "native" ? "原生应用" : "CLI"}
                       </span>
                       <AgentStatusBadge status={item.status} />
+                      {item.compatibility && (
+                        <span
+                          className={"compat-pill " + item.compatibility.level}
+                          title={item.compatibility.note || ""}
+                        >
+                          {item.compatibility.level === "verified"
+                            ? "已验证"
+                            : item.compatibility.level === "observed"
+                              ? "已观测"
+                              : item.compatibility.level === "blocked"
+                                ? "不兼容"
+                                : "未验证版本"}
+                        </span>
+                      )}
                     </div>
                     <small>{item.detail}</small>
                   </div>
