@@ -5,6 +5,7 @@ import {
   Monitor,
   Moon,
   ShieldCheck,
+  Smartphone,
   Sun,
   X,
   Zap,
@@ -25,9 +26,10 @@ import type {
   RoleAccessMode,
   RoleSpec,
 } from "./model";
+import { RemoteControlPanel } from "./RemoteControlPanel";
 import { RolesPanel } from "./RolesPanel";
 
-export type SettingsTab = "agents" | "roles" | "appearance" | "about";
+export type SettingsTab = "agents" | "roles" | "remote" | "appearance" | "about";
 
 const NAV_ITEMS: {
   id: SettingsTab;
@@ -36,6 +38,7 @@ const NAV_ITEMS: {
 }[] = [
   { id: "agents", label: "Agent 连接", icon: Zap },
   { id: "roles", label: "角色与提示词", icon: ShieldCheck },
+  { id: "remote", label: "手机远程控制", icon: Smartphone },
   { id: "appearance", label: "外观与主题", icon: Sun },
   { id: "about", label: "通用与说明", icon: Info },
 ];
@@ -187,6 +190,8 @@ export function SettingsModal({
                 onRemoveCustom={onRemoveCustomRole}
               />
             )}
+
+            {activeTab === "remote" && <RemoteControlPanel />}
 
             {activeTab === "appearance" && (
               <div className="settings-section">

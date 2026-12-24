@@ -1,0 +1,35 @@
+{
+  "expo": {
+    "name": "Relay",
+    "slug": "relay-mobile",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "scheme": "relay",
+    "splash": {
+      "backgroundColor": "#FFFFFF"
+    },
+    "ios": {
+      "bundleIdentifier": "com.kevinvv03.relay.mobile",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Relay connects to your desktop Relay host on the local network to view and control Agent groups."
+      }
+    },
+    "android": {
+      "package": "com.kevinvv03.relay.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#7057F5"
+      },
+      "usesCleartextTraffic": true
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "name": "Relay Mobile",
+      "shortName": "Relay",
+      "themeColor": "#7057F5",
+      "backgroundColor": "#FFFFFF"
+    }
+  }
+}

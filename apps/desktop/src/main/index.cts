@@ -53,6 +53,12 @@ const allowed = new Set([
   "direct.send",
   "direct.regenerate",
   "direct.stop",
+  "remote.status",
+  "remote.start",
+  "remote.stop",
+  "remote.createPairCode",
+  "remote.listDevices",
+  "remote.revokeDevice",
 ]);
 
 function secretsPath() {

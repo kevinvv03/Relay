@@ -7,6 +7,7 @@ import { ensureDataDir, type Data } from "./db.js";
 import { directDispatch } from "./direct.js";
 import { groupDispatch } from "./groups.js";
 import { logError, logInfo, readRecentLogs } from "./logger.js";
+import { remoteDispatch } from "./remoteBridge.js";
 import { roleDispatch } from "./roles.js";
 import { workspaceDispatch } from "./workspace.js";
 
@@ -39,6 +40,8 @@ export async function dispatch(
       result = roleDispatch(dataDir, method, params);
     } else if (method.startsWith("group.")) {
       result = groupDispatch(dataDir, method, params);
+    } else if (method.startsWith("remote.")) {
+      result = await remoteDispatch(dataDir, method, params, dispatch);
     } else {
       result = workspaceDispatch(dataDir, method, params);
     }

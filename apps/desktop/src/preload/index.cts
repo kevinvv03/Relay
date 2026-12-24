@@ -80,4 +80,12 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "direct.regenerate", { threadId }),
   directStop: (threadId: string) =>
     ipcRenderer.invoke("relay", "direct.stop", { threadId }),
+  remoteStatus: () => ipcRenderer.invoke("relay", "remote.status", {}),
+  remoteStart: (params: unknown) =>
+    ipcRenderer.invoke("relay", "remote.start", params),
+  remoteStop: () => ipcRenderer.invoke("relay", "remote.stop", {}),
+  remoteCreatePairCode: () =>
+    ipcRenderer.invoke("relay", "remote.createPairCode", {}),
+  remoteRevokeDevice: (id: string) =>
+    ipcRenderer.invoke("relay", "remote.revokeDevice", { id }),
 });
