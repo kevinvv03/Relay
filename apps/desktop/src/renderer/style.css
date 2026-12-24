@@ -181,7 +181,7 @@ dt {
   gap: 7px;
 }
 .brand {
-  padding: 35px 6px 6px;
+  padding: 54px 8px 10px;
   gap: 10px;
   display: flex;
   align-items: center;
@@ -752,9 +752,6 @@ dialog textarea {
   width: 100%;
   min-width: 0;
   justify-content: space-between;
-  border: 1px solid #dedfe9;
-  background: #fff;
-  padding: 9px 10px;
   font-weight: 400;
 }
 .modal-body select:focus {
@@ -942,7 +939,7 @@ button.link.mini {
   align-items: stretch;
   gap: 6px;
 }
-.agent-card > div,
+.agent-card > .agent-card-body,
 .agent-form,
 .detected-list,
 .agent-list,
@@ -953,8 +950,17 @@ button.link.mini {
   gap: 6px;
   min-width: 0;
 }
-.agent-card > div {
+.agent-card > .agent-card-body {
   flex: 1;
+}
+.agent-card > .actions {
+  display: flex;
+  flex-direction: row;
+  flex: 0 0 auto;
+  align-items: center;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: 6px;
 }
 .agent-card small,
 .role-card small {
@@ -1975,4 +1981,12 @@ select:focus {
 .mention-option:hover,
 .mention-option.active {
   background: #f0edff;
+}
+
+@keyframes relay-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.spin {
+  animation: relay-spin 0.8s linear infinite;
 }

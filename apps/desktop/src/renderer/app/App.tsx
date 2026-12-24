@@ -67,6 +67,7 @@ export function App() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [activeGroup, setActiveGroup] = useState<Group>();
   const [busy, setBusy] = useState(false);
+  const [detecting, setDetecting] = useState(false);
   const [toast, notify] = useState("");
   const [query, search] = useState("");
   const [modal, open] = useState("");
@@ -347,12 +348,19 @@ export function App() {
               agents={agents}
               detected={detected}
               busy={busy}
-              onDetect={() =>
-                attempt(async () => {
+              detecting={detecting}
+              onDetect={async () => {
+                if (detecting) return;
+                setDetecting(true);
+                try {
                   const res = await window.relay.detectAgents();
                   setDetected(res.detected);
-                })
-              }
+                } catch (e) {
+                  notify(String(e).replace(/^.*Error: /, ""));
+                } finally {
+                  setDetecting(false);
+                }
+              }}
               onStartCodexDaemon={() =>
                 attempt(async () => {
                   const started = await window.relay.startCodexDaemon();

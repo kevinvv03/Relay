@@ -68,6 +68,7 @@ export function AgentsPanel({
   agents,
   detected,
   busy,
+  detecting,
   onDetect,
   onStartCodexDaemon,
   onSave,
@@ -77,6 +78,7 @@ export function AgentsPanel({
   agents: AgentConnection[];
   detected: DetectedAgent[];
   busy: boolean;
+  detecting?: boolean;
   onDetect: () => Promise<void>;
   onStartCodexDaemon?: () => Promise<void>;
   onSave: (params: {
@@ -141,9 +143,9 @@ export function AgentsPanel({
         </div>
         <div className="actions">
           {tab === "detect" ? (
-            <button disabled={busy} onClick={() => void onDetect()}>
-              <RefreshCw size={14} />
-              重新检测
+            <button disabled={busy || detecting} onClick={() => void onDetect()}>
+              <RefreshCw size={14} className={detecting ? "spin" : undefined} />
+              {detecting ? "检测中…" : "重新检测"}
             </button>
           ) : (
             <button
