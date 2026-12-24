@@ -777,7 +777,9 @@ async function executeMember(opts: {
         title: `Relay · ${String(opts.member.displayName ?? "成员")}`,
         prompt: fullPrompt,
         signal: opts.ctx.controller.signal,
-        timeoutMs: DEFAULT_TIMEOUT_MS,
+        idleTimeoutMs: DEFAULT_TIMEOUT_MS,
+        maxTimeoutMs: DEFAULT_MAX_TIMEOUT_MS,
+        onDelta: opts.onDelta,
         onConversationCreated: (newSid) => {
           opts.ctx.agSession = { sessionId: newSid, promptText: fullPrompt };
           updateMemberSession(opts.dataDir, String(opts.member.id), newSid);
@@ -993,7 +995,7 @@ async function runPipeline(opts: {
           prompt: requirement,
           systemPrompt: buildExecutionPrompt(roleSpec),
           readOnly,
-          ephemeral: Boolean(roleSpec.structuredVerdict),
+          ephemeral: false,
           secrets,
           onDelta: flusher.onDelta,
         });
@@ -1054,6 +1056,7 @@ async function runPipeline(opts: {
       const reviewPrompt =
         `用户要求（只审一次，严禁修改代码）：\n${requirement}\n\n` +
         `当前工作区差异快照：\n${diff || "（无 git 差异或未绑定 git 目录）"}`;
+      const reviewFlusher = makeDeltaFlusher(dataDir, String(msg.id));
       const res = await executeMember({
         dataDir,
         runId,
@@ -1065,7 +1068,9 @@ async function runPipeline(opts: {
         readOnly: true,
         ephemeral: true,
         secrets,
+        onDelta: reviewFlusher.onDelta,
       });
+      reviewFlusher.flush();
       if (!res.ok) {
         const cancelled = ctx.controller.signal.aborted;
         updateMessage(dataDir, String(msg.id), {
@@ -1137,6 +1142,7 @@ async function runPipeline(opts: {
           ? `原始需求：\n${requirement}\n\n第 ${roundNum - 1} 轮独立审查提出的阻塞项，请逐项修复并重新测试：\n${blockingFeedback.map((i) => `- ${i}`).join("\n")}`
           : `用户需求：\n${requirement}`;
       const devRoleSpec = memberRoleSpec(dataDir, dev);
+      const devFlusher = makeDeltaFlusher(dataDir, String(devMsg.id));
       const devRes = await executeMember({
         dataDir,
         runId,
@@ -1148,7 +1154,9 @@ async function runPipeline(opts: {
         readOnly: devRoleSpec.accessMode !== "workspace_write",
         ephemeral: false,
         secrets,
+        onDelta: devFlusher.onDelta,
       });
+      devFlusher.flush();
       const diff = captureWorkspaceDiff(workspacePath);
       if (!devRes.ok) {
         const cancelled = ctx.controller.signal.aborted;
@@ -1238,6 +1246,7 @@ async function runPipeline(opts: {
         `第 ${roundNum} 轮代码差异快照：\n${diff || "（无 git 差异）"}\n\n` +
         `开发者交付说明（仅供参考，请以代码与测试证据为准）：\n${devRes.reply.slice(0, 2000)}`;
       const revRoleSpec = memberRoleSpec(dataDir, reviewer);
+      const revFlusher = makeDeltaFlusher(dataDir, String(revMsg.id));
       const revRes = await executeMember({
         dataDir,
         runId,
@@ -1249,7 +1258,9 @@ async function runPipeline(opts: {
         readOnly: true,
         ephemeral: true,
         secrets,
+        onDelta: revFlusher.onDelta,
       });
+      revFlusher.flush();
       if (!revRes.ok) {
         const cancelled = ctx.controller.signal.aborted;
         updateMessage(dataDir, String(revMsg.id), {

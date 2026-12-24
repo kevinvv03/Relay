@@ -4,6 +4,7 @@ import {
   existsSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -240,6 +241,32 @@ export function countCompleteLines(path: string): number {
   return lines.filter(Boolean).length;
 }
 
+function formatAntigravityEvent(step: Data): string {
+  const type = String(step.type ?? "").toUpperCase();
+  const status = String(step.status ?? "").toUpperCase();
+  if (type === "PLANNER_RESPONSE") {
+    const content = String(step.content ?? "").trim();
+    if (content) return content;
+    return "思考中…";
+  }
+  if (type.includes("THINK")) return "正在深度思考…";
+  if (type.includes("RUN_COMMAND") || type.includes("COMMAND")) {
+    const cmd = String(step.command ?? step.commandLine ?? "").trim().slice(0, 80);
+    return cmd ? `正在执行命令：\`${cmd}\`` : "正在执行命令…";
+  }
+  if (type.includes("TOOL") || type.includes("MCP")) {
+    const name = String(step.toolName ?? step.name ?? "").trim();
+    return name ? `正在调用工具：\`${name}\`` : "正在调用工具…";
+  }
+  if (type.includes("VIEW") || type.includes("READ")) return "正在读取文件…";
+  if (type.includes("EDIT") || type.includes("WRITE")) return "正在修改文件…";
+  if (type.includes("SEARCH") || type.includes("GREP")) return "正在检索代码…";
+  if (type) {
+    return status ? `步骤 ${type}（${status}）` : `步骤 ${type}`;
+  }
+  return "";
+}
+
 export async function runAntigravityDesktopTurn(opts: {
   dataDir: string;
   runId: string;
@@ -249,7 +276,10 @@ export async function runAntigravityDesktopTurn(opts: {
   prompt: string;
   signal: AbortSignal;
   onConversationCreated?: (sid: string) => void;
+  onDelta?: (text: string) => void;
   timeoutMs?: number;
+  idleTimeoutMs?: number;
+  maxTimeoutMs?: number;
 }): Promise<{ ok: boolean; reply: string; error: string; conversationId: string }> {
   const agentapi = resolveAgentApi();
   if (!agentapi) {
@@ -306,13 +336,57 @@ export async function runAntigravityDesktopTurn(opts: {
   }
 
   const tpath = transcriptPath(sid);
-  const deadline = Date.now() + (opts.timeoutMs ?? 180000);
-  while (Date.now() < deadline) {
+  const idleTimeoutMs = opts.idleTimeoutMs ?? opts.timeoutMs ?? 180_000;
+  const maxTimeoutMs = opts.maxTimeoutMs ?? Math.max(idleTimeoutMs * 10, 1_800_000);
+  const startedAt = Date.now();
+  let lastActivityAt = startedAt;
+  let lastProbeAt = startedAt;
+  let lastFileSig = "";
+  let lastStepCount = 0;
+  let lastProgressText = "";
+  const events: string[] = [];
+
+  while (Date.now() - startedAt < maxTimeoutMs) {
     if (opts.signal.aborted) {
       setCancelMarker(opts.dataDir, sid, opts.runId, "Relay 已终止本轮任务", opts.prompt);
       return { ok: false, reply: "", error: "任务已被用户终止", conversationId: sid };
     }
+
+    // 1. Check transcript file mtime/size changes for liveness.
+    if (existsSync(tpath)) {
+      try {
+        const st = statSync(tpath);
+        const sig = `${st.size}:${st.mtimeMs}`;
+        if (sig !== lastFileSig) {
+          lastFileSig = sig;
+          lastActivityAt = Date.now();
+        }
+      } catch {
+        /* ignore transient stat errors */
+      }
+    }
+
+    // 2. Read new transcript steps and stream progress events into Relay.
     const steps = readTranscriptSteps(tpath, startLine);
+    if (steps.length > lastStepCount) {
+      lastActivityAt = Date.now();
+      for (const step of steps.slice(lastStepCount)) {
+        const label = formatAntigravityEvent(step);
+        if (label && label !== lastProgressText) {
+          lastProgressText = label;
+          if (String(step?.type ?? "").toUpperCase() !== "PLANNER_RESPONSE") {
+            events.push(`- ${label}`);
+            if (events.length > 6) events.shift();
+          }
+        }
+      }
+      lastStepCount = steps.length;
+      if (opts.onDelta && events.length > 0) {
+        opts.onDelta(`正在思考与执行中…\n\n${events.join("\n")}`);
+      }
+    }
+
+    // 3. Check for final planner response.
     for (let i = steps.length - 1; i >= 0; i--) {
       const step = steps[i];
       if (String(step?.type ?? "").toUpperCase() === "PLANNER_RESPONSE") {
@@ -320,7 +394,36 @@ export async function runAntigravityDesktopTurn(opts: {
         if (content) return { ok: true, reply: content, error: "", conversationId: sid };
       }
     }
+
+    // 4. Official liveness probe via agentapi get-conversation-metadata when idle > 45s.
+    const now = Date.now();
+    if (now - lastActivityAt > 45_000 && now - lastProbeAt > 30_000) {
+      lastProbeAt = now;
+      const probe = runAgentApi(agentapi, ["get-conversation-metadata", sid], 10_000);
+      if (probe.ok) {
+        lastActivityAt = Date.now();
+        if (opts.onDelta && events.length === 0) {
+          opts.onDelta("Antigravity 仍在思考中（会话检活正常）…");
+        }
+      }
+    }
+
+    // 5. Only fail on true inactivity past idleTimeoutMs.
+    if (Date.now() - lastActivityAt >= idleTimeoutMs) {
+      return {
+        ok: false,
+        reply: "",
+        error: `Antigravity 执行空闲超时（连续 ${Math.round(idleTimeoutMs / 1000)} 秒无新事件且检活无响应）`,
+        conversationId: sid,
+      };
+    }
+
     await new Promise((r) => setTimeout(r, 1000));
   }
-  return { ok: false, reply: "", error: "等待 Antigravity 回复超时", conversationId: sid };
+  return {
+    ok: false,
+    reply: "",
+    error: `Antigravity 执行超过总时长上限（${Math.round(maxTimeoutMs / 60000)} 分钟）`,
+    conversationId: sid,
+  };
 }
