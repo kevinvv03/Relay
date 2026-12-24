@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +22,7 @@ import {
 import {
   encodeWsFrame,
   extractLastAssistantText,
+  findBinary,
   inspectSocketState,
 } from "./nativeCodex.js";
 
@@ -163,6 +164,16 @@ describe("relayd runtime helpers", () => {
 
     const missing = inspectSocketState(join(makeTempDir(), "nope.sock"));
     expect(missing).toBe("missing");
+  });
+
+  it("resolves absolute binary paths and falls back to basename search", () => {
+    const binDir = makeTempDir();
+    const fakeBin = join(binDir, "my-test-codex");
+    writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n");
+    chmodSync(fakeBin, 0o755);
+
+    expect(findBinary(fakeBin)).toBe(fakeBin);
+    expect(findBinary("/nonexistent/user/my-test-codex", [binDir])).toBe(fakeBin);
   });
 
   it("handles antigravity transcript cursor and cancel marker registry", () => {
