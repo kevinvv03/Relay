@@ -11,6 +11,7 @@ import {
   Users,
 } from "lucide-react";
 import { AgentStatusBadge } from "./AgentsPanel";
+import { MarkdownView } from "./MarkdownView";
 import {
   agentKindLabels,
   roleLabels,
@@ -83,15 +84,16 @@ export function GroupChat({
     if (activeRun?.state !== "running") return;
     const id = setInterval(() => {
       void refresh();
-    }, 1200);
+    }, 400);
     return () => clearInterval(id);
   }, [group.id, activeRun?.state]);
 
+  const lastMessageContentLen = messages[messages.length - 1]?.content?.length ?? 0;
   useEffect(() => {
     if (feedRef.current) {
       feedRef.current.scrollTop = feedRef.current.scrollHeight;
     }
-  }, [messages.length]);
+  }, [messages.length, lastMessageContentLen]);
 
   const send = async () => {
     const content = input.trim();
@@ -307,7 +309,12 @@ export function GroupChat({
                       )}
                       {msg.status === "cancelled" && <small>已终止</small>}
                     </div>
-                    <div className="chat-content">{msg.content}</div>
+                    <div className="chat-content">
+                      <MarkdownView
+                        content={msg.content}
+                        streaming={msg.status === "running"}
+                      />
+                    </div>
                     {msg.error && (
                       <div className="form-error">错误：{msg.error}</div>
                     )}

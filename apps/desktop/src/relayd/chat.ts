@@ -455,6 +455,37 @@ function killProcessGroup(proc: ChildProcess): void {
   timer.unref?.();
 }
 
+function makeDeltaFlusher(
+  dataDir: string,
+  msgId: string,
+): { onDelta: (text: string) => void; flush: () => void } {
+  let pendingText = "";
+  let lastWriteAt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const commit = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    if (!pendingText) return;
+    lastWriteAt = Date.now();
+    updateMessage(dataDir, msgId, { content: pendingText });
+  };
+  return {
+    onDelta: (text: string) => {
+      if (!text) return;
+      pendingText = text;
+      const elapsed = Date.now() - lastWriteAt;
+      if (elapsed >= 250) {
+        commit();
+      } else if (!timer) {
+        timer = setTimeout(commit, 250 - elapsed);
+      }
+    },
+    flush: commit,
+  };
+}
+
 function spawnCollected(
   ctx: ActiveRunCtx,
   binary: string,
@@ -466,6 +497,7 @@ function spawnCollected(
     outputFile?: string;
     emptyMessage: string;
     startErrorPrefix: string;
+    onDelta?: (text: string) => void;
   },
 ): Promise<{ ok: boolean; reply: string; error: string }> {
   return new Promise((resolve) => {
@@ -546,6 +578,7 @@ function spawnCollected(
     proc.stdout?.on("data", (chunk: string) => {
       resetIdleTimer();
       stdout += chunk;
+      opts.onDelta?.(stdout);
     });
     proc.stderr?.on("data", (chunk: string) => {
       resetIdleTimer();
@@ -593,12 +626,17 @@ async function runOpenAiCompat(opts: {
   prompt: string;
   systemPrompt: string;
   signal: AbortSignal;
+  onDelta?: (text: string) => void;
   timeoutMs?: number;
 }): Promise<{ ok: boolean; reply: string; error: string }> {
   const controller = new AbortController();
   const onParentAbort = () => controller.abort();
   opts.signal.addEventListener("abort", onParentAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 90_000);
+  let timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 90_000);
+  const bumpTimer = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 90_000);
+  };
   try {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -611,6 +649,7 @@ async function runOpenAiCompat(opts: {
         headers,
         body: JSON.stringify({
           model: opts.model,
+          stream: Boolean(opts.onDelta),
           messages: [
             { role: "system", content: opts.systemPrompt },
             { role: "user", content: opts.prompt },
@@ -620,14 +659,53 @@ async function runOpenAiCompat(opts: {
         signal: controller.signal,
       },
     );
-    const rawText = await res.text();
+    const contentType = res.headers.get("content-type") ?? "";
     if (!res.ok) {
+      const rawText = await res.text();
       return {
         ok: false,
         reply: "",
         error: `HTTP ${res.status}：${rawText.slice(0, 300)}`,
       };
     }
+    if (contentType.includes("text/event-stream") && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let full = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bumpTimer();
+        buf += decoder.decode(value, { stream: true });
+        let nl = buf.indexOf("\n");
+        while (nl >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          nl = buf.indexOf("\n");
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          try {
+            const chunk = JSON.parse(payload) as {
+              choices?: Array<{ delta?: { content?: unknown } }>;
+            };
+            const piece = chunk.choices?.[0]?.delta?.content;
+            if (typeof piece === "string" && piece) {
+              full += piece;
+              opts.onDelta?.(full);
+            }
+          } catch {
+            /* ignore malformed sse chunk */
+          }
+        }
+      }
+      if (!full.trim()) {
+        return { ok: false, reply: "", error: "API 流式响应缺少有效内容" };
+      }
+      return { ok: true, reply: full.trim(), error: "" };
+    }
+    const rawText = await res.text();
     const body = JSON.parse(rawText) as {
       choices?: Array<{ message?: { content?: unknown } }>;
     };
@@ -683,6 +761,7 @@ async function executeMember(opts: {
   readOnly: boolean;
   ephemeral: boolean;
   secrets: Record<string, string>;
+  onDelta?: (text: string) => void;
 }): Promise<{ ok: boolean; reply: string; error: string }> {
   const agent = loadAgentForMember(opts.dataDir, String(opts.member.agentId));
   const kind = String(agent.kind);
@@ -710,6 +789,7 @@ async function executeMember(opts: {
         opts.member.sessionId = newTid;
         updateMemberSession(opts.dataDir, String(opts.member.id), newTid);
       },
+      onDelta: opts.onDelta,
       signal: opts.ctx.controller.signal,
       idleTimeoutMs: DEFAULT_TIMEOUT_MS,
       maxTimeoutMs: DEFAULT_MAX_TIMEOUT_MS,
@@ -774,6 +854,7 @@ async function executeMember(opts: {
       outputFile,
       emptyMessage: "Codex 未返回有效文本结果",
       startErrorPrefix: "启动 Codex 失败",
+      onDelta: opts.onDelta,
     });
   }
   if (kind === "antigravity_cli") {
@@ -794,6 +875,7 @@ async function executeMember(opts: {
       timeoutMs: DEFAULT_TIMEOUT_MS,
       emptyMessage: "Antigravity CLI 未返回有效文本结果",
       startErrorPrefix: "启动 Antigravity CLI 失败",
+      onDelta: opts.onDelta,
     });
   }
   return runOpenAiCompat({
@@ -803,6 +885,7 @@ async function executeMember(opts: {
     prompt: opts.prompt,
     systemPrompt: opts.systemPrompt,
     signal: opts.ctx.controller.signal,
+    onDelta: opts.onDelta,
   });
 }
 
@@ -879,6 +962,7 @@ async function runPipeline(opts: {
           runId,
           mode,
         });
+        const flusher = makeDeltaFlusher(dataDir, String(msg.id));
         const res = await executeMember({
           dataDir,
           runId,
@@ -890,7 +974,9 @@ async function runPipeline(opts: {
           readOnly,
           ephemeral: Boolean(roleSpec.structuredVerdict),
           secrets,
+          onDelta: flusher.onDelta,
         });
+        flusher.flush();
         const diff = readOnly ? "" : captureWorkspaceDiff(workspacePath);
         if (res.ok) {
           const verdict = roleSpec.structuredVerdict
