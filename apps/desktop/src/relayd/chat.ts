@@ -7,7 +7,12 @@ import type { DatabaseSync } from "node:sqlite";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { getGroup, updateMemberSession } from "./groups.js";
 import { runAntigravityDesktopTurn, setCancelMarker } from "./nativeAntigravity.js";
-import { findBinary, resolveCodexSocket, runCodexDesktopTurn } from "./nativeCodex.js";
+import {
+  findBinary,
+  findCodexBinary,
+  resolveCodexSocket,
+  runCodexDesktopTurn,
+} from "./nativeCodex.js";
 import {
   buildExecutionPrompt,
   resolvePrompt,
@@ -827,7 +832,7 @@ async function executeMember(opts: {
     }
   }
   if (kind === "codex_cli") {
-    const bin = findBinary(String(agent.endpoint) || "codex");
+    const bin = findBinary(String(agent.endpoint) || "codex") ?? findCodexBinary();
     if (!bin) {
       return {
         ok: false,

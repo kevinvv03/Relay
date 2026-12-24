@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { Data } from "./db.js";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -71,6 +71,23 @@ function isDesktopAppRunning(appPath: string | null): boolean {
 }
 
 export function findBinary(name: string, extraDirs: string[] = []): string | null {
+  const raw = name.trim();
+  if (!raw) return null;
+  const checkExecutable = (candidate: string): boolean => {
+    try {
+      if (existsSync(candidate) && statSync(candidate).isFile()) {
+        accessSync(candidate, constants.X_OK);
+        return true;
+      }
+    } catch {
+      /* continue */
+    }
+    return false;
+  };
+  if (raw.includes("/") && checkExecutable(raw)) {
+    return raw;
+  }
+  const lookupName = raw.includes("/") ? basename(raw) : raw;
   const home = homedir();
   const parts = [
     ...(process.env.PATH ?? "").split(":").filter(Boolean),
@@ -82,14 +99,9 @@ export function findBinary(name: string, extraDirs: string[] = []): string | nul
     ...extraDirs,
   ];
   for (const dir of parts) {
-    const candidate = join(dir, name);
-    try {
-      if (existsSync(candidate) && statSync(candidate).isFile()) {
-        accessSync(candidate, constants.X_OK);
-        return candidate;
-      }
-    } catch {
-      /* continue */
+    const candidate = join(dir, lookupName);
+    if (checkExecutable(candidate)) {
+      return candidate;
     }
   }
   return null;
