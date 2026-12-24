@@ -129,6 +129,21 @@ function connect() {
         ...(process.env.ANTIGRAVITY_LS_ADDRESS
           ? { ANTIGRAVITY_LS_ADDRESS: process.env.ANTIGRAVITY_LS_ADDRESS }
           : {}),
+        ...(process.env.ANTIGRAVITY_CSRF_TOKEN
+          ? { ANTIGRAVITY_CSRF_TOKEN: process.env.ANTIGRAVITY_CSRF_TOKEN }
+          : {}),
+        ...(process.env.ANTIGRAVITY_AGENTAPI_EXE
+          ? { ANTIGRAVITY_AGENTAPI_EXE: process.env.ANTIGRAVITY_AGENTAPI_EXE }
+          : {}),
+        ...(process.env.ANTIGRAVITY_APP_DATA_DIR
+          ? { ANTIGRAVITY_APP_DATA_DIR: process.env.ANTIGRAVITY_APP_DATA_DIR }
+          : {}),
+        ...(process.env.ANTIGRAVITY_LS_VERSION
+          ? { ANTIGRAVITY_LS_VERSION: process.env.ANTIGRAVITY_LS_VERSION }
+          : {}),
+        ...(process.env.ANTIGRAVITY_PROJECT_ID
+          ? { ANTIGRAVITY_PROJECT_ID: process.env.ANTIGRAVITY_PROJECT_ID }
+          : {}),
       },
     },
   );

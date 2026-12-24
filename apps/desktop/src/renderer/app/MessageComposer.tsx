@@ -166,6 +166,8 @@ export function MessageComposer({
                   memberId={m.id}
                   name={m.displayName}
                   role={m.role}
+                  iconDataUrl={m.agentIconDataUrl}
+                  kind={m.agentKind}
                   size={30}
                   presence={mapAgentStatusToPresence(m.agentStatus)}
                   showPresence

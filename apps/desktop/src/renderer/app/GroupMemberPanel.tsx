@@ -96,6 +96,8 @@ export function GroupMemberPanel({
                     memberId={m.id}
                     name={m.displayName}
                     role={m.role}
+                    iconDataUrl={m.agentIconDataUrl}
+                    kind={m.agentKind}
                     size={38}
                     presence={presence}
                     showPresence

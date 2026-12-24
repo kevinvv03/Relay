@@ -364,7 +364,7 @@ export function AgentsPanel({
                           name: item.name,
                           kind: item.kind,
                           endpoint: item.endpoint,
-                        }).then(() => setTab("connected"))
+                        })
                       }
                     >
                       {exists

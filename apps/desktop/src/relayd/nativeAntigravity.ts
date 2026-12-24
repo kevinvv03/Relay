@@ -28,6 +28,8 @@ export function findAntigravityApp(): { path: string | null; version: string } {
 }
 
 export function resolveAgentApi(): string | null {
+  const fromEnv = (process.env.ANTIGRAVITY_AGENTAPI_EXE ?? "").trim();
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
   return findBinary("agentapi", [join(homedir(), ".gemini/antigravity/bin")]);
 }
 
