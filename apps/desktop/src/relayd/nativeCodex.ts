@@ -529,6 +529,7 @@ export async function runCodexDesktopTurn(opts: {
   signal: AbortSignal;
   threadId?: string;
   onThreadCreated?: (threadId: string) => void;
+  onDelta?: (text: string) => void;
   timeoutMs?: number;
   idleTimeoutMs?: number;
   maxTimeoutMs?: number;
@@ -541,6 +542,7 @@ export async function runCodexDesktopTurn(opts: {
   let resetIdleTimer = () => {};
   try {
     let replyText = "";
+    let streamedText = "";
     let resolveDone!: (status: string) => void;
     const donePromise = new Promise<string>((r) => {
       resolveDone = r;
@@ -551,17 +553,32 @@ export async function runCodexDesktopTurn(opts: {
       resetIdleTimer();
       const params = (ev.params ?? {}) as Data;
       if (
+        ev.method === "item/agentMessage/delta" &&
+        (!params.threadId || params.threadId === threadId)
+      ) {
+        const delta = typeof params.delta === "string" ? params.delta : "";
+        if (delta) {
+          streamedText += delta;
+          opts.onDelta?.(streamedText);
+        }
+      }
+      if (
         ev.method === "item/completed" &&
         (!params.threadId || params.threadId === threadId)
       ) {
         const text = textFromItems([params.item]);
-        if (text) replyText = text;
+        if (text) {
+          replyText = text;
+          streamedText = text;
+          opts.onDelta?.(text);
+        }
       }
       if (ev.method === "turn/completed" && params.threadId === threadId) {
         const turn = (params.turn ?? {}) as Data;
         if (!turnId || turn.id === turnId) {
           const text = textFromItems(turn.items);
           if (text) replyText = text;
+          else if (!replyText && streamedText) replyText = streamedText;
           resolveDone(String(turn.status ?? "completed"));
         }
       }
