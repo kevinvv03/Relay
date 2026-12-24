@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { recoverStaleRuns } from "./chat.js";
+import { abortAllActiveRuns, recoverStaleRuns } from "./chat.js";
 import { defaultSocketPath, startUnixServer } from "./server.js";
 
 async function main(): Promise<void> {
@@ -17,6 +17,7 @@ async function main(): Promise<void> {
 
   const shutdown = async () => {
     try {
+      abortAllActiveRuns();
       await instance.close();
     } finally {
       process.exit(0);

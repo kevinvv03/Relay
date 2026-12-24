@@ -105,6 +105,22 @@ function connect() {
         HOME: process.env.HOME || "",
         PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
         USER: process.env.USER || "",
+        NO_PROXY: Array.from(
+          new Set(
+            `${process.env.NO_PROXY || process.env.no_proxy || ""},127.0.0.1,localhost`
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
+          ),
+        ).join(","),
+        no_proxy: Array.from(
+          new Set(
+            `${process.env.NO_PROXY || process.env.no_proxy || ""},127.0.0.1,localhost`
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
+          ),
+        ).join(","),
         ...(process.env.CODEX_HOME
           ? { CODEX_HOME: process.env.CODEX_HOME }
           : {}),
