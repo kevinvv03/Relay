@@ -16,8 +16,8 @@
 
 Relay 是一款面向研发者的 AI 群聊协作产品。用户可以接入已有的 Code Agent 或大模型 API，为 AI 成员分配角色，通过群聊、@ 和自主交接完成复杂研发任务，并通过手机远程管理电脑上的 AI 工作。
 
-> **当前进度 · 0.1.0 预览版（`v0.1.0-preview` Pre-release 已发布）**
-> 后台服务 `relayd` 已完成向 **TypeScript + Node.js 24（Electron 内置运行时，`node:sqlite` + 私有 Unix Domain Socket）** 的重构，不再打包独立 Python 3.12（DMG 从 **150M → 127M**）。桌面端界面已聚焦为 **2 栏「协作群聊」主布局**（含居中欢迎引导页、群聊顶部轮次与当前执行成员指示，见 PR #31）。已支持**同时自动检测本机原生桌面应用与 CLI**（`Codex 原生应用` / `Codex CLI` / `Antigravity 原生应用` / `Antigravity CLI`）及 OpenAI 兼容 API、**创建群聊并内联创建 AI 成员与绑定角色**、**6 个系统内置基础角色 + 自定义角色**（支持全局与单群聊 **默认 / 增量补充 / 覆盖** 三种提示词模式）、真实 `@点名` 协作、独立只读审查自动交接、暂停/恢复（`chat.resume`）/终止/启动恢复（`recoverStaleRuns`）与验收。手机远程管理、Antigravity Sidecar 真机多轮联调与 Apple 正式公证仍在规划/验证中。
+> **当前进度 · 0.1.0 预览版（`v0.1.0-preview` Pre-release 已更新，含 PR #35–#37）**
+> 后台服务 `relayd` 已完成向 **TypeScript + Node.js 24（Electron 内置运行时，`node:sqlite` + 私有 Unix Domain Socket）** 的重构，不再打包独立 Python 3.12（DMG **127M**）。桌面端界面已聚焦为 **2 栏「协作群聊」主布局**，并完成：60px 紧凑单行群聊 Header（头像组浮层 + `···` 菜单）、左侧 Logo 放大至 `44×44px`、现代 `<select>` 下拉框、`AgentsPanel` 单行按钮与浅背景状态色、**Codex 原生同群 `@` 会话复用（`thread/resume`）**、**180 秒空闲超时 + 15 分钟总上限**，以及 **流式输出 + 零依赖 XSS 安全 Markdown 渲染**。手机远程管理、Antigravity Sidecar 真机多轮联调与 Apple 正式公证仍在规划/验证中。
 
 ## Downloads
 
@@ -35,7 +35,7 @@ Relay 是一款面向研发者的 AI 群聊协作产品。用户可以接入已�
 [zip]: https://github.com/kevinvv03/Relay/archive/main.zip
 [tar]: https://github.com/kevinvv03/Relay/archive/main.tar.gz
 
-`Relay-0.1.0-arm64.dmg` SHA-256：`924f013bebd0f75adfd94360e8f0995baea5fbddd0881e12a986327f83cf9d22`
+`Relay-0.1.0-arm64.dmg` SHA-256：`bc39fa18fbfa5736417b5f914766e478c09849a25dcbc0a00c27855adfea0b63`
 
 **在其他 Apple Silicon Mac 上打开临时签名包（测试版）：**
 当前本地测试包使用 ad-hoc 签名，未经 Apple Developer ID 公证。若首次打开提示“无法验证开发者”，请在终端执行：
@@ -50,14 +50,14 @@ xattr -dr com.apple.quarantine /Applications/Relay.app
 
 | 能力 | 状态 | 说明 |
 | :--- | :--- | :--- |
-| **Codex 原生应用（App Server）** | 已实测真实对话返回 | Node.js RFC 6455 WebSocket 直连 `~/.codex/app-server-control/app-server-control.sock`；打包版 `Relay.app`（`node-24.24.0`）已实测连接本机 Codex App Server `0.180.0` 并返回精确 `RELAY_NATIVE_E2E_OK` |
+| **Codex 原生应用（App Server）** | 已实测真实对话返回 | Node.js RFC 6455 WebSocket 直连 `~/.codex/app-server-control/app-server-control.sock`；支持同群 `@` 持久化会话复用（`thread/resume`）、180s 空闲超时 + 15 分钟总上限及流式 delta 输出 |
 | **Codex CLI 接入** | 已实测通过 | 保留无头 CLI 通道；打包运行时已检测 `codex-cli 0.179.0`（`Logged in using ChatGPT`），并在隔离 Git 仓库内跑通真实修改、测试、只读审查自动交接与验收 |
 | **Antigravity 原生应用（Sidecar）** | 适配器已迁入，待 Sidecar 环境联调 | 已迁入 `nativeAntigravity.ts` 与 `integrations/antigravity/cancel_hook.py`，支持绑定会话、读回执与取消拦截；检测到 `Antigravity 2.42.0` 与 Sidecar `agentapi` |
 | **Antigravity CLI（`agy`）接入** | 已实现入口，待真机安装实测 | 保留 CLI 探测与路径配置；未在 `PATH` 找到 `agy` 时诚实报告不可用与提示 |
 | **OpenAI 兼容 API 接入** | 已实现，待付费端点实测 | 支持自定义 Base URL、模型名与连通性测试；API Key 使用 Electron `safeStorage` 加密存储，不写入 SQLite |
 | **建群内联建人与角色绑定** | 已实测通过 | 创建群聊时直接添加 AI 成员、绑定 Agent 与分配角色，事务持久化且重启可恢复 |
 | **角色与提示词库** | 已实测通过 | 内置 6 个基础角色（方案设计者、方案评审者、开发者、代码评审者、测试工程师、通用成员）+ 自定义角色；内置角色提示词支持 **默认 / 增量补充 / 覆盖** 三种配置（支持一键恢复默认） |
-| **真实群聊与自主审查交接** | 单轮已真机通过，多轮已自动化验证 | 支持 `chat`（`@` 触发）、`repair_review`（自动交接至 `--ephemeral --sandbox read-only` 审查线程）、`review_once`（只读），顶部显示轮次进度与当前执行成员 |
+| **真实群聊与自主审查交接** | 单轮已真机通过，多轮已自动化验证 | 支持 `chat`（`@` 触发、流式 Markdown 渲染）、`repair_review`（自动交接至 `--ephemeral --sandbox read-only` 审查线程）、`review_once`（只读），60px 紧凑单行 Header 显示轮次进度与当前执行成员 |
 | **多轮退回返修 / 正式公证 / 手机端** | 自动化已验证，真机待补齐 | 真实 HTTP 多轮返修（`changes_required` → 第 2 轮返修 → `approved` → `accepted`）已通过 `runtime.test.ts`；Antigravity 桌面 Sidecar 回显、Apple 公证与手机远程管理仍待验证 |
 
 ## 快速体验
