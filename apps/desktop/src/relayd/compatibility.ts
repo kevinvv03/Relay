@@ -1,0 +1,92 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { AgentKind, CompatibilityReport, CompatibilityRule } from "./adapters/types.js";
+
+type CompatMatrix = Partial<Record<AgentKind, CompatibilityRule[]>>;
+
+const DEFAULT_MATRIX: CompatMatrix = {
+  codex_desktop: [
+    {
+      version: "0.180.0",
+      level: "verified",
+      note: "已通过打包版 Relay.app App Server 握手与真实对话 E2E（RELAY_NATIVE_E2E_OK）",
+    },
+  ],
+  codex_cli: [
+    {
+      version: "0.179.0",
+      level: "verified",
+      note: "已在隔离 Git 仓库通过修改、测试、只读审查自动交接与验收",
+    },
+  ],
+  antigravity_desktop: [
+    {
+      version: "2.42.0",
+      level: "observed",
+      note: "已检测到 Sidecar agentapi，待注入 ANTIGRAVITY_LS_ADDRESS 完成真机多轮闭环",
+    },
+  ],
+  antigravity_cli: [],
+  openai_compat: [],
+};
+
+let cachedMatrix: CompatMatrix | null = null;
+
+function loadMatrix(): CompatMatrix {
+  if (cachedMatrix) return cachedMatrix;
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(here, "../../../../config/agent-compatibility.json"),
+    resolve(here, "../config/agent-compatibility.json"),
+  ];
+  for (const file of candidates) {
+    if (!existsSync(file)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as {
+        agents?: CompatMatrix;
+      };
+      if (parsed.agents && typeof parsed.agents === "object") {
+        cachedMatrix = parsed.agents;
+        return cachedMatrix;
+      }
+    } catch {
+      /* fall through to defaults */
+    }
+  }
+  cachedMatrix = DEFAULT_MATRIX;
+  return cachedMatrix;
+}
+
+export function extractVersionToken(raw: string): string {
+  const m = raw.match(/\b(\d+\.\d+(?:\.\d+)?)\b/);
+  return m?.[1] ?? "";
+}
+
+export function checkAgentCompatibility(
+  kind: AgentKind,
+  rawVersion: string,
+  matrix: CompatMatrix = loadMatrix(),
+): CompatibilityReport {
+  const detectedVersion = extractVersionToken(rawVersion);
+  const rules = matrix[kind] ?? [];
+  if (detectedVersion) {
+    const exact = rules.find((r) => r.version === detectedVersion);
+    if (exact) {
+      return {
+        kind,
+        detectedVersion,
+        level: exact.level,
+        note: exact.note,
+      };
+    }
+  }
+  return {
+    kind,
+    detectedVersion,
+    level: "unverified",
+    note: detectedVersion
+      ? `版本 ${detectedVersion} 尚未进入兼容矩阵，建议先测试连接`
+      : "未识别精确版本号",
+  };
+}
