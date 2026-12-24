@@ -108,7 +108,7 @@ function validateMembers(db: DatabaseSync, rawMembers: unknown): ValidatedMember
 export function loadGroupFromDb(db: DatabaseSync, groupId: string): Data {
   const row = db
     .prepare(
-      `SELECT id, name, workspace_path, description, revision, created_at
+      `SELECT id, name, workspace_path, description, revision, pinned, created_at
        FROM groups WHERE id = ?`,
     )
     .get(groupId) as
@@ -118,6 +118,7 @@ export function loadGroupFromDb(db: DatabaseSync, groupId: string): Data {
         workspace_path: string;
         description: string;
         revision: number;
+        pinned: number;
         created_at: string;
       }
     | undefined;
@@ -146,8 +147,8 @@ export function loadGroupFromDb(db: DatabaseSync, groupId: string): Data {
     .prepare(
       `SELECT m.id, m.display_name, m.role, m.agent_id, m.sort_order, m.created_at,
               m.prompt_mode, m.prompt_text, m.session_id,
-              a.name AS agent_name, a.kind AS agent_kind, a.model AS agent_model,
-              a.status AS agent_status, a.detail AS agent_detail
+              a.name AS agent_name, a.kind AS agent_kind, a.endpoint AS agent_endpoint,
+              a.model AS agent_model, a.status AS agent_status, a.detail AS agent_detail
        FROM group_members m
        LEFT JOIN agent_connections a ON a.id = m.agent_id
        WHERE m.group_id = ?
@@ -195,6 +196,7 @@ export function loadGroupFromDb(db: DatabaseSync, groupId: string): Data {
       createdAt: r.created_at,
       agentName: r.agent_name || "未找到连接",
       agentKind: r.agent_kind || "",
+      agentEndpoint: String((r as Record<string, unknown>).agent_endpoint ?? ""),
       agentIconDataUrl: r.agent_kind ? iconForKind(r.agent_kind) : "",
       agentModel: r.agent_model || "",
       agentStatus: r.agent_status || "unavailable",
@@ -208,6 +210,7 @@ export function loadGroupFromDb(db: DatabaseSync, groupId: string): Data {
     workspacePath: row.workspace_path,
     description: row.description,
     revision: row.revision,
+    pinned: Boolean(row.pinned),
     createdAt: row.created_at,
     members,
   };
@@ -216,9 +219,21 @@ export function loadGroupFromDb(db: DatabaseSync, groupId: string): Data {
 export function listGroups(dataDir: string): Data[] {
   return withDb(dataDir, (db) => {
     const ids = db
-      .prepare("SELECT id FROM groups ORDER BY created_at DESC")
+      .prepare("SELECT id FROM groups ORDER BY pinned DESC, created_at DESC")
       .all() as Array<{ id: string }>;
     return ids.map((r) => loadGroupFromDb(db, r.id));
+  });
+}
+
+export function setGroupPinned(dataDir: string, params: Data): Data {
+  const groupId = validText(params.id, 128).trim();
+  const pinned = params.pinned ? 1 : 0;
+  return withTx(dataDir, (db) => {
+    const info = db
+      .prepare("UPDATE groups SET pinned = ? WHERE id = ?")
+      .run(pinned, groupId);
+    if (info.changes === 0) throw new Error("找不到该群聊");
+    return loadGroupFromDb(db, groupId);
   });
 }
 
@@ -350,6 +365,7 @@ export function groupDispatch(
   if (method === "group.get") return { group: getGroup(dataDir, params) };
   if (method === "group.create") return { group: createGroup(dataDir, params) };
   if (method === "group.update") return { group: updateGroup(dataDir, params) };
+  if (method === "group.pin") return { group: setGroupPinned(dataDir, params) };
   if (method === "group.remove") return removeGroup(dataDir, params);
   throw new Error("不支持的群聊操作");
 }

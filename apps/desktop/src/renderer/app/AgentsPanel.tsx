@@ -21,6 +21,7 @@ import {
   type DetectedAgent,
   type ProviderPreset,
 } from "./model";
+import { ProviderBrandAvatar, resolveProviderBrand } from "./providerIcons";
 
 const FALLBACK_PRESETS: ProviderPreset[] = [
   {
@@ -143,15 +144,20 @@ function AgentIcon({
   kind,
   iconDataUrl,
   name,
+  endpoint,
 }: {
   kind: AgentKind;
   iconDataUrl?: string;
   name: string;
+  endpoint?: string;
 }) {
   if (iconDataUrl) {
     return (
       <img className="agent-icon-img" src={iconDataUrl} alt={name} />
     );
+  }
+  if (kind === "openai_compat" && resolveProviderBrand(endpoint, name) !== null) {
+    return <ProviderBrandAvatar endpoint={endpoint} name={name} size={34} />;
   }
   return (
     <span className="agent-icon-fallback">
@@ -343,7 +349,10 @@ export function AgentsPanel({
                   title={p.hint}
                   onClick={() => applyPreset(p)}
                 >
-                  {p.label}
+                  {p.id !== "custom" && (
+                    <ProviderBrandAvatar endpoint={p.baseUrl} name={p.label} size={16} />
+                  )}
+                  <span>{p.label}</span>
                 </button>
               ))}
             </div>
@@ -538,6 +547,7 @@ export function AgentsPanel({
                     kind={agent.kind}
                     iconDataUrl={agent.iconDataUrl}
                     name={agent.name}
+                    endpoint={agent.endpoint}
                   />
                   <div className="agent-card-body">
                     <div className="row">
@@ -594,6 +604,7 @@ export function AgentsPanel({
                     kind={item.kind}
                     iconDataUrl={item.iconDataUrl}
                     name={item.name}
+                    endpoint={item.endpoint}
                   />
                   <div className="agent-card-body">
                     <div className="row">

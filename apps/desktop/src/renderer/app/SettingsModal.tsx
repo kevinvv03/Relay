@@ -1,11 +1,14 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   Info,
   Monitor,
   Moon,
+  RotateCcw,
   ShieldCheck,
   Sun,
+  Upload,
+  UserCircle2,
   X,
   Zap,
 } from "lucide-react";
@@ -26,8 +29,14 @@ import type {
   RoleSpec,
 } from "./model";
 import { RolesPanel } from "./RolesPanel";
+import {
+  AVATAR_PRESETS,
+  compressAvatarFile,
+  DEFAULT_USER_PROFILE,
+  type UserProfile,
+} from "./userProfile";
 
-export type SettingsTab = "agents" | "roles" | "appearance" | "about";
+export type SettingsTab = "agents" | "roles" | "profile" | "appearance" | "about";
 
 const NAV_ITEMS: {
   id: SettingsTab;
@@ -36,6 +45,7 @@ const NAV_ITEMS: {
 }[] = [
   { id: "agents", label: "Agent 连接", icon: Zap },
   { id: "roles", label: "角色与提示词", icon: ShieldCheck },
+  { id: "profile", label: "个人资料", icon: UserCircle2 },
   { id: "appearance", label: "外观与主题", icon: Sun },
   { id: "about", label: "通用与说明", icon: Info },
 ];
@@ -53,6 +63,9 @@ export function SettingsModal({
   detecting,
   appearance,
   onUpdateAppearance,
+  userProfile = DEFAULT_USER_PROFILE,
+  onUpdateUserProfile,
+  onNotify,
   onDetect,
   onStartCodexDaemon,
   onSaveAgent,
@@ -76,6 +89,9 @@ export function SettingsModal({
   detecting: boolean;
   appearance: AppearanceSettings;
   onUpdateAppearance: (patch: Partial<AppearanceSettings>) => void;
+  userProfile?: UserProfile;
+  onUpdateUserProfile?: (next: UserProfile) => void;
+  onNotify?: (msg: string) => void;
   onDetect: () => Promise<void>;
   onStartCodexDaemon: () => Promise<void>;
   onSaveAgent: (params: {
@@ -110,6 +126,12 @@ export function SettingsModal({
   onRemoveCustomRole: (id: string) => Promise<void>;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [nameDraft, setNameDraft] = useState(userProfile.displayName);
+
+  useEffect(() => {
+    setNameDraft(userProfile.displayName);
+  }, [userProfile.displayName]);
 
   useEffect(() => {
     const d = dialogRef.current;
@@ -120,6 +142,27 @@ export function SettingsModal({
 
   const currentMeta =
     NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0]!;
+
+  const commitDisplayName = () => {
+    if (!onUpdateUserProfile) return;
+    const clean = nameDraft.trim().slice(0, 32) || DEFAULT_USER_PROFILE.displayName;
+    setNameDraft(clean);
+    if (clean !== userProfile.displayName) {
+      onUpdateUserProfile({ ...userProfile, displayName: clean });
+      onNotify?.("已更新用户昵称");
+    }
+  };
+
+  const handleAvatarUpload = async (file?: File) => {
+    if (!file || !onUpdateUserProfile) return;
+    try {
+      const dataUrl = await compressAvatarFile(file);
+      onUpdateUserProfile({ ...userProfile, avatarUrl: dataUrl });
+      onNotify?.("已更新用户头像");
+    } catch (e) {
+      onNotify?.(String(e).replace(/^.*Error: /, ""));
+    }
+  };
 
   return (
     <dialog
@@ -186,6 +229,98 @@ export function SettingsModal({
                 onCreateCustom={onCreateCustomRole}
                 onRemoveCustom={onRemoveCustomRole}
               />
+            )}
+
+            {activeTab === "profile" && (
+              <div className="settings-section">
+                <div className="settings-card column">
+                  <div className="profile-header-row">
+                    <img
+                      className="profile-preview-avatar"
+                      src={userProfile.avatarUrl}
+                      alt={userProfile.displayName}
+                    />
+                    <div className="profile-header-meta">
+                      <b>{userProfile.displayName}</b>
+                      <small>本地资料仅保存在当前设备，不会上传至第三方服务</small>
+                      <div className="profile-upload-actions">
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          hidden
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = "";
+                            void handleAvatarUpload(f);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                        >
+                          <Upload size={13} />
+                          上传头像
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUpdateUserProfile?.(DEFAULT_USER_PROFILE);
+                            setNameDraft(DEFAULT_USER_PROFILE.displayName);
+                            onNotify?.("已恢复默认个人资料");
+                          }}
+                        >
+                          <RotateCcw size={13} />
+                          恢复默认
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="settings-card column">
+                  <b>显示昵称</b>
+                  <div className="inline-input">
+                    <input
+                      aria-label="本地用户昵称"
+                      value={nameDraft}
+                      maxLength={32}
+                      placeholder="输入你的昵称"
+                      onChange={(e) => setNameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") commitDisplayName();
+                      }}
+                    />
+                    <button type="button" className="primary" onClick={commitDisplayName}>
+                      保存
+                    </button>
+                  </div>
+                </div>
+
+                <div className="settings-card column">
+                  <b>预设头像</b>
+                  <div className="avatar-preset-grid" role="group" aria-label="预设头像">
+                    {AVATAR_PRESETS.map((src, idx) => {
+                      const active = userProfile.avatarUrl === src;
+                      return (
+                        <button
+                          key={src}
+                          type="button"
+                          className={`avatar-preset-btn ${active ? "active" : ""}`.trim()}
+                          aria-label={`选择预设头像 ${idx + 1}`}
+                          aria-pressed={active}
+                          onClick={() => {
+                            onUpdateUserProfile?.({ ...userProfile, avatarUrl: src });
+                            onNotify?.("已更换用户头像");
+                          }}
+                        >
+                          <img src={src} alt={`预设头像 ${idx + 1}`} />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
             )}
 
             {activeTab === "appearance" && (
@@ -265,6 +400,8 @@ export function SettingsModal({
                   <div className="shortcut-grid">
                     <span>搜索群聊与成员</span>
                     <kbd>⌘ K</kbd>
+                    <span>显示 / 隐藏侧边栏</span>
+                    <kbd>⌘ B</kbd>
                     <span>发送消息</span>
                     <kbd>Enter</kbd>
                     <span>消息换行</span>
