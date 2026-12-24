@@ -376,6 +376,9 @@ export function GroupEditor({
                           updateMember(idx, { sessionId: e.target.value })
                         }
                       />
+                      <small className="empty-hint">
+                        提示：Antigravity 自动新建会话默认继承当前宿主窗口目录。只读/普通对话可跨目录使用；若需写代码请绑定目标项目会话 UUID 或改用 Codex。
+                      </small>
                     </label>
                   )}
                 </div>

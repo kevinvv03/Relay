@@ -764,7 +764,14 @@ async function executeMember(opts: {
   }
   if (kind === "antigravity_desktop") {
     const sessionId = String(opts.member.sessionId ?? "").trim();
-    const fullPrompt = `${opts.systemPrompt}\n\n${opts.prompt}`;
+    // Upstream agentapi new-conversation cannot pass --workspace; allow
+    // read-only/chat turns to reuse the host session with explicit path guidance,
+    // while strictly enforcing workspace match for write turns.
+    const workspaceHint =
+      opts.readOnly && opts.workspacePath.trim()
+        ? `目标项目目录（仅阅读与分析，请勿修改宿主默认仓库）：${opts.workspacePath.trim()}\n\n`
+        : "";
+    const fullPrompt = `${opts.systemPrompt}\n\n${workspaceHint}${opts.prompt}`;
     if (sessionId) {
       opts.ctx.agSession = { sessionId, promptText: fullPrompt };
     }
@@ -777,6 +784,7 @@ async function executeMember(opts: {
         title: `Relay · ${String(opts.member.displayName ?? "成员")}`,
         prompt: fullPrompt,
         signal: opts.ctx.controller.signal,
+        requireWorkspaceMatch: !opts.readOnly,
         idleTimeoutMs: DEFAULT_TIMEOUT_MS,
         maxTimeoutMs: DEFAULT_MAX_TIMEOUT_MS,
         onDelta: opts.onDelta,

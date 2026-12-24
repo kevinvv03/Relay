@@ -151,8 +151,13 @@ function runAgentApi(
   agentapi: string,
   args: string[],
   timeoutMs = 40000,
+  cwd?: string,
 ): { ok: boolean; stdout: string; error: string } {
+  // Pass cwd when available in case future Antigravity versions honor it
+  // for default workspace selection (no-op on current agentapi).
+  const spawnCwd = cwd && existsSync(cwd) ? cwd : undefined;
   const res = spawnSync(agentapi, args, {
+    cwd: spawnCwd,
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
     timeout: timeoutMs,
@@ -170,10 +175,39 @@ function runAgentApi(
   return { ok: true, stdout: res.stdout ?? "", error: "" };
 }
 
+export function formatWorkspaceMismatchError(
+  sessionWorkspace: string,
+  groupWorkspace: string,
+): string {
+  return [
+    `Antigravity 会话目录与群聊目录不一致，已阻止写入以防止误改其他仓库。`,
+    `会话目录：${sessionWorkspace}`,
+    `群聊目录：${groupWorkspace}`,
+    `原因：当前 Antigravity agentapi new-conversation 不支持 --workspace 参数，新建会话会默认继承宿主窗口目录。`,
+    `可选方案：① 在目标项目窗口打开 Antigravity 会话并将 UUID 填入成员 Session ID；② 将该写代码角色切换为 Codex 原生应用 / Codex CLI；③ 仅在只读评审或普通对话模式下使用。`,
+  ].join("\n");
+}
+
+/**
+ * Bind and validate an existing Antigravity Sidecar conversation ID.
+ *
+ * Upstream limitation: `agentapi new-conversation` only accepts --model,
+ * --title, and --profile (no --workspace / --cwd flag), so auto-created
+ * sessions inherit the host Antigravity window's workspace URI.
+ *
+ * Safety policy:
+ * - For write turns (`requireWorkspaceMatch: true`, default), strictly reject
+ *   mismatched workspace URIs so code edits cannot land in the wrong repository.
+ * - For read-only / chat turns (`requireWorkspaceMatch: false`), allow session
+ *   reuse and report `workspaceMismatch: true` so the caller can guide the model
+ *   with the explicit target directory path.
+ */
 export function bindConversation(
   conversationId: string,
   workspacePath = "",
+  opts: { requireWorkspaceMatch?: boolean } = {},
 ): Data {
+  const requireWorkspaceMatch = opts.requireWorkspaceMatch ?? true;
   const match = UUID_RE.exec(conversationId.trim());
   if (!match || match[0].toLowerCase() !== conversationId.trim().toLowerCase()) {
     throw new Error("Antigravity 会话 ID 格式无效（需为 UUID）");
@@ -201,15 +235,22 @@ export function bindConversation(
   const workspaceUris = Array.isArray(meta.workspaceUris)
     ? meta.workspaceUris.map(String)
     : [];
+  let workspaceMismatch = false;
   if (workspacePath.trim()) {
     const uri = pathToFileURL(resolve(workspacePath.trim())).href;
     if (workspaceUris.length > 0 && !workspaceUris.includes(uri)) {
-      throw new Error(`会话所属项目与当前群聊目录不一致（会话：${workspaceUris[0]}）`);
+      workspaceMismatch = true;
+      if (requireWorkspaceMatch) {
+        throw new Error(
+          formatWorkspaceMismatchError(workspaceUris[0] ?? "", uri),
+        );
+      }
     }
   }
   return {
     conversationId: sid,
     workspaceUris,
+    workspaceMismatch,
     transcriptPath: transcriptPath(sid),
   };
 }
@@ -275,12 +316,14 @@ export async function runAntigravityDesktopTurn(opts: {
   title: string;
   prompt: string;
   signal: AbortSignal;
+  requireWorkspaceMatch?: boolean;
   onConversationCreated?: (sid: string) => void;
   onDelta?: (text: string) => void;
   timeoutMs?: number;
   idleTimeoutMs?: number;
   maxTimeoutMs?: number;
 }): Promise<{ ok: boolean; reply: string; error: string; conversationId: string }> {
+  const requireWorkspaceMatch = opts.requireWorkspaceMatch ?? true;
   const agentapi = resolveAgentApi();
   if (!agentapi) {
     return { ok: false, reply: "", error: "未找到 agentapi", conversationId: opts.conversationId };
@@ -297,7 +340,9 @@ export async function runAntigravityDesktopTurn(opts: {
   let startLine = 0;
   if (sid) {
     try {
-      const bound = bindConversation(sid, opts.workspacePath);
+      const bound = bindConversation(sid, opts.workspacePath, {
+        requireWorkspaceMatch,
+      });
       sid = String(bound.conversationId);
     } catch (err) {
       return {
@@ -309,21 +354,22 @@ export async function runAntigravityDesktopTurn(opts: {
     }
     startLine = countCompleteLines(transcriptPath(sid));
     clearCancelMarker(opts.dataDir, sid);
-    const sent = runAgentApi(agentapi, [
-      "send-message",
-      `--title=${opts.title}`,
-      sid,
-      opts.prompt,
-    ]);
+    const sent = runAgentApi(
+      agentapi,
+      ["send-message", `--title=${opts.title}`, sid, opts.prompt],
+      40000,
+      opts.workspacePath,
+    );
     if (!sent.ok) {
       return { ok: false, reply: "", error: `send-message 失败：${sent.error}`, conversationId: sid };
     }
   } else {
-    const created = runAgentApi(agentapi, [
-      "new-conversation",
-      `--title=${opts.title}`,
-      opts.prompt,
-    ]);
+    const created = runAgentApi(
+      agentapi,
+      ["new-conversation", `--title=${opts.title}`, opts.prompt],
+      40000,
+      opts.workspacePath,
+    );
     if (!created.ok) {
       return { ok: false, reply: "", error: `new-conversation 失败：${created.error}`, conversationId: "" };
     }
@@ -332,6 +378,19 @@ export async function runAntigravityDesktopTurn(opts: {
       return { ok: false, reply: "", error: "未返回有效会话 UUID", conversationId: "" };
     }
     sid = match[0].toLowerCase();
+    // Immediately verify workspace before persisting the new session_id so
+    // write turns never poison group_members with a mismatched session.
+    try {
+      bindConversation(sid, opts.workspacePath, { requireWorkspaceMatch });
+    } catch (err) {
+      setCancelMarker(opts.dataDir, sid, opts.runId, "会话目录不匹配，已终止", opts.prompt);
+      return {
+        ok: false,
+        reply: "",
+        error: err instanceof Error ? err.message : String(err),
+        conversationId: "",
+      };
+    }
     opts.onConversationCreated?.(sid);
   }
 
