@@ -136,6 +136,8 @@ export function App() {
     (groupId: string, messages: GroupMessage[]) => {
       const last = messages[messages.length - 1];
       if (!last) return;
+      const group = groups.find((g) => g.id === groupId);
+      const member = group?.members.find((m) => m.id === last.memberId);
       setGroupSummaries((prev) => ({
         ...prev,
         [groupId]: {
@@ -143,14 +145,14 @@ export function App() {
             last.senderKind === "user"
               ? "我"
               : last.senderKind === "agent"
-                ? last.memberName
+                ? member?.displayName || last.memberName
                 : "",
           lastSnippet: formatMessageSnippet(last),
           lastAt: last.createdAt,
         },
       }));
     },
-    [],
+    [groups],
   );
 
   async function attempt(fn: () => Promise<void>) {
