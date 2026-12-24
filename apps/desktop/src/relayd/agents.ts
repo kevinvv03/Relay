@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { getAgentManifest } from "./adapters/manifests.js";
+import { checkAgentCompatibility } from "./compatibility.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { bindConversation, inspectAntigravityDesktop } from "./nativeAntigravity.js";
 import {
@@ -137,6 +139,8 @@ export async function detectLocalAgents(): Promise<Data[]> {
       found: cxInfo.status === "available" || Boolean((cxInfo.diagnostics as Data)?.appInstalled),
       iconDataUrl: iconForKind("codex_desktop"),
       diagnostics: cxInfo.diagnostics,
+      capabilities: getAgentManifest("codex_desktop").capabilities,
+      compatibility: checkAgentCompatibility("codex_desktop", String(cxInfo.detail ?? "")),
     },
     {
       kind: "codex_cli",
@@ -148,6 +152,8 @@ export async function detectLocalAgents(): Promise<Data[]> {
       detail: cxCli.detail,
       found: Boolean(codexBin),
       iconDataUrl: iconForKind("codex_cli"),
+      capabilities: getAgentManifest("codex_cli").capabilities,
+      compatibility: checkAgentCompatibility("codex_cli", cxCli.detail),
     },
     {
       kind: "antigravity_desktop",
@@ -160,6 +166,8 @@ export async function detectLocalAgents(): Promise<Data[]> {
       found: agInfo.status === "available" || Boolean((agInfo.diagnostics as Data)?.appInstalled),
       iconDataUrl: iconForKind("antigravity_desktop"),
       diagnostics: agInfo.diagnostics,
+      capabilities: getAgentManifest("antigravity_desktop").capabilities,
+      compatibility: checkAgentCompatibility("antigravity_desktop", String(agInfo.detail ?? "")),
     },
     {
       kind: "antigravity_cli",
@@ -171,6 +179,8 @@ export async function detectLocalAgents(): Promise<Data[]> {
       detail: agyCli.detail,
       found: Boolean(agyBin),
       iconDataUrl: iconForKind("antigravity_cli"),
+      capabilities: getAgentManifest("antigravity_cli").capabilities,
+      compatibility: checkAgentCompatibility("antigravity_cli", agyCli.detail),
     },
   ];
 }
