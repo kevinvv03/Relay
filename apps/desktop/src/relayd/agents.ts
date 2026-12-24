@@ -67,7 +67,7 @@ function extractAppIconDataUrl(appPath: string): string {
   }
 }
 
-function iconForKind(kind: string): string {
+export function iconForKind(kind: string): string {
   const candidates =
     kind === "codex_desktop" || kind === "codex_cli"
       ? [
