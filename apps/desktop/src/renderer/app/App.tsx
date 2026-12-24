@@ -1,15 +1,27 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  Check,
   Menu,
   MessageSquare,
+  Monitor,
+  Moon,
   Plus,
   Search,
   Settings2,
   ShieldCheck,
+  Sun,
   Users,
   X,
   Zap,
 } from "lucide-react";
+import {
+  ACCENT_OPTIONS,
+  THEME_OPTIONS,
+  applyAppearance,
+  loadAppearance,
+  saveAppearance,
+  type AppearanceSettings,
+} from "./appearance";
 import { AgentsPanel } from "./AgentsPanel";
 import { GroupChat } from "./GroupChat";
 import { GroupEditor } from "./GroupModal";
@@ -68,6 +80,17 @@ export function App() {
   const [activeGroup, setActiveGroup] = useState<Group>();
   const [busy, setBusy] = useState(false);
   const [detecting, setDetecting] = useState(false);
+  const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
+    loadAppearance(),
+  );
+  const updateAppearance = (patch: Partial<AppearanceSettings>) => {
+    setAppearance((prev) => {
+      const next = { ...prev, ...patch };
+      saveAppearance(next);
+      applyAppearance(next);
+      return next;
+    });
+  };
   const [toast, notify] = useState("");
   const [query, search] = useState("");
   const [modal, open] = useState("");
@@ -142,6 +165,21 @@ export function App() {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
+
+  useEffect(() => {
+    applyAppearance(appearance);
+    if (
+      appearance.theme !== "system" ||
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => applyAppearance(appearance);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [appearance]);
 
   useEffect(() => {
     if (toast) {
@@ -512,6 +550,61 @@ export function App() {
             </>
           ) : (
             <div className="about-panel">
+              <div className="appearance-section">
+                <div className="appearance-row">
+                  <div className="appearance-label">
+                    <b>外观模式</b>
+                    <small>切换浅色、深色或跟随系统</small>
+                  </div>
+                  <div className="seg-tabs appearance-seg" role="group" aria-label="外观模式">
+                    {THEME_OPTIONS.map((opt) => {
+                      const Icon =
+                        opt.id === "light"
+                          ? Sun
+                          : opt.id === "dark"
+                            ? Moon
+                            : Monitor;
+                      return (
+                        <button
+                          type="button"
+                          key={opt.id}
+                          className={appearance.theme === opt.id ? "on" : ""}
+                          onClick={() => updateAppearance({ theme: opt.id })}
+                        >
+                          <Icon size={13} />
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="appearance-row">
+                  <div className="appearance-label">
+                    <b>强调色</b>
+                    <small>应用于主按钮、选中状态与输入框焦点</small>
+                  </div>
+                  <div className="accent-swatches" role="group" aria-label="强调色">
+                    {ACCENT_OPTIONS.map((opt) => (
+                      <button
+                        type="button"
+                        key={opt.id}
+                        className={
+                          "accent-swatch" +
+                          (appearance.accent === opt.id ? " active" : "")
+                        }
+                        style={{ backgroundColor: opt.swatch }}
+                        title={opt.label}
+                        aria-label={opt.label}
+                        aria-pressed={appearance.accent === opt.id}
+                        onClick={() => updateAppearance({ accent: opt.id })}
+                      >
+                        {appearance.accent === opt.id && <Check size={13} />}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <div className="about-divider" />
               <p>
                 <b>Relay · 桌面版 0.1.0</b>
               </p>
