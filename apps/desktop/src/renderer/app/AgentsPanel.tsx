@@ -277,19 +277,19 @@ export function AgentsPanel({
                     {agent.hasSecret ? " · 已加密密钥" : ""}
                   </small>
                 </div>
-                <div className="actions">
-                  <button disabled={busy} onClick={() => void onTest(agent.id)}>
-                    测试
-                  </button>
-                  <button
-                    className="danger"
-                    aria-label={`移除 ${agent.name}`}
-                    disabled={busy}
-                    onClick={() => void onRemove(agent.id)}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
+                  <div className="actions nowrap">
+                    <button disabled={busy} onClick={() => void onTest(agent.id)}>
+                      测试
+                    </button>
+                    <button
+                      className="danger"
+                      aria-label={`移除 ${agent.name}`}
+                      disabled={busy}
+                      onClick={() => void onRemove(agent.id)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
               </div>
             ))
           )}
@@ -335,6 +335,13 @@ export function AgentsPanel({
                         </button>
                       )}
                     <button
+                      className={
+                        exists
+                          ? "detect-btn joined"
+                          : item.status === "available"
+                            ? "detect-btn ready"
+                            : "detect-btn pending"
+                      }
                       disabled={busy || item.status !== "available" || exists}
                       onClick={() =>
                         void onSave({

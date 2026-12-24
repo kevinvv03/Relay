@@ -67,8 +67,9 @@ try {
     assert.equal(overflow, false, `horizontal overflow at width ${width}`);
   }
 
-  // Delete group via UI modal and verify welcome screen returns
-  await page.getByRole("button", { name: "删除" }).click();
+  // Delete group via compact header more menu and verify welcome screen returns
+  await page.getByRole("button", { name: "更多操作" }).click();
+  await page.getByRole("button", { name: "删除群聊" }).click();
   await see("删除协作群聊");
   await page.getByRole("button", { name: "确认删除" }).click();
   await see("创建你的第一个协作群聊");
