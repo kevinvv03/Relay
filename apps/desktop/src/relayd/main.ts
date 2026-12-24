@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { abortAllActiveRuns, recoverStaleRuns } from "./chat.js";
+import { initLogger, logInfo } from "./logger.js";
 import { defaultSocketPath, startUnixServer } from "./server.js";
 
 async function main(): Promise<void> {
@@ -11,13 +12,20 @@ async function main(): Promise<void> {
   const dataDir = resolve(rawDataDir);
   const socketPath = process.argv[3] ? resolve(process.argv[3]) : defaultSocketPath(dataDir);
 
-  recoverStaleRuns(dataDir);
+  initLogger(dataDir);
+  const recovered = recoverStaleRuns(dataDir);
   const instance = await startUnixServer(dataDir, socketPath);
+  logInfo("system.start", {
+    node: process.versions.node,
+    socketPath: instance.socketPath,
+    recovered,
+  });
   process.stdout.write(`READY ${instance.socketPath}\n`);
 
   const shutdown = async () => {
     try {
-      abortAllActiveRuns();
+      const abortedRuns = abortAllActiveRuns();
+      logInfo("system.shutdown", { abortedRuns });
       await instance.close();
     } finally {
       process.exit(0);

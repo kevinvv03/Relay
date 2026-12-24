@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { getAgentManifest } from "./adapters/manifests.js";
 import { checkAgentCompatibility } from "./compatibility.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
+import { logInfo } from "./logger.js";
 import { bindConversation, inspectAntigravityDesktop } from "./nativeAntigravity.js";
 import {
   defaultCodexSocket,
@@ -401,11 +402,33 @@ export async function agentDispatch(
   method: string,
   params: Data,
 ): Promise<Data> {
-  if (method === "agent.detect") return { detected: await detectLocalAgents() };
+  if (method === "agent.detect") {
+    const detected = await detectLocalAgents();
+    logInfo(
+      "agent.detect",
+      {
+        summary: detected.map((d) => ({
+          kind: d.kind,
+          status: d.status,
+          compatibility: (d.compatibility as Data | undefined)?.level,
+        })),
+      },
+      dataDir,
+    );
+    return { detected };
+  }
   if (method === "agent.list") return { agents: listAgents(dataDir) };
   if (method === "agent.save") return { agent: await saveAgent(dataDir, params) };
   if (method === "agent.remove") return removeAgent(dataDir, params);
-  if (method === "agent.test") return { agent: await testAgent(dataDir, params) };
+  if (method === "agent.test") {
+    const agent = await testAgent(dataDir, params);
+    logInfo(
+      "agent.test",
+      { id: agent.id, kind: agent.kind, status: agent.status, detail: agent.detail },
+      dataDir,
+    );
+    return { agent };
+  }
   if (method === "agent.startCodexDaemon") return { probe: await startCodexDaemon() };
   if (method === "agent.bindAntigravitySession") {
     return {

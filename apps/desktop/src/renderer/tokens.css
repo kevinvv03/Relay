@@ -80,6 +80,7 @@
   --shadow-modal: 0 24px 70px rgba(22, 22, 53, 0.18), 0 4px 16px rgba(22, 22, 53, 0.06);
 
   /* Backward-compatible alias */
+  --surface: var(--bg-surface);
   --muted: var(--text-tertiary);
   --tint: var(--accent-soft);
   --gutter: clamp(18px, 3vw, 40px);

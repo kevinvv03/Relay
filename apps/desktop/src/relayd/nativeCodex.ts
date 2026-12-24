@@ -12,6 +12,7 @@ import { createConnection, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { Data } from "./db.js";
+import { logInfo, logWarn } from "./logger.js";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -610,7 +611,14 @@ export async function runCodexDesktopTurn(opts: {
         const resumedThread = res.thread as Data | undefined;
         threadId = String(resumedThread?.id || existingThreadId);
         resumed = Boolean(threadId);
-      } catch {
+        if (resumed) {
+          logInfo("codex.thread.resumed", { threadId });
+        }
+      } catch (err) {
+        logWarn("codex.thread.resume_failed", {
+          threadId: existingThreadId,
+          error: err instanceof Error ? err.message : String(err),
+        });
         resumed = false;
         threadId = "";
       }
@@ -627,6 +635,11 @@ export async function runCodexDesktopTurn(opts: {
         return { ok: false, reply: "", error: "未返回有效 threadId", threadId: "" };
       }
       threadId = String(thread.id);
+      logInfo("codex.thread.started", {
+        threadId,
+        ephemeral: opts.ephemeral,
+        readOnly: opts.readOnly,
+      });
       if (!opts.ephemeral) {
         opts.onThreadCreated?.(threadId);
         if (opts.threadTitle) {

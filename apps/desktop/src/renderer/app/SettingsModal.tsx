@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import {
+  Check,
   Info,
   Monitor,
   Moon,
@@ -8,6 +9,11 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import {
+  ACCENT_OPTIONS,
+  THEME_OPTIONS,
+  type AppearanceSettings,
+} from "./appearance";
 import { AgentsPanel } from "./AgentsPanel";
 import type {
   AgentConnection,
@@ -20,7 +26,6 @@ import type {
 import { RolesPanel } from "./RolesPanel";
 
 export type SettingsTab = "agents" | "roles" | "appearance" | "about";
-export type ThemePreference = "system" | "light" | "dark";
 
 const NAV_ITEMS: {
   id: SettingsTab;
@@ -43,8 +48,8 @@ export function SettingsModal({
   roles,
   busy,
   detecting,
-  theme,
-  onThemeChange,
+  appearance,
+  onUpdateAppearance,
   onDetect,
   onStartCodexDaemon,
   onSaveAgent,
@@ -64,8 +69,8 @@ export function SettingsModal({
   roles: RoleSpec[];
   busy: boolean;
   detecting: boolean;
-  theme: ThemePreference;
-  onThemeChange: (next: ThemePreference) => void;
+  appearance: AppearanceSettings;
+  onUpdateAppearance: (patch: Partial<AppearanceSettings>) => void;
   onDetect: () => Promise<void>;
   onStartCodexDaemon: () => Promise<void>;
   onSaveAgent: (params: {
@@ -177,36 +182,52 @@ export function SettingsModal({
                     <small>选择界面配色方案，支持跟随 macOS 系统外观</small>
                   </div>
                   <div className="theme-segmented" role="radiogroup" aria-label="外观主题">
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={theme === "system"}
-                      className={theme === "system" ? "active" : ""}
-                      onClick={() => onThemeChange("system")}
-                    >
-                      <Monitor size={14} />
-                      跟随系统
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={theme === "light"}
-                      className={theme === "light" ? "active" : ""}
-                      onClick={() => onThemeChange("light")}
-                    >
-                      <Sun size={14} />
-                      浅色
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={theme === "dark"}
-                      className={theme === "dark" ? "active" : ""}
-                      onClick={() => onThemeChange("dark")}
-                    >
-                      <Moon size={14} />
-                      深色
-                    </button>
+                    {THEME_OPTIONS.map((opt) => {
+                      const Icon =
+                        opt.id === "light"
+                          ? Sun
+                          : opt.id === "dark"
+                            ? Moon
+                            : Monitor;
+                      return (
+                        <button
+                          type="button"
+                          key={opt.id}
+                          role="radio"
+                          aria-checked={appearance.theme === opt.id}
+                          className={appearance.theme === opt.id ? "active" : ""}
+                          onClick={() => onUpdateAppearance({ theme: opt.id })}
+                        >
+                          <Icon size={14} />
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="settings-card">
+                  <div className="settings-card-copy">
+                    <b>强调色</b>
+                    <small>应用于主按钮、选中状态与输入框焦点</small>
+                  </div>
+                  <div className="accent-swatches" role="group" aria-label="强调色">
+                    {ACCENT_OPTIONS.map((opt) => (
+                      <button
+                        type="button"
+                        key={opt.id}
+                        className={
+                          "accent-swatch" +
+                          (appearance.accent === opt.id ? " active" : "")
+                        }
+                        style={{ backgroundColor: opt.swatch }}
+                        title={opt.label}
+                        aria-label={opt.label}
+                        aria-pressed={appearance.accent === opt.id}
+                        onClick={() => onUpdateAppearance({ accent: opt.id })}
+                      >
+                        {appearance.accent === opt.id && <Check size={13} />}
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>

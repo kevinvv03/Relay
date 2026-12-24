@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, session, dialog, safeStorage } from "electron";
+import { app, BrowserWindow, ipcMain, session, dialog, safeStorage, shell } from "electron";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -9,6 +9,8 @@ import { createInterface } from "node:readline";
 
 const allowed = new Set([
   "system.status",
+  "system.logs",
+  "system.openLogsDir",
   "local.list",
   "local.get",
   "local.remove",
@@ -222,6 +224,11 @@ function connect() {
       event.senderFrame !== windowRef?.webContents.mainFrame
     ) {
       throw new Error("Request denied");
+    }
+    if (method === "system.openLogsDir") {
+      const dir = join(app.getPath("userData"), "logs");
+      const err = await shell.openPath(dir);
+      return { path: dir, ok: !err, error: err || "" };
     }
     if (method === "workspace.pick") {
       if (!windowRef) return "";

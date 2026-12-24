@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Menu, MessageSquare, Plus, Settings, X } from "lucide-react";
+import {
+  applyAppearance,
+  loadAppearance,
+  saveAppearance,
+  type AppearanceSettings,
+} from "./appearance";
 import { AppSidebar, type GroupSummaryMeta } from "./AppSidebar";
 import { formatMessageSnippet } from "./chatUtils";
 import { GroupChat } from "./GroupChat";
@@ -15,11 +21,7 @@ import {
   type RoleAccessMode,
   type RoleSpec,
 } from "./model";
-import {
-  SettingsModal,
-  type SettingsTab,
-  type ThemePreference,
-} from "./SettingsModal";
+import { SettingsModal, type SettingsTab } from "./SettingsModal";
 
 function Modal({
   title,
@@ -55,8 +57,6 @@ function Modal({
   );
 }
 
-const THEME_STORAGE_KEY = "relay-theme-preference";
-
 export function App() {
   const [runtime, connect] = useState("");
   const [agents, setAgents] = useState<AgentConnection[]>([]);
@@ -69,31 +69,38 @@ export function App() {
   const [activeGroup, setActiveGroup] = useState<Group>();
   const [busy, setBusy] = useState(false);
   const [detecting, setDetecting] = useState(false);
+  const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
+    loadAppearance(),
+  );
+  const updateAppearance = (patch: Partial<AppearanceSettings>) => {
+    setAppearance((prev) => {
+      const next = { ...prev, ...patch };
+      saveAppearance(next);
+      applyAppearance(next);
+      return next;
+    });
+  };
   const [toast, notify] = useState("");
   const [query, search] = useState("");
   const [modal, open] = useState("");
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("agents");
   const [drawer, slide] = useState("");
-  const [theme, setTheme] = useState<ThemePreference>(() => {
-    if (typeof window === "undefined") return "light";
-    const saved = window.localStorage?.getItem(THEME_STORAGE_KEY);
-    if (saved === "dark" || saved === "light" || saved === "system") {
-      return saved;
-    }
-    return "light";
-  });
   const searchBox = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (typeof document !== "undefined") {
-      document.documentElement.dataset.theme = theme;
+    applyAppearance(appearance);
+    if (
+      appearance.theme !== "system" ||
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
     }
-    try {
-      window.localStorage?.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      /* ignore storage errors */
-    }
-  }, [theme]);
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => applyAppearance(appearance);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [appearance]);
 
   const filteredGroups = groups.filter((g) => {
     const q = query.trim().toLowerCase();
@@ -181,7 +188,6 @@ export function App() {
       await loadRoles();
       const loadedGroups = await loadGroups();
       if (loadedGroups[0]) setActiveGroup(loadedGroups[0]);
-      // Pre-populate real latest message summaries for sidebar items
       for (const g of loadedGroups) {
         try {
           const state = await window.relay.chatState(g.id);
@@ -301,8 +307,8 @@ export function App() {
           roles={roles}
           busy={busy}
           detecting={detecting}
-          theme={theme}
-          onThemeChange={setTheme}
+          appearance={appearance}
+          onUpdateAppearance={updateAppearance}
           onDetect={async () => {
             if (detecting) return;
             setDetecting(true);
