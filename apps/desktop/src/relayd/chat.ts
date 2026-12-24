@@ -4,6 +4,7 @@ import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { CodexCliStreamState } from "./adapters/codexCliParser.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { getGroup, updateMemberSession } from "./groups.js";
 import { runAntigravityDesktopTurn, setCancelMarker } from "./nativeAntigravity.js";
@@ -19,6 +20,7 @@ import {
   resolveRole,
   type RoleSpec,
 } from "./roles.js";
+import { callOpenAiCompatibleStream } from "./transports/httpSse.js";
 
 const MAX_AUTO_ROUNDS = 2;
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -624,116 +626,6 @@ function spawnCollected(
   });
 }
 
-async function runOpenAiCompat(opts: {
-  endpoint: string;
-  model: string;
-  apiKey: string;
-  prompt: string;
-  systemPrompt: string;
-  signal: AbortSignal;
-  onDelta?: (text: string) => void;
-  timeoutMs?: number;
-}): Promise<{ ok: boolean; reply: string; error: string }> {
-  const controller = new AbortController();
-  const onParentAbort = () => controller.abort();
-  opts.signal.addEventListener("abort", onParentAbort, { once: true });
-  let timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 90_000);
-  const bumpTimer = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 90_000);
-  };
-  try {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
-    if (opts.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
-    const res = await fetch(
-      `${opts.endpoint.replace(/\/+$/, "")}/chat/completions`,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model: opts.model,
-          stream: Boolean(opts.onDelta),
-          messages: [
-            { role: "system", content: opts.systemPrompt },
-            { role: "user", content: opts.prompt },
-          ],
-          temperature: 0.2,
-        }),
-        signal: controller.signal,
-      },
-    );
-    const contentType = res.headers.get("content-type") ?? "";
-    if (!res.ok) {
-      const rawText = await res.text();
-      return {
-        ok: false,
-        reply: "",
-        error: `HTTP ${res.status}：${rawText.slice(0, 300)}`,
-      };
-    }
-    if (contentType.includes("text/event-stream") && res.body) {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      let full = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        bumpTimer();
-        buf += decoder.decode(value, { stream: true });
-        let nl = buf.indexOf("\n");
-        while (nl >= 0) {
-          const line = buf.slice(0, nl).trim();
-          buf = buf.slice(nl + 1);
-          nl = buf.indexOf("\n");
-          if (!line.startsWith("data:")) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === "[DONE]") continue;
-          try {
-            const chunk = JSON.parse(payload) as {
-              choices?: Array<{ delta?: { content?: unknown } }>;
-            };
-            const piece = chunk.choices?.[0]?.delta?.content;
-            if (typeof piece === "string" && piece) {
-              full += piece;
-              opts.onDelta?.(full);
-            }
-          } catch {
-            /* ignore malformed sse chunk */
-          }
-        }
-      }
-      if (!full.trim()) {
-        return { ok: false, reply: "", error: "API 流式响应缺少有效内容" };
-      }
-      return { ok: true, reply: full.trim(), error: "" };
-    }
-    const rawText = await res.text();
-    const body = JSON.parse(rawText) as {
-      choices?: Array<{ message?: { content?: unknown } }>;
-    };
-    const content = String(body.choices?.[0]?.message?.content ?? "").trim();
-    if (!content) {
-      return { ok: false, reply: "", error: "API 响应缺少有效内容" };
-    }
-    return { ok: true, reply: content, error: "" };
-  } catch (err) {
-    if (opts.signal.aborted) {
-      return { ok: false, reply: "", error: "任务已被用户终止" };
-    }
-    return {
-      ok: false,
-      reply: "",
-      error: `API 请求失败：${err instanceof Error ? err.message : String(err)}`,
-    };
-  } finally {
-    clearTimeout(timer);
-    opts.signal.removeEventListener("abort", onParentAbort);
-  }
-}
-
 function loadAgentForMember(dataDir: string, agentId: string): Data {
   const row = withDb(dataDir, (db) =>
     db
@@ -841,26 +733,64 @@ async function executeMember(opts: {
       };
     }
     const outputFile = join(tmpdir(), `relay-codex-${randomUUID()}.txt`);
-    const args = [
-      "exec",
-      "--sandbox",
-      opts.readOnly ? "read-only" : "workspace-write",
-      "--skip-git-repo-check",
-      "-o",
-      outputFile,
-    ];
-    if (opts.ephemeral) args.push("--ephemeral");
-    if (opts.workspacePath && existsSync(opts.workspacePath)) {
+    const existingSessionId = opts.ephemeral
+      ? ""
+      : String(opts.member.sessionId ?? "").trim();
+    const args = existingSessionId
+      ? ["exec", "resume", "--json", "--skip-git-repo-check", "-o", outputFile]
+      : [
+          "exec",
+          "--json",
+          "--sandbox",
+          opts.readOnly ? "read-only" : "workspace-write",
+          "--skip-git-repo-check",
+          "-o",
+          outputFile,
+        ];
+    if (!existingSessionId && opts.ephemeral) args.push("--ephemeral");
+    if (!existingSessionId && opts.workspacePath && existsSync(opts.workspacePath)) {
       args.push("-C", opts.workspacePath);
     }
+    if (existingSessionId) args.push(existingSessionId);
     args.push(`${opts.systemPrompt}\n\n${opts.prompt}`);
-    return spawnCollected(opts.ctx, bin, args, {
+
+    const parser = new CodexCliStreamState();
+    let streamedLen = 0;
+    const res = await spawnCollected(opts.ctx, bin, args, {
+      cwd: existingSessionId && opts.workspacePath && existsSync(opts.workspacePath)
+        ? opts.workspacePath
+        : undefined,
       timeoutMs: DEFAULT_TIMEOUT_MS,
       outputFile,
       emptyMessage: "Codex 未返回有效文本结果",
       startErrorPrefix: "启动 Codex 失败",
-      onDelta: opts.onDelta,
+      onDelta: (rawStdout) => {
+        const slice = rawStdout.slice(streamedLen);
+        streamedLen = rawStdout.length;
+        if (!slice) return;
+        for (const ev of parser.pushChunk(slice)) {
+          if (ev.type === "session" && !opts.ephemeral) {
+            opts.member.sessionId = ev.sessionId;
+            updateMemberSession(opts.dataDir, String(opts.member.id), ev.sessionId);
+          } else if (ev.type === "delta" || ev.type === "message") {
+            opts.onDelta?.(ev.text);
+          }
+        }
+      },
     });
+    for (const ev of parser.flush()) {
+      if (ev.type === "session" && !opts.ephemeral) {
+        opts.member.sessionId = ev.sessionId;
+        updateMemberSession(opts.dataDir, String(opts.member.id), ev.sessionId);
+      }
+    }
+    if (res.ok && parser.lastMessage) {
+      return { ok: true, reply: parser.lastMessage, error: "" };
+    }
+    if (!res.ok && parser.lastError && !res.error) {
+      return { ok: false, reply: res.reply, error: parser.lastError };
+    }
+    return res;
   }
   if (kind === "antigravity_cli") {
     const bin = findBinary(String(agent.endpoint) || "agy");
@@ -883,7 +813,7 @@ async function executeMember(opts: {
       onDelta: opts.onDelta,
     });
   }
-  return runOpenAiCompat({
+  return callOpenAiCompatibleStream({
     endpoint: String(agent.endpoint),
     model: String(agent.model),
     apiKey: opts.secrets[String(agent.id)] ?? "",

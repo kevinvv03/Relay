@@ -1,0 +1,11 @@
+{
+  "fixture": "codex-cli-exec-json",
+  "codexVersion": "0.179.0",
+  "lines": [
+    "{\"type\":\"thread.started\",\"thread_id\":\"thr_fixture_001\"}",
+    "{\"type\":\"turn.started\"}",
+    "{\"type\":\"item.updated\",\"item\":{\"id\":\"item_1\",\"type\":\"agent_message\",\"text\":\"正在分析…\"}}",
+    "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"agent_message\",\"text\":\"已修复除零问题并通过测试。\"}}",
+    "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":120,\"output_tokens\":45}}"
+  ]
+}
