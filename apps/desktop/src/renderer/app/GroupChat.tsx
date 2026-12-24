@@ -45,6 +45,32 @@ const modeLabels: Record<ChatMode, string> = {
   review_once: "只审一次（只读）",
 };
 
+export interface MentionRange {
+  start: number;
+  end: number;
+  query: string;
+}
+
+export function findMentionQuery(text: string, caret: number): MentionRange | null {
+  const safeCaret = Math.max(0, Math.min(caret, text.length));
+  const before = text.slice(0, safeCaret);
+  const match = before.match(/(?:^|\s)@([^\s@]*)$/);
+  if (!match) return null;
+  const query = match[1] ?? "";
+  const atIndex = safeCaret - query.length - 1;
+  return { start: atIndex, end: safeCaret, query };
+}
+
+export function applyMention(
+  text: string,
+  range: MentionRange,
+  displayName: string,
+): { nextText: string; nextCaret: number } {
+  const insert = `@${displayName} `;
+  const nextText = text.slice(0, range.start) + insert + text.slice(range.end);
+  return { nextText, nextCaret: range.start + insert.length };
+}
+
 export function GroupChat({
   group,
   busy,
@@ -69,7 +95,39 @@ export function GroupChat({
   const [sending, setSending] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
+  const [mentionRange, setMentionRange] = useState<MentionRange | null>(null);
+  const [mentionIdx, setMentionIdx] = useState(0);
   const feedRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const mentionCandidates = mentionRange
+    ? group.members.filter((m) => {
+        const q = mentionRange.query.trim().toLowerCase();
+        if (!q) return true;
+        const roleName = (m.roleName || roleLabels[m.role] || m.role).toLowerCase();
+        return (
+          m.displayName.toLowerCase().includes(q) || roleName.includes(q)
+        );
+      })
+    : [];
+  const selectMentionCandidate = (displayName: string) => {
+    if (!mentionRange) return;
+    const { nextText, nextCaret } = applyMention(input, mentionRange, displayName);
+    setInput(nextText);
+    setMentionRange(null);
+    setMentionIdx(0);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(nextCaret, nextCaret);
+    });
+  };
+  const updateMentionFromEl = (el: HTMLTextAreaElement) => {
+    const caret = el.selectionStart ?? el.value.length;
+    const range = findMentionQuery(el.value, caret);
+    setMentionRange(range);
+    setMentionIdx(0);
+  };
   const workspaceName = group.workspacePath
     ? group.workspacePath.split("/").filter(Boolean).pop() || group.workspacePath
     : "";
@@ -485,47 +543,142 @@ export function GroupChat({
       </div>
 
       <footer className="chat-footer">
-        <div className="composer-card">
-          <div className="mode-row">
-            {(Object.keys(modeLabels) as ChatMode[]).map((m) => (
-              <button
-                type="button"
-                key={m}
-                className={mode === m ? "on" : ""}
-                onClick={() => setMode(m)}
-              >
-                {modeLabels[m]}
-              </button>
-            ))}
-          </div>
-          <div className="composer-input-row">
-            <textarea
-              rows={2}
-              aria-label="群聊消息"
-              placeholder="输入消息或 @成员…"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (
-                  e.key === "Enter" &&
-                  !e.shiftKey &&
-                  !e.nativeEvent.isComposing
-                ) {
-                  e.preventDefault();
-                  void send();
-                }
-              }}
-            />
-            <button
-              className="send-btn"
-              aria-label="发送消息"
-              disabled={
-                !input.trim() || sending || activeRun?.state === "running"
-              }
-              onClick={() => void send()}
+        <div className="composer-wrap">
+          {mentionRange && mentionCandidates.length > 0 && (
+            <div
+              className="mention-popover"
+              role="listbox"
+              aria-label="选择要 @ 的成员"
             >
-              <ArrowUp size={17} />
-            </button>
+              {mentionCandidates.map((m, idx) => (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={idx === mentionIdx}
+                  key={m.id}
+                  className={
+                    "mention-option" + (idx === mentionIdx ? " active" : "")
+                  }
+                  onMouseEnter={() => setMentionIdx(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    selectMentionCandidate(m.displayName);
+                  }}
+                >
+                  <span
+                    className={
+                      "stack-avatar " +
+                      (m.role === "code_reviewer" ||
+                      m.role === "reviewer" ||
+                      m.role === "design_reviewer"
+                        ? "review"
+                        : "format")
+                    }
+                  >
+                    {m.displayName.slice(0, 1)}
+                  </span>
+                  <div className="gc-pop-meta">
+                    <b>@{m.displayName}</b>
+                    <small>
+                      {m.roleName || roleLabels[m.role] || m.role}
+                      {m.agentName ? ` · ${m.agentName}` : ""}
+                    </small>
+                  </div>
+                  <AgentStatusBadge status={m.agentStatus} />
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="composer-card">
+            <div className="mode-row">
+              {(Object.keys(modeLabels) as ChatMode[]).map((m) => (
+                <button
+                  type="button"
+                  key={m}
+                  className={mode === m ? "on" : ""}
+                  onClick={() => setMode(m)}
+                >
+                  {modeLabels[m]}
+                </button>
+              ))}
+            </div>
+            <div className="composer-input-row">
+              <textarea
+                ref={textareaRef}
+                rows={2}
+                aria-label="群聊消息"
+                placeholder="输入消息或 @成员…"
+                value={input}
+                onChange={(e) => {
+                  setInput(e.target.value);
+                  updateMentionFromEl(e.target);
+                }}
+                onClick={(e) => updateMentionFromEl(e.currentTarget)}
+                onKeyUp={(e) => {
+                  if (
+                    e.key === "ArrowLeft" ||
+                    e.key === "ArrowRight" ||
+                    e.key === "Home" ||
+                    e.key === "End"
+                  ) {
+                    updateMentionFromEl(e.currentTarget);
+                  }
+                }}
+                onBlur={() => setMentionRange(null)}
+                onKeyDown={(e) => {
+                  if (
+                    mentionRange &&
+                    mentionCandidates.length > 0 &&
+                    !e.nativeEvent.isComposing
+                  ) {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setMentionIdx((i) => (i + 1) % mentionCandidates.length);
+                      return;
+                    }
+                    if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setMentionIdx(
+                        (i) =>
+                          (i - 1 + mentionCandidates.length) %
+                          mentionCandidates.length,
+                      );
+                      return;
+                    }
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setMentionRange(null);
+                      return;
+                    }
+                    if (e.key === "Enter" || e.key === "Tab") {
+                      e.preventDefault();
+                      const chosen =
+                        mentionCandidates[mentionIdx] ?? mentionCandidates[0];
+                      if (chosen) selectMentionCandidate(chosen.displayName);
+                      return;
+                    }
+                  }
+                  if (
+                    e.key === "Enter" &&
+                    !e.shiftKey &&
+                    !e.nativeEvent.isComposing
+                  ) {
+                    e.preventDefault();
+                    void send();
+                  }
+                }}
+              />
+              <button
+                className="send-btn"
+                aria-label="发送消息"
+                disabled={
+                  !input.trim() || sending || activeRun?.state === "running"
+                }
+                onClick={() => void send()}
+              >
+                <ArrowUp size={17} />
+              </button>
+            </div>
           </div>
         </div>
       </footer>

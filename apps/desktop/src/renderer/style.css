@@ -1937,3 +1937,42 @@ select:focus {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* @mention autocomplete popover above chat composer */
+.composer-wrap {
+  position: relative;
+  width: 100%;
+}
+.mention-popover {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid #e1e2ed;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 12px 28px #181a3818;
+  z-index: 25;
+}
+.mention-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  text-align: left;
+}
+.mention-option:hover,
+.mention-option.active {
+  background: #f0edff;
+}
