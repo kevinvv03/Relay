@@ -617,6 +617,19 @@ export function App() {
                 API，密钥经系统安全存储加密保存并按群成员最小范围传递。
               </p>
               <p>关闭窗口会隐藏应用，⌘Q 退出 · ⌘K 搜索群聊 · Enter 发送消息</p>
+              <div className="actions">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void attempt(async () => {
+                      const res = await window.relay.openLogsDir();
+                      if (!res.ok) notify(res.error || "尚未生成日志目录");
+                    })
+                  }
+                >
+                  打开日志目录
+                </button>
+              </div>
             </div>
           )}
         </Modal>

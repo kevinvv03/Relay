@@ -5,6 +5,7 @@ import { agentDispatch } from "./agents.js";
 import { chatDispatch } from "./chat.js";
 import { ensureDataDir, type Data } from "./db.js";
 import { groupDispatch } from "./groups.js";
+import { logError, logInfo, readRecentLogs } from "./logger.js";
 import { roleDispatch } from "./roles.js";
 import { workspaceDispatch } from "./workspace.js";
 
@@ -20,19 +21,40 @@ export async function dispatch(
       transport: "unix-socket",
     };
   }
-  if (method.startsWith("agent.")) {
-    return agentDispatch(dataDir, method, params);
+  if (method === "system.logs") {
+    const limit = typeof params.limit === "number" ? params.limit : 200;
+    return readRecentLogs(dataDir, limit);
   }
-  if (method.startsWith("chat.")) {
-    return chatDispatch(dataDir, method, params);
+  const startedAt = Date.now();
+  try {
+    let result: Data;
+    if (method.startsWith("agent.")) {
+      result = await agentDispatch(dataDir, method, params);
+    } else if (method.startsWith("chat.")) {
+      result = chatDispatch(dataDir, method, params);
+    } else if (method.startsWith("role.")) {
+      result = roleDispatch(dataDir, method, params);
+    } else if (method.startsWith("group.")) {
+      result = groupDispatch(dataDir, method, params);
+    } else {
+      result = workspaceDispatch(dataDir, method, params);
+    }
+    if (method !== "chat.state") {
+      logInfo("rpc.ok", { method, durationMs: Date.now() - startedAt }, dataDir);
+    }
+    return result;
+  } catch (err) {
+    logError(
+      "rpc.error",
+      {
+        method,
+        durationMs: Date.now() - startedAt,
+        error: err instanceof Error ? err.message : String(err),
+      },
+      dataDir,
+    );
+    throw err;
   }
-  if (method.startsWith("role.")) {
-    return roleDispatch(dataDir, method, params);
-  }
-  if (method.startsWith("group.")) {
-    return groupDispatch(dataDir, method, params);
-  }
-  return workspaceDispatch(dataDir, method, params);
 }
 
 export function defaultSocketPath(dataDir: string): string {

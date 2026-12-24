@@ -1,6 +1,9 @@
 import { contextBridge, ipcRenderer } from "electron";
 contextBridge.exposeInMainWorld("relay", {
   status: () => ipcRenderer.invoke("relay", "system.status", {}),
+  getLogs: (limit = 200) =>
+    ipcRenderer.invoke("relay", "system.logs", { limit }),
+  openLogsDir: () => ipcRenderer.invoke("relay", "system.openLogsDir", {}),
   remove: (id: string, revision: number) =>
     ipcRenderer.invoke("relay", "local.remove", { id, revision }),
   list: () => ipcRenderer.invoke("relay", "local.list", {}),

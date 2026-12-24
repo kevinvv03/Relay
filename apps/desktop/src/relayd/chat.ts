@@ -7,6 +7,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { CodexCliStreamState } from "./adapters/codexCliParser.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { getGroup, updateMemberSession } from "./groups.js";
+import { logError, logInfo, logWarn, summarizeText } from "./logger.js";
 import { runAntigravityDesktopTurn, setCancelMarker } from "./nativeAntigravity.js";
 import {
   findBinary,
@@ -692,6 +693,40 @@ async function executeMember(opts: {
 }): Promise<{ ok: boolean; reply: string; error: string }> {
   const agent = loadAgentForMember(opts.dataDir, String(opts.member.agentId));
   const kind = String(agent.kind);
+  const execStartedAt = Date.now();
+  logInfo(
+    "agent.execute.start",
+    {
+      runId: opts.runId,
+      memberId: opts.member.id,
+      memberName: opts.member.displayName,
+      role: opts.member.role,
+      agentId: agent.id,
+      agentKind: kind,
+      endpoint: agent.endpoint,
+      sessionId: opts.ephemeral ? "" : String(opts.member.sessionId ?? ""),
+      readOnly: opts.readOnly,
+      ephemeral: opts.ephemeral,
+      prompt: summarizeText(opts.prompt),
+      systemPrompt: summarizeText(opts.systemPrompt),
+    },
+    opts.dataDir,
+  );
+  const recordFinish = (res: { ok: boolean; reply: string; error: string }) => {
+    const payload = {
+      runId: opts.runId,
+      memberId: opts.member.id,
+      agentKind: kind,
+      sessionId: opts.ephemeral ? "" : String(opts.member.sessionId ?? ""),
+      durationMs: Date.now() - execStartedAt,
+      ok: res.ok,
+      replyLen: res.reply.length,
+      ...(res.error ? { error: res.error } : {}),
+    };
+    if (res.ok) logInfo("agent.execute.finish", payload, opts.dataDir);
+    else logWarn("agent.execute.finish", payload, opts.dataDir);
+    return res;
+  };
   if (kind === "codex_desktop") {
     const sock = resolveCodexSocket(String(agent.endpoint));
     if (!sock) {
@@ -725,7 +760,7 @@ async function executeMember(opts: {
       opts.member.sessionId = res.threadId;
       updateMemberSession(opts.dataDir, String(opts.member.id), res.threadId);
     }
-    return { ok: res.ok, reply: res.reply, error: res.error };
+    return recordFinish({ ok: res.ok, reply: res.reply, error: res.error });
   }
   if (kind === "antigravity_desktop") {
     const sessionId = String(opts.member.sessionId ?? "").trim();
@@ -826,11 +861,22 @@ async function executeMember(opts: {
       : String(opts.member.sessionId ?? "").trim();
     const first = await runCodexOnce(existingSessionId);
     if (!first.ok && existingSessionId && !opts.ctx.controller.signal.aborted) {
+      logWarn(
+        "session.fallback",
+        {
+          runId: opts.runId,
+          memberId: opts.member.id,
+          agentKind: "codex_cli",
+          staleSessionId: existingSessionId,
+          error: first.error,
+        },
+        opts.dataDir,
+      );
       opts.member.sessionId = "";
       updateMemberSession(opts.dataDir, String(opts.member.id), "");
-      return runCodexOnce("");
+      return recordFinish(await runCodexOnce(""));
     }
-    return first;
+    return recordFinish(first);
   }
   if (kind === "antigravity_cli") {
     const bin = findBinary(String(agent.endpoint) || "agy");
@@ -978,6 +1024,7 @@ async function runPipeline(opts: {
         }
       }
       updateRun(dataDir, runId, { state: "accepted", activeMemberId: "" });
+  logInfo("chat.completed", { groupId, runId }, dataDir);
       return;
     }
 
@@ -1155,6 +1202,18 @@ async function runPipeline(opts: {
         return;
       }
 
+      logInfo(
+        "handoff.dev_to_reviewer",
+        {
+          groupId,
+          runId,
+          round: roundNum,
+          devMemberId: dev.id,
+          reviewerMemberId: reviewer.id,
+          diffLen: diff.length,
+        },
+        dataDir,
+      );
       insertMessage(dataDir, {
         groupId,
         senderKind: "system",
@@ -1205,6 +1264,18 @@ async function runPipeline(opts: {
         return;
       }
       const { verdict, blocking, summary } = parseReviewVerdict(revRes.reply);
+      logInfo(
+        "handoff.reviewer_verdict",
+        {
+          groupId,
+          runId,
+          round: roundNum,
+          verdict: verdict || "missing",
+          blockingCount: blocking.length,
+          summary,
+        },
+        dataDir,
+      );
       if (!verdict) {
         updateMessage(dataDir, String(revMsg.id), {
           content: revRes.reply,
@@ -1290,6 +1361,7 @@ async function runPipeline(opts: {
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    logError("run.exception", { groupId, runId, mode, error: message }, dataDir);
     updateRun(dataDir, runId, { state: "failed", activeMemberId: "" });
     insertMessage(dataDir, {
       groupId,
@@ -1387,6 +1459,21 @@ export function sendChat(dataDir: string, params: Data): Data {
 
   const ctx: ActiveRunCtx = { controller: new AbortController(), paused: false };
   activeRuns.set(runId, ctx);
+  logInfo(
+    "chat.send",
+    {
+      groupId,
+      runId,
+      mode,
+      targets: targets.map((m) => ({
+        id: m.id,
+        displayName: m.displayName,
+        role: m.role,
+      })),
+      requirement: summarizeText(content),
+    },
+    dataDir,
+  );
   void runPipeline({
     dataDir,
     groupId,
@@ -1429,6 +1516,7 @@ export function stopRun(dataDir: string, params: Data): Data {
     activeMemberId: "",
     controlEpoch: Number(run.controlEpoch) + 1,
   });
+  logInfo("chat.stop", { groupId: run.groupId, runId }, dataDir);
   insertMessage(dataDir, {
     groupId: String(run.groupId),
     senderKind: "system",
@@ -1449,6 +1537,7 @@ export function pauseRun(dataDir: string, params: Data): Data {
     state: "paused",
     controlEpoch: Number(run.controlEpoch) + 1,
   });
+  logInfo("chat.pause", { groupId: run.groupId, runId }, dataDir);
   return { run: getRun(dataDir, runId) };
 }
 
@@ -1523,6 +1612,7 @@ export function acceptRun(dataDir: string, params: Data): Data {
     throw new Error("当前状态不可验收");
   }
   updateRun(dataDir, runId, { state: "accepted", activeMemberId: "" });
+  logInfo("chat.accept", { groupId: run.groupId, runId }, dataDir);
   insertMessage(dataDir, {
     groupId: String(run.groupId),
     senderKind: "system",
