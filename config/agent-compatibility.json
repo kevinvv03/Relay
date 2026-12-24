@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-24",
+  "agents": {
+    "codex_desktop": [
+      {
+        "version": "0.180.0",
+        "level": "verified",
+        "note": "已通过打包版 Relay.app App Server 握手与真实对话 E2E（RELAY_NATIVE_E2E_OK）"
+      }
+    ],
+    "codex_cli": [
+      {
+        "version": "0.179.0",
+        "level": "verified",
+        "note": "已在隔离 Git 仓库通过修改、测试、只读审查自动交接与验收"
+      }
+    ],
+    "antigravity_desktop": [
+      {
+        "version": "2.42.0",
+        "level": "observed",
+        "note": "已检测到 Sidecar agentapi，待注入 ANTIGRAVITY_LS_ADDRESS 完成真机多轮闭环"
+      }
+    ],
+    "antigravity_cli": [],
+    "openai_compat": []
+  }
+}
