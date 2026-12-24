@@ -575,6 +575,7 @@ export function GroupChat({
                 const showDate = shouldShowDateDivider(prev, msg);
                 const collapsed = !showDate && shouldCollapseMessage(prev, msg);
                 const member = group.members.find((m) => m.id === msg.memberId);
+                const displayName = member?.displayName || msg.memberName;
                 const isRunningMsg = msg.status === "running";
                 const presence = mapAgentStatusToPresence(
                   member?.agentStatus,
@@ -691,7 +692,7 @@ export function GroupChat({
                         ) : (
                           <MemberAvatar
                             memberId={msg.memberId}
-                            name={msg.memberName}
+                            name={displayName}
                             role={msg.role}
                             iconDataUrl={member?.agentIconDataUrl}
                             kind={member?.agentKind}
@@ -704,7 +705,7 @@ export function GroupChat({
                         <div className="agent-msg-col">
                           {!collapsed && (
                             <div className="msg-head agent">
-                              <span className="msg-name">{msg.memberName}</span>
+                              <span className="msg-name">{displayName}</span>
                               {roleLabel && (
                                 <span className="msg-role">{roleLabel}</span>
                               )}
@@ -786,7 +787,7 @@ export function GroupChat({
                             onClick={() => {
                               setReplyTarget({
                                 id: msg.id,
-                                sender: msg.memberName,
+                                sender: displayName,
                                 snippet: displayBody.replace(/\s+/g, " ").slice(0, 60),
                               });
                               textareaRef.current?.focus();

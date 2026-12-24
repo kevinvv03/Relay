@@ -548,7 +548,7 @@ export async function runCodexDesktopTurn(opts: {
   maxTimeoutMs?: number;
 }): Promise<{ ok: boolean; reply: string; error: string; threadId: string }> {
   const idleTimeoutMs = opts.idleTimeoutMs ?? opts.timeoutMs ?? 180_000;
-  const maxTimeoutMs = opts.maxTimeoutMs ?? Math.max(idleTimeoutMs * 5, 900_000);
+  const maxTimeoutMs = opts.maxTimeoutMs ?? Math.max(idleTimeoutMs * 10, 1_800_000);
   let client: CodexWsClient | null = null;
   let threadId = "";
   let turnId = "";
@@ -556,6 +556,7 @@ export async function runCodexDesktopTurn(opts: {
   try {
     let replyText = "";
     let streamedText = "";
+    const progressEvents: string[] = [];
     let resolveDone!: (status: string) => void;
     const donePromise = new Promise<string>((r) => {
       resolveDone = r;
@@ -565,6 +566,30 @@ export async function runCodexDesktopTurn(opts: {
       // Any server notification proves the turn is still making progress.
       resetIdleTimer();
       const params = (ev.params ?? {}) as Data;
+      if (
+        ev.method === "item/started" &&
+        (!params.threadId || params.threadId === threadId) &&
+        !streamedText
+      ) {
+        const item = (params.item ?? {}) as Data;
+        const itemType = String(item.type ?? "").toLowerCase();
+        let label = "";
+        if (itemType === "reasoning") label = "正在深度思考…";
+        else if (itemType.includes("command")) {
+          const cmd = String(item.command ?? "").trim().slice(0, 80);
+          label = cmd ? `正在执行命令：\`${cmd}\`` : "正在执行命令…";
+        } else if (itemType.includes("file") || itemType.includes("patch")) {
+          label = "正在修改文件…";
+        } else if (itemType.includes("tool") || itemType.includes("mcp")) {
+          const name = String(item.tool ?? item.name ?? "").trim();
+          label = name ? `正在调用工具：\`${name}\`` : "正在调用工具…";
+        }
+        if (label) {
+          progressEvents.push(`- ${label}`);
+          if (progressEvents.length > 6) progressEvents.shift();
+          opts.onDelta?.(`正在思考与执行中…\n\n${progressEvents.join("\n")}`);
+        }
+      }
       if (
         ev.method === "item/agentMessage/delta" &&
         (!params.threadId || params.threadId === threadId)
