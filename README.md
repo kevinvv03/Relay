@@ -55,9 +55,14 @@
 | :--- | :--- | :---: | :---: | :--- |
 | **Codex 原生应用** | App Server JSON-RPC（Unix Socket） | ✅ | ✅ | 自动复用托管 Daemon 登录状态与配置 |
 | **Codex CLI** | `codex exec --json` / `resume` | ✅ | ✅ | 隔离沙箱支持 `workspace-write` 与 `read-only` |
-| **Antigravity 原生应用** | Sidecar `agentapi` + 取消 Hook | ✅ | — | 需在注入 `ANTIGRAVITY_LS_ADDRESS` 的 Sidecar 环境运行 |
+| **Antigravity 原生应用** | Sidecar `agentapi` + 取消 Hook | ✅ | — | 需在注入 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN` 的 Sidecar 环境运行 |
 | **Antigravity CLI (`agy`)** | CLI stdio | — | ✅ | 自动扫描 `PATH` 与常见安装目录 |
-| **OpenAI 兼容 API** | HTTP + SSE（自动回退 JSON） | — | ✅ | 支持自定义 Base URL、模型名与加密 API Key |
+| **OpenAI / Anthropic 兼容 API** | HTTP + SSE（自动回退 JSON） | — | ✅ | 内置 DeepSeek、OpenAI、Anthropic、Gemini、Kimi、通义千问、OpenRouter、Ollama 与自定义中转预设，支持拉取模型与加密 API Key |
+
+> **已知能力缺口：Antigravity 原生应用工作目录限制**  
+> 上游 `agentapi new-conversation` 目前仅支持 `--model`、`--title`、`--profile`，**不支持传入 `--workspace` / `--cwd`**，因此自动新建会话会默认继承启动 Relay 时的 Antigravity 宿主窗口目录。
+> - **只读 / 普通对话场景**：Relay 会放行会话复用，并在提示词中显式传入目标项目绝对路径，确保可以跨目录阅读与分析。
+> - **可写场景（如开发者 `repair_review`）**：Relay 会严格校验目录匹配（并在新建会话返回后立即检查、拒绝落盘错配 `session_id`），防止误改到宿主仓库。如需跨目录写代码，请在目标项目窗口打开 Antigravity 会话并绑定其 `Session ID`，或将该角色切换为 **Codex 原生应用 / Codex CLI**（支持按群聊显式传入工作目录）。
 
 ## 下载与安装
 
