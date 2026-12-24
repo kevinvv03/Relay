@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export type Data = Record<string, unknown>;
@@ -25,9 +25,14 @@ export function ensureDataDir(dataDir: string): string {
   return dataDir;
 }
 
+const dbPool = new Map<string, DatabaseSync>();
+
 export function openDatabase(dataDir: string): DatabaseSync {
-  ensureDataDir(dataDir);
-  const dbPath = join(dataDir, "workspace.sqlite3");
+  const key = resolve(ensureDataDir(dataDir));
+  const cached = dbPool.get(key);
+  if (cached) return cached;
+
+  const dbPath = join(key, "workspace.sqlite3");
   const db = new DatabaseSync(dbPath);
   db.exec("PRAGMA journal_mode = WAL");
   db.exec("PRAGMA busy_timeout = 5000");
@@ -37,16 +42,36 @@ export function openDatabase(dataDir: string): DatabaseSync {
   } catch {
     /* ignore chmod failure on restricted filesystems */
   }
+  dbPool.set(key, db);
   return db;
+}
+
+export function closeDatabase(dataDir: string): void {
+  const key = resolve(dataDir);
+  const db = dbPool.get(key);
+  if (!db) return;
+  dbPool.delete(key);
+  try {
+    db.close();
+  } catch {
+    /* ignore close errors */
+  }
+}
+
+export function closeAllDatabases(): void {
+  for (const [key, db] of dbPool.entries()) {
+    dbPool.delete(key);
+    try {
+      db.close();
+    } catch {
+      /* ignore close errors */
+    }
+  }
 }
 
 export function withDb<T>(dataDir: string, fn: (db: DatabaseSync) => T): T {
   const db = openDatabase(dataDir);
-  try {
-    return fn(db);
-  } finally {
-    db.close();
-  }
+  return fn(db);
 }
 
 export function withTx<T>(dataDir: string, fn: (db: DatabaseSync) => T): T {
@@ -61,6 +86,14 @@ export function withTx<T>(dataDir: string, fn: (db: DatabaseSync) => T): T {
       throw err;
     }
   });
+}
+
+function getTableColumns(db: DatabaseSync, table: string): Set<string> {
+  return new Set(
+    (
+      db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+    ).map((r) => r.name),
+  );
 }
 
 export function ensureSchema(db: DatabaseSync): void {
@@ -81,6 +114,8 @@ export function ensureSchema(db: DatabaseSync): void {
       kind TEXT NOT NULL,
       endpoint TEXT NOT NULL,
       model TEXT NOT NULL,
+      protocol TEXT NOT NULL DEFAULT 'openai_chat',
+      models_json TEXT NOT NULL DEFAULT '[]',
       has_secret INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL,
       detail TEXT NOT NULL,
@@ -155,15 +190,34 @@ export function ensureSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS direct_threads (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      model TEXT NOT NULL DEFAULT '',
+      system_prompt TEXT NOT NULL DEFAULT '',
+      context_limit INTEGER NOT NULL DEFAULT 20,
+      last_message_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS direct_messages (
+      id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      reasoning TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'sent',
+      error TEXT NOT NULL DEFAULT '',
+      model_used TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_direct_messages_thread
+      ON direct_messages (thread_id, created_at);
   `);
 
-  const memberCols = new Set(
-    (
-      db.prepare("PRAGMA table_info(group_members)").all() as Array<{
-        name: string;
-      }>
-    ).map((r) => r.name),
-  );
+  const memberCols = getTableColumns(db, "group_members");
   if (!memberCols.has("prompt_mode")) {
     db.exec(
       "ALTER TABLE group_members ADD COLUMN prompt_mode TEXT NOT NULL DEFAULT ''",
@@ -177,6 +231,18 @@ export function ensureSchema(db: DatabaseSync): void {
   if (!memberCols.has("session_id")) {
     db.exec(
       "ALTER TABLE group_members ADD COLUMN session_id TEXT NOT NULL DEFAULT ''",
+    );
+  }
+
+  const agentCols = getTableColumns(db, "agent_connections");
+  if (!agentCols.has("protocol")) {
+    db.exec(
+      "ALTER TABLE agent_connections ADD COLUMN protocol TEXT NOT NULL DEFAULT 'openai_chat'",
+    );
+  }
+  if (!agentCols.has("models_json")) {
+    db.exec(
+      "ALTER TABLE agent_connections ADD COLUMN models_json TEXT NOT NULL DEFAULT '[]'",
     );
   }
 }

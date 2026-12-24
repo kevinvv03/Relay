@@ -13,8 +13,8 @@ import {
 } from "lucide-react";
 import { resolveGroupAvatarTheme } from "./avatars";
 import { formatRelativeDateTime } from "./chatUtils";
-import { MemberAvatar } from "./MemberAvatar";
-import type { Group } from "./model";
+import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
+import type { DirectThread, Group } from "./model";
 
 export interface GroupSummaryMeta {
   lastSender?: string;
@@ -23,19 +23,7 @@ export interface GroupSummaryMeta {
   unread?: number;
 }
 
-/**
- * Extensible contract for future direct message threads with AI members.
- * Kept empty until backend DM persistence is implemented — never populated with fake data.
- */
-export interface DirectThread {
-  id: string;
-  memberId: string;
-  displayName: string;
-  role?: string;
-  lastSnippet?: string;
-  lastAt?: string;
-  unread?: number;
-}
+export type { DirectThread };
 
 function GroupGlyph({ groupId }: { groupId: string }) {
   const theme = resolveGroupAvatarTheme(groupId);
@@ -106,12 +94,15 @@ export function AppSidebar({
   groupSummaries,
   directThreads = [],
   activeGroupId,
+  activeDirectId,
   query,
   onQueryChange,
   runtime,
   busy,
   onPickGroup,
+  onPickDirect,
   onCreateGroup,
+  onCreateDirect,
   onOpenSettings,
   onCloseMobile,
   searchBoxRef,
@@ -121,12 +112,15 @@ export function AppSidebar({
   groupSummaries: Record<string, GroupSummaryMeta>;
   directThreads?: DirectThread[];
   activeGroupId?: string;
+  activeDirectId?: string;
   query: string;
   onQueryChange: (q: string) => void;
   runtime: string;
   busy: boolean;
   onPickGroup: (group: Group) => void;
+  onPickDirect?: (thread: DirectThread) => void;
   onCreateGroup: () => void;
+  onCreateDirect?: () => void;
   onOpenSettings: () => void;
   onCloseMobile?: () => void;
   searchBoxRef: React.RefObject<HTMLInputElement | null>;
@@ -241,39 +235,61 @@ export function AppSidebar({
 
         <div className="sidebar-section-head dm-head">
           <span>私聊</span>
+          {onCreateDirect && (
+            <button
+              type="button"
+              className="icon-btn-tiny"
+              aria-label="新建私聊"
+              title="新建私聊"
+              disabled={busy}
+              onClick={onCreateDirect}
+            >
+              <Plus size={15} />
+            </button>
+          )}
         </div>
 
         <div className="conversation-list dm-list">
           {directThreads.length > 0 ? (
-            directThreads.map((dm) => (
-              <div key={dm.id} className="conv-item dm-item">
-                <MemberAvatar
-                  memberId={dm.memberId}
-                  name={dm.displayName}
-                  role={dm.role}
-                  size={34}
-                />
-                <div className="conv-meta">
-                  <div className="conv-row-top">
-                    <span className="conv-name">{dm.displayName}</span>
-                    {dm.lastAt && (
-                      <span className="conv-time">
-                        {formatRelativeDateTime(dm.lastAt)}
+            directThreads.map((dm) => {
+              const isSelected = activeDirectId === dm.id;
+              return (
+                <button
+                  key={dm.id}
+                  type="button"
+                  disabled={busy}
+                  className={`conv-item dm-item ${isSelected ? "selected" : ""}`.trim()}
+                  onClick={() => onPickDirect?.(dm)}
+                >
+                  <MemberAvatar
+                    name={dm.agentName || dm.title}
+                    iconDataUrl={dm.agentIconDataUrl}
+                    kind={dm.agentKind}
+                    size={34}
+                    presence={mapAgentStatusToPresence(dm.agentStatus)}
+                    showPresence
+                  />
+                  <div className="conv-meta">
+                    <div className="conv-row-top">
+                      <span className="conv-name">{dm.title}</span>
+                      {dm.lastMessageAt && (
+                        <span className="conv-time">
+                          {formatRelativeDateTime(dm.lastMessageAt)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="conv-row-bottom">
+                      <span className="conv-snippet">
+                        {dm.lastSnippet || dm.model || dm.agentName}
                       </span>
-                    )}
+                    </div>
                   </div>
-                  <div className="conv-row-bottom">
-                    <span className="conv-snippet">{dm.lastSnippet || ""}</span>
-                    {(dm.unread ?? 0) > 0 && (
-                      <span className="conv-unread">{dm.unread}</span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))
+                </button>
+              );
+            })
           ) : (
             <div className="sidebar-empty dm-empty">
-              独立私聊即将支持
+              {onCreateDirect ? "点击 + 发起独立私聊" : "独立私聊即将支持"}
             </div>
           )}
         </div>

@@ -2,12 +2,14 @@ import { useState } from "react";
 import {
   CheckCircle2,
   Cpu,
+  Download,
   Globe,
   Plus,
   RefreshCw,
   ShieldAlert,
   Terminal,
   Trash2,
+  X,
   XCircle,
 } from "lucide-react";
 import {
@@ -15,8 +17,108 @@ import {
   agentStatusLabels,
   type AgentConnection,
   type AgentKind,
+  type ApiProtocol,
   type DetectedAgent,
+  type ProviderPreset,
 } from "./model";
+
+const FALLBACK_PRESETS: ProviderPreset[] = [
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    protocol: "openai_chat",
+    baseUrl: "https://api.deepseek.com/v1",
+    defaultModels: ["deepseek-chat", "deepseek-reasoner"],
+    requiresKey: true,
+    hint: "官方 DeepSeek API",
+  },
+  {
+    id: "openai",
+    label: "OpenAI",
+    protocol: "openai_chat",
+    baseUrl: "https://api.openai.com/v1",
+    defaultModels: ["gpt-4.1", "gpt-4.1-mini"],
+    requiresKey: true,
+    hint: "官方 OpenAI API",
+  },
+  {
+    id: "anthropic",
+    label: "Anthropic",
+    protocol: "anthropic_messages",
+    baseUrl: "https://api.anthropic.com",
+    defaultModels: ["claude-sonnet-4-20250514", "claude-3-5-haiku-20241022"],
+    requiresKey: true,
+    hint: "官方 Claude API",
+  },
+  {
+    id: "gemini",
+    label: "Gemini",
+    protocol: "openai_chat",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    defaultModels: ["gemini-2.5-flash", "gemini-2.5-pro"],
+    requiresKey: true,
+    hint: "Gemini OpenAI 兼容入口",
+  },
+  {
+    id: "moonshot",
+    label: "Kimi",
+    protocol: "openai_chat",
+    baseUrl: "https://api.moonshot.cn/v1",
+    defaultModels: ["moonshot-v1-8k", "moonshot-v1-32k"],
+    requiresKey: true,
+    hint: "Moonshot Kimi",
+  },
+  {
+    id: "qwen",
+    label: "通义千问",
+    protocol: "openai_chat",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    defaultModels: ["qwen-plus", "qwen-max"],
+    requiresKey: true,
+    hint: "阿里云 DashScope",
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    protocol: "openai_chat",
+    baseUrl: "https://openrouter.ai/api/v1",
+    defaultModels: ["openai/gpt-4.1-mini", "deepseek/deepseek-chat"],
+    requiresKey: true,
+    hint: "多模型聚合网关",
+  },
+  {
+    id: "ollama",
+    label: "Ollama",
+    protocol: "openai_chat",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    defaultModels: ["qwen2.5:7b", "llama3.1:8b"],
+    requiresKey: false,
+    hint: "本机 Ollama",
+  },
+  {
+    id: "custom",
+    label: "自定义中转",
+    protocol: "openai_chat",
+    baseUrl: "https://",
+    defaultModels: [],
+    requiresKey: true,
+    hint: "New API / One API / 自建中转",
+  },
+];
+
+function previewRequestUrl(raw: string, protocol: ApiProtocol): string {
+  const trimmed = raw.trim();
+  const locked = trimmed.endsWith("#");
+  const clean = (locked ? trimmed.slice(0, -1) : trimmed).trim().replace(/\/+$/, "");
+  if (!clean || !/^https?:\/\//i.test(clean)) return "";
+  const hasVersion = /\/v\d+(?:alpha|beta)?(?:\.\d+)?(?:\/|$)/i.test(clean);
+  if (protocol === "anthropic_messages") {
+    if (/\/messages$/i.test(clean)) return clean;
+    return hasVersion || locked ? `${clean}/messages` : `${clean}/v1/messages`;
+  }
+  if (/\/chat\/completions$/i.test(clean)) return clean;
+  return hasVersion || locked ? `${clean}/chat/completions` : `${clean}/v1/chat/completions`;
+}
 
 export function AgentStatusBadge({
   status,
@@ -67,6 +169,7 @@ function AgentIcon({
 export function AgentsPanel({
   agents,
   detected,
+  presets = FALLBACK_PRESETS,
   busy,
   detecting,
   onDetect,
@@ -74,9 +177,11 @@ export function AgentsPanel({
   onSave,
   onTest,
   onRemove,
+  onFetchModels,
 }: {
   agents: AgentConnection[];
   detected: DetectedAgent[];
+  presets?: ProviderPreset[];
   busy: boolean;
   detecting?: boolean;
   onDetect: () => Promise<void>;
@@ -86,33 +191,96 @@ export function AgentsPanel({
     kind: AgentKind;
     endpoint: string;
     model?: string;
+    protocol?: ApiProtocol;
+    models?: string[];
     apiKey?: string;
   }) => Promise<void>;
   onTest: (id: string) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
+  onFetchModels?: (params: {
+    endpoint: string;
+    protocol: ApiProtocol;
+    apiKey?: string;
+  }) => Promise<{ ok: boolean; models: string[]; error: string }>;
 }) {
   const [tab, setTab] = useState<"connected" | "detect">("connected");
   const [kind, setKind] = useState<AgentKind>("openai_compat");
-  const [name, setName] = useState("");
-  const [endpoint, setEndpoint] = useState("https://api.openai.com/v1");
-  const [model, setModel] = useState("gpt-4.1-mini");
+  const [protocol, setProtocol] = useState<ApiProtocol>("openai_chat");
+  const [activePresetId, setActivePresetId] = useState("deepseek");
+  const [name, setName] = useState("DeepSeek");
+  const [endpoint, setEndpoint] = useState("https://api.deepseek.com/v1");
+  const [modelInput, setModelInput] = useState("");
+  const [models, setModels] = useState<string[]>([
+    "deepseek-chat",
+    "deepseek-reasoner",
+  ]);
   const [apiKey, setApiKey] = useState("");
   const [adding, setAdding] = useState(false);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchHint, setFetchHint] = useState("");
+
+  const applyPreset = (preset: ProviderPreset) => {
+    setActivePresetId(preset.id);
+    setKind("openai_compat");
+    setProtocol(preset.protocol);
+    setName(preset.id === "custom" ? "" : preset.label);
+    setEndpoint(preset.baseUrl);
+    setModels([...preset.defaultModels]);
+    setFetchHint("");
+  };
+
+  const addModelToken = () => {
+    const token = modelInput.trim();
+    if (!token) return;
+    if (!models.includes(token)) setModels((prev) => [...prev, token]);
+    setModelInput("");
+  };
+
+  const handleFetchModels = async () => {
+    if (!onFetchModels || fetchingModels) return;
+    setFetchingModels(true);
+    setFetchHint("");
+    try {
+      const res = await onFetchModels({
+        endpoint: endpoint.trim(),
+        protocol,
+        apiKey: apiKey.trim() || undefined,
+      });
+      if (res.ok && res.models.length > 0) {
+        setModels((prev) => Array.from(new Set([...prev, ...res.models])));
+        setFetchHint(`已拉取 ${res.models.length} 个模型`);
+      } else {
+        setFetchHint(res.error || "未获取到模型，可手动输入添加");
+      }
+    } catch (e) {
+      setFetchHint(String(e).replace(/^.*Error: /, ""));
+    } finally {
+      setFetchingModels(false);
+    }
+  };
 
   const submit = async () => {
+    const finalModels = Array.from(
+      new Set([
+        ...models,
+        ...(modelInput.trim() ? [modelInput.trim()] : []),
+      ]),
+    );
     await onSave({
       name:
         name.trim() ||
         (kind === "openai_compat"
-          ? `${model.trim() || "API"}`
+          ? `${finalModels[0] || "API"}`
           : agentKindLabels[kind]),
       kind,
+      protocol: kind === "openai_compat" ? protocol : undefined,
       endpoint: endpoint.trim(),
-      model: kind === "openai_compat" ? model.trim() : "",
-      apiKey: kind === "openai_compat" ? apiKey.trim() : undefined,
+      model: kind === "openai_compat" ? finalModels[0] || "" : "",
+      models: kind === "openai_compat" ? finalModels : undefined,
+      apiKey: kind === "openai_compat" ? apiKey.trim() || undefined : undefined,
     });
-    setName("");
     setApiKey("");
+    setModelInput("");
     setAdding(false);
     setTab("connected");
   };
@@ -121,6 +289,9 @@ export function AgentsPanel({
     setTab("detect");
     void onDetect();
   };
+
+  const urlPreview =
+    kind === "openai_compat" ? previewRequestUrl(endpoint, protocol) : "";
 
   return (
     <div className="agents-panel">
@@ -154,7 +325,7 @@ export function AgentsPanel({
               onClick={() => setAdding(!adding)}
             >
               <Plus size={14} />
-              添加
+              添加 API / 服务商
             </button>
           )}
         </div>
@@ -162,44 +333,90 @@ export function AgentsPanel({
 
       {tab === "connected" && adding && (
         <div className="agent-form">
-          <label>
-            类型
-            <select
-              aria-label="连接类型"
-              value={kind}
-              onChange={(e) => {
-                const next = e.target.value as AgentKind;
-                setKind(next);
-                if (next === "codex_desktop")
-                  setEndpoint(
-                    "~/.codex/app-server-control/app-server-control.sock",
-                  );
-                else if (next === "codex_cli") setEndpoint("codex");
-                else if (next === "antigravity_desktop")
-                  setEndpoint("/Applications/Antigravity.app");
-                else if (next === "antigravity_cli") setEndpoint("agy");
-                else setEndpoint("https://api.openai.com/v1");
-              }}
-            >
-              <option value="codex_desktop">Codex 原生应用</option>
-              <option value="codex_cli">Codex CLI</option>
-              <option value="antigravity_desktop">Antigravity 原生应用</option>
-              <option value="antigravity_cli">Antigravity CLI</option>
-              <option value="openai_compat">OpenAI 兼容 API</option>
-            </select>
-          </label>
-          <label>
-            名称
-            <input
-              aria-label="连接名称"
-              value={name}
-              placeholder="连接名称"
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
+          {kind === "openai_compat" && (
+            <div className="preset-grid" role="group" aria-label="服务商预设">
+              {presets.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`preset-chip ${activePresetId === p.id ? "active" : ""}`.trim()}
+                  title={p.hint}
+                  onClick={() => applyPreset(p)}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="form-grid-2">
+            <label>
+              类型
+              <select
+                aria-label="连接类型"
+                value={kind}
+                onChange={(e) => {
+                  const next = e.target.value as AgentKind;
+                  setKind(next);
+                  if (next === "codex_desktop")
+                    setEndpoint(
+                      "~/.codex/app-server-control/app-server-control.sock",
+                    );
+                  else if (next === "codex_cli") setEndpoint("codex");
+                  else if (next === "antigravity_desktop")
+                    setEndpoint("/Applications/Antigravity.app");
+                  else if (next === "antigravity_cli") setEndpoint("agy");
+                  else setEndpoint("https://api.deepseek.com/v1");
+                }}
+              >
+                <option value="openai_compat">API Key / 自定义中转</option>
+                <option value="codex_desktop">Codex 原生应用</option>
+                <option value="codex_cli">Codex CLI</option>
+                <option value="antigravity_desktop">Antigravity 原生应用</option>
+                <option value="antigravity_cli">Antigravity CLI</option>
+              </select>
+            </label>
+
+            {kind === "openai_compat" ? (
+              <label>
+                接口协议
+                <select
+                  aria-label="接口协议"
+                  value={protocol}
+                  onChange={(e) => setProtocol(e.target.value as ApiProtocol)}
+                >
+                  <option value="openai_chat">OpenAI 兼容（/chat/completions）</option>
+                  <option value="anthropic_messages">Anthropic 兼容（/v1/messages）</option>
+                </select>
+              </label>
+            ) : (
+              <label>
+                名称
+                <input
+                  aria-label="连接名称"
+                  value={name}
+                  placeholder="连接名称"
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </label>
+            )}
+          </div>
+
+          {kind === "openai_compat" && (
+            <label>
+              名称
+              <input
+                aria-label="连接名称"
+                value={name}
+                placeholder="例如：DeepSeek 官方 / 我的中转站"
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+          )}
+
           <label>
             {kind === "openai_compat"
-              ? "Base URL"
+              ? "Base URL（末尾加 # 可禁止自动补 /v1）"
               : kind === "codex_desktop"
                 ? "Socket 路径"
                 : kind === "antigravity_desktop"
@@ -208,21 +425,18 @@ export function AgentsPanel({
             <input
               aria-label="连接地址"
               value={endpoint}
+              placeholder="https://api.deepseek.com/v1"
               onChange={(e) => setEndpoint(e.target.value)}
             />
+            {urlPreview && (
+              <small className="url-preview">实际请求：{urlPreview}</small>
+            )}
           </label>
+
           {kind === "openai_compat" && (
             <>
               <label>
-                模型
-                <input
-                  aria-label="模型名称"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                />
-              </label>
-              <label>
-                API Key
+                API Key（通过系统 safeStorage 加密保存）
                 <input
                   aria-label="API Key"
                   type="password"
@@ -231,8 +445,62 @@ export function AgentsPanel({
                   onChange={(e) => setApiKey(e.target.value)}
                 />
               </label>
+
+              <div className="models-editor">
+                <div className="row">
+                  <label>模型列表</label>
+                  {onFetchModels && (
+                    <button
+                      type="button"
+                      className="link mini"
+                      disabled={fetchingModels || !endpoint.trim()}
+                      onClick={() => void handleFetchModels()}
+                    >
+                      <Download size={12} />
+                      {fetchingModels ? "拉取中…" : "拉取模型"}
+                    </button>
+                  )}
+                </div>
+                <div className="inline-input">
+                  <input
+                    aria-label="添加模型"
+                    value={modelInput}
+                    placeholder="输入模型 ID 回车添加，例如 deepseek-chat"
+                    onChange={(e) => setModelInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addModelToken();
+                      }
+                    }}
+                  />
+                  <button type="button" onClick={addModelToken}>
+                    添加
+                  </button>
+                </div>
+                {fetchHint && <small className="fetch-hint">{fetchHint}</small>}
+                {models.length > 0 && (
+                  <div className="model-chips">
+                    {models.map((m) => (
+                      <span key={m} className="model-chip">
+                        {m}
+                        <button
+                          type="button"
+                          aria-label={`移除模型 ${m}`}
+                          onClick={() =>
+                            setModels((prev) => prev.filter((item) => item !== m))
+                          }
+                        >
+                          <X size={11} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             </>
           )}
+
           <div className="actions">
             <button onClick={() => setAdding(false)}>取消</button>
             <button
@@ -240,7 +508,9 @@ export function AgentsPanel({
               disabled={
                 busy ||
                 !endpoint.trim() ||
-                (kind === "openai_compat" && !model.trim())
+                (kind === "openai_compat" &&
+                  models.length === 0 &&
+                  !modelInput.trim())
               }
               onClick={() => void submit()}
             >
@@ -260,25 +530,35 @@ export function AgentsPanel({
               </button>
             </div>
           ) : (
-            agents.map((agent) => (
-              <div className="agent-card" key={agent.id}>
-                <AgentIcon
-                  kind={agent.kind}
-                  iconDataUrl={agent.iconDataUrl}
-                  name={agent.name}
-                />
-                <div className="agent-card-body">
-                  <div className="row">
-                    <b>{agent.name}</b>
-                    <span className="pill">{agentKindLabels[agent.kind]}</span>
-                    <AgentStatusBadge status={agent.status} />
+            agents.map((agent) => {
+              const modelCount = agent.models?.length ?? (agent.model ? 1 : 0);
+              return (
+                <div className="agent-card" key={agent.id}>
+                  <AgentIcon
+                    kind={agent.kind}
+                    iconDataUrl={agent.iconDataUrl}
+                    name={agent.name}
+                  />
+                  <div className="agent-card-body">
+                    <div className="row">
+                      <b>{agent.name}</b>
+                      <span className="pill">
+                        {agent.kind === "openai_compat"
+                          ? agent.protocol === "anthropic_messages"
+                            ? "Anthropic 兼容"
+                            : "OpenAI 兼容"
+                          : agentKindLabels[agent.kind]}
+                      </span>
+                      <AgentStatusBadge status={agent.status} />
+                    </div>
+                    <small>
+                      {agent.endpoint}
+                      {modelCount > 0
+                        ? ` · ${agent.model || agent.models?.[0]}${modelCount > 1 ? ` 等 ${modelCount} 个模型` : ""}`
+                        : ""}
+                      {agent.hasSecret ? " · 已加密密钥" : ""}
+                    </small>
                   </div>
-                  <small>
-                    {agent.endpoint}
-                    {agent.model ? ` · ${agent.model}` : ""}
-                    {agent.hasSecret ? " · 已加密密钥" : ""}
-                  </small>
-                </div>
                   <div className="actions nowrap">
                     <button disabled={busy} onClick={() => void onTest(agent.id)}>
                       测试
@@ -292,8 +572,9 @@ export function AgentsPanel({
                       <Trash2 size={14} />
                     </button>
                   </div>
-              </div>
-            ))
+                </div>
+              );
+            })
           )}
         </div>
       )}

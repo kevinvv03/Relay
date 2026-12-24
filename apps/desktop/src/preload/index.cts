@@ -17,6 +17,9 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "copy.export", { name, source }),
   pickWorkspace: () => ipcRenderer.invoke("relay", "workspace.pick", {}),
   detectAgents: () => ipcRenderer.invoke("relay", "agent.detect", {}),
+  listPresets: () => ipcRenderer.invoke("relay", "agent.presets", {}),
+  fetchModels: (params: unknown) =>
+    ipcRenderer.invoke("relay", "agent.fetchModels", params),
   listAgents: () => ipcRenderer.invoke("relay", "agent.list", {}),
   saveAgent: (params: unknown) =>
     ipcRenderer.invoke("relay", "agent.save", params),
@@ -60,4 +63,21 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "chat.resume", { runId }),
   chatAccept: (runId: string) =>
     ipcRenderer.invoke("relay", "chat.accept", { runId }),
+  listDirectThreads: () => ipcRenderer.invoke("relay", "direct.list", {}),
+  createDirectThread: (params: unknown) =>
+    ipcRenderer.invoke("relay", "direct.create", params),
+  updateDirectThread: (params: unknown) =>
+    ipcRenderer.invoke("relay", "direct.update", params),
+  removeDirectThread: (id: string) =>
+    ipcRenderer.invoke("relay", "direct.remove", { id }),
+  clearDirectThread: (id: string) =>
+    ipcRenderer.invoke("relay", "direct.clear", { id }),
+  directState: (threadId: string) =>
+    ipcRenderer.invoke("relay", "direct.state", { threadId }),
+  directSend: (params: unknown) =>
+    ipcRenderer.invoke("relay", "direct.send", params),
+  directRegenerate: (threadId: string) =>
+    ipcRenderer.invoke("relay", "direct.regenerate", { threadId }),
+  directStop: (threadId: string) =>
+    ipcRenderer.invoke("relay", "direct.stop", { threadId }),
 });

@@ -1,0 +1,550 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ArrowDown,
+  Brain,
+  Check,
+  ChevronDown,
+  Copy,
+  Eraser,
+  Menu,
+  RefreshCw,
+  Send,
+  SlidersHorizontal,
+  Square,
+  Trash2,
+} from "lucide-react";
+import { formatTime } from "./chatUtils";
+import { MarkdownView } from "./MarkdownView";
+import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
+import type { DirectMessage, DirectThread } from "./model";
+
+function ReasoningBlock({ text, streaming }: { text: string; streaming: boolean }) {
+  const [open, setOpen] = useState(streaming);
+  useEffect(() => {
+    if (streaming) setOpen(true);
+  }, [streaming]);
+  if (!text.trim()) return null;
+  return (
+    <div className="reasoning-block">
+      <button
+        type="button"
+        className="reasoning-toggle"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Brain size={13} />
+        <span>{streaming ? "正在思考…" : "思考过程"}</span>
+        <ChevronDown size={13} className={open ? "rotated" : undefined} />
+      </button>
+      {open && <div className="reasoning-body">{text}</div>}
+    </div>
+  );
+}
+
+export function DirectChat({
+  thread,
+  onOpenNav,
+  onThreadUpdated,
+  onDeleted,
+  onNotify,
+}: {
+  thread: DirectThread;
+  onOpenNav?: () => void;
+  onThreadUpdated: (next: DirectThread) => void;
+  onDeleted: () => void;
+  onNotify: (msg: string) => void;
+}) {
+  const [messages, setMessages] = useState<DirectMessage[]>([]);
+  const [streaming, setStreaming] = useState(false);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [sysPrompt, setSysPrompt] = useState(thread.systemPrompt);
+  const [contextLimit, setContextLimit] = useState(thread.contextLimit);
+  const [titleDraft, setTitleDraft] = useState(thread.title);
+  const [copiedId, setCopiedId] = useState("");
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
+
+  const feedRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const nearBottomRef = useRef(true);
+
+  const refresh = useCallback(async () => {
+    try {
+      const state = await window.relay.directState(thread.id);
+      setMessages(state.messages);
+      setStreaming(state.streaming);
+      onThreadUpdated(state.thread);
+    } catch {
+      /* ignore transient poll failure */
+    }
+  }, [thread.id, onThreadUpdated]);
+
+  useEffect(() => {
+    setMessages([]);
+    setStreaming(false);
+    setShowSettings(false);
+    setSysPrompt(thread.systemPrompt);
+    setContextLimit(thread.contextLimit);
+    setTitleDraft(thread.title);
+    nearBottomRef.current = true;
+    void refresh();
+  }, [thread.id, refresh]);
+
+  useEffect(() => {
+    if (!streaming) return;
+    const id = setInterval(() => {
+      void refresh();
+    }, 300);
+    return () => clearInterval(id);
+  }, [streaming, refresh]);
+
+  const scrollToBottom = useCallback((smooth = false) => {
+    const el = feedRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    nearBottomRef.current = true;
+    setShowJumpBottom(false);
+  }, []);
+
+  const lastLen =
+    (messages[messages.length - 1]?.content?.length ?? 0) +
+    (messages[messages.length - 1]?.reasoning?.length ?? 0);
+  useEffect(() => {
+    if (nearBottomRef.current) scrollToBottom(false);
+    else if (messages.length > 0) setShowJumpBottom(true);
+  }, [messages.length, lastLen, scrollToBottom]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [input]);
+
+  const handleSend = async () => {
+    const content = input.trim();
+    if (!content || sending || streaming) return;
+    setSending(true);
+    try {
+      await window.relay.directSend({ threadId: thread.id, content });
+      setInput("");
+      nearBottomRef.current = true;
+      setStreaming(true);
+      await refresh();
+    } catch (e) {
+      onNotify(String(e).replace(/^.*Error: /, ""));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleStop = async () => {
+    try {
+      await window.relay.directStop(thread.id);
+      await refresh();
+    } catch (e) {
+      onNotify(String(e).replace(/^.*Error: /, ""));
+    }
+  };
+
+  const handleRegenerate = async () => {
+    if (streaming) return;
+    try {
+      await window.relay.directRegenerate(thread.id);
+      setStreaming(true);
+      await refresh();
+    } catch (e) {
+      onNotify(String(e).replace(/^.*Error: /, ""));
+    }
+  };
+
+  const handleModelChange = async (nextModel: string) => {
+    try {
+      const res = await window.relay.updateDirectThread({
+        id: thread.id,
+        model: nextModel,
+      });
+      onThreadUpdated(res.thread);
+      onNotify(`已切换模型为 ${nextModel}`);
+    } catch (e) {
+      onNotify(String(e).replace(/^.*Error: /, ""));
+    }
+  };
+
+  const handleSaveSettings = async () => {
+    try {
+      const res = await window.relay.updateDirectThread({
+        id: thread.id,
+        title: titleDraft.trim() || thread.title,
+        systemPrompt: sysPrompt,
+        contextLimit,
+      });
+      onThreadUpdated(res.thread);
+      setShowSettings(false);
+      onNotify("会话设置已保存");
+    } catch (e) {
+      onNotify(String(e).replace(/^.*Error: /, ""));
+    }
+  };
+
+  const handleClear = async () => {
+    try {
+      await window.relay.clearDirectThread(thread.id);
+      setMessages([]);
+      setStreaming(false);
+      setShowSettings(false);
+      onNotify("已清空会话历史");
+    } catch (e) {
+      onNotify(String(e).replace(/^.*Error: /, ""));
+    }
+  };
+
+  const handleDelete = async () => {
+    try {
+      await window.relay.removeDirectThread(thread.id);
+      onDeleted();
+      onNotify("已删除私聊会话");
+    } catch (e) {
+      onNotify(String(e).replace(/^.*Error: /, ""));
+    }
+  };
+
+  const modelOptions =
+    thread.agentModels.length > 0
+      ? thread.agentModels
+      : thread.model
+        ? [thread.model]
+        : [];
+
+  return (
+    <div className="group-chat-layout">
+      <div className="group-chat-main">
+        <header className="gc-header drag">
+          <div className="gc-head-left">
+            {onOpenNav && (
+              <button
+                type="button"
+                className="icon-btn-subtle compact no-drag"
+                aria-label="打开菜单"
+                onClick={onOpenNav}
+              >
+                <Menu size={18} />
+              </button>
+            )}
+            <MemberAvatar
+              name={thread.agentName || thread.title}
+              iconDataUrl={thread.agentIconDataUrl}
+              kind={thread.agentKind}
+              size={34}
+              presence={mapAgentStatusToPresence(thread.agentStatus, streaming)}
+              showPresence
+            />
+            <div className="gc-head-title-group">
+              <h2 className="gc-title" title={thread.title}>
+                {thread.title}
+              </h2>
+              <span className="gc-member-count">{thread.agentName}</span>
+            </div>
+          </div>
+
+          <div className="gc-head-right no-drag">
+            {modelOptions.length > 0 && (
+              <select
+                className="dm-model-select"
+                aria-label="切换模型"
+                value={thread.model || modelOptions[0]}
+                onChange={(e) => void handleModelChange(e.target.value)}
+              >
+                {modelOptions.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              className={`icon-btn-subtle ${showSettings ? "active" : ""}`.trim()}
+              title="会话参数"
+              aria-label="会话参数"
+              onClick={() => setShowSettings((v) => !v)}
+            >
+              <SlidersHorizontal size={17} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn-subtle"
+              title="删除私聊"
+              aria-label="删除私聊"
+              onClick={() => void handleDelete()}
+            >
+              <Trash2 size={16} />
+            </button>
+          </div>
+        </header>
+
+        {showSettings && (
+          <div className="dm-settings-bar">
+            <div className="dm-settings-grid">
+              <label>
+                会话标题
+                <input
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                />
+              </label>
+              <label>
+                上下文轮数
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={contextLimit}
+                  onChange={(e) =>
+                    setContextLimit(Math.max(1, Math.min(100, Number(e.target.value) || 20)))
+                  }
+                />
+              </label>
+            </div>
+            <label>
+              系统提示词（可选）
+              <textarea
+                rows={2}
+                placeholder="例如：你是一位资深后端工程师，回答简洁直接。"
+                value={sysPrompt}
+                onChange={(e) => setSysPrompt(e.target.value)}
+              />
+            </label>
+            <div className="dm-settings-actions">
+              <button type="button" onClick={() => void handleClear()}>
+                <Eraser size={13} />
+                清空历史
+              </button>
+              <div className="actions">
+                <button type="button" onClick={() => setShowSettings(false)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => void handleSaveSettings()}
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="chat-canvas-wrap">
+          <div
+            className="chat-canvas scroll"
+            ref={feedRef}
+            onScroll={() => {
+              const el = feedRef.current;
+              if (!el) return;
+              const isNear = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
+              nearBottomRef.current = isNear;
+              if (isNear) setShowJumpBottom(false);
+            }}
+          >
+            {messages.length === 0 ? (
+              <div className="empty-chat">
+                <MemberAvatar
+                  name={thread.agentName || thread.title}
+                  iconDataUrl={thread.agentIconDataUrl}
+                  kind={thread.agentKind}
+                  size={48}
+                  presence={mapAgentStatusToPresence(thread.agentStatus)}
+                  showPresence
+                />
+                <p>
+                  开始与 {thread.agentName}
+                  {thread.model ? `（${thread.model}）` : ""} 对话
+                </p>
+              </div>
+            ) : (
+              messages.map((msg, idx) => {
+                const isLastAssistant =
+                  msg.role === "assistant" && idx === messages.length - 1;
+                if (msg.role === "user") {
+                  return (
+                    <div key={msg.id} className="chat-row user">
+                      <div className="msg-hover-bar user">
+                        <button
+                          type="button"
+                          title="复制"
+                          aria-label="复制消息"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(msg.content).then(() => {
+                              setCopiedId(msg.id);
+                              setTimeout(() => setCopiedId(""), 1400);
+                            });
+                          }}
+                        >
+                          {copiedId === msg.id ? <Check size={14} /> : <Copy size={14} />}
+                        </button>
+                      </div>
+                      <div className="user-msg-col">
+                        <div className="msg-head user">
+                          <span className="msg-name">本地用户</span>
+                          <span className="msg-time">{formatTime(msg.createdAt)}</span>
+                        </div>
+                        <div className="user-bubble">
+                          <div className="msg-body-text">{msg.content}</div>
+                        </div>
+                      </div>
+                      <MemberAvatar
+                        name="本地用户"
+                        isUser
+                        size={38}
+                        presence="online"
+                        showPresence
+                      />
+                    </div>
+                  );
+                }
+                return (
+                  <div key={msg.id} className="chat-row agent">
+                    <MemberAvatar
+                      name={thread.agentName || "AI"}
+                      iconDataUrl={thread.agentIconDataUrl}
+                      kind={thread.agentKind}
+                      size={38}
+                      presence={mapAgentStatusToPresence(
+                        thread.agentStatus,
+                        msg.status === "running",
+                      )}
+                      showPresence
+                    />
+                    <div className="agent-msg-col">
+                      <div className="msg-head agent">
+                        <span className="msg-name">{thread.agentName || "AI"}</span>
+                        {msg.modelUsed && (
+                          <span className="msg-role">{msg.modelUsed}</span>
+                        )}
+                        <span className="msg-time">{formatTime(msg.createdAt)}</span>
+                        {msg.status === "failed" && (
+                          <span className="msg-status-tag error">失败</span>
+                        )}
+                        {msg.status === "cancelled" && (
+                          <span className="msg-status-tag">已停止</span>
+                        )}
+                      </div>
+                      <div className="agent-open-body">
+                        <ReasoningBlock
+                          text={msg.reasoning}
+                          streaming={msg.status === "running" && !msg.content}
+                        />
+                        {msg.content ? (
+                          <MarkdownView
+                            content={msg.content}
+                            streaming={msg.status === "running"}
+                          />
+                        ) : msg.status === "running" && !msg.reasoning ? (
+                          <span className="dm-waiting-text">正在生成…</span>
+                        ) : null}
+                        {msg.error && (
+                          <div className="msg-error-line">错误：{msg.error}</div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="msg-hover-bar agent">
+                      {isLastAssistant && !streaming && (
+                        <button
+                          type="button"
+                          title="重新生成"
+                          aria-label="重新生成"
+                          onClick={() => void handleRegenerate()}
+                        >
+                          <RefreshCw size={13} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title="复制"
+                        aria-label="复制消息"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(msg.content).then(() => {
+                            setCopiedId(msg.id);
+                            setTimeout(() => setCopiedId(""), 1400);
+                          });
+                        }}
+                      >
+                        {copiedId === msg.id ? <Check size={14} /> : <Copy size={14} />}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+          {showJumpBottom && (
+            <button
+              type="button"
+              className="jump-bottom-btn"
+              onClick={() => scrollToBottom(true)}
+            >
+              <ArrowDown size={14} />
+              新消息
+            </button>
+          )}
+        </div>
+
+        <footer className="chat-footer">
+          <div className="composer-wrap">
+            <div className="composer-card">
+              <textarea
+                ref={textareaRef}
+                rows={2}
+                aria-label="私聊消息"
+                placeholder={`发送消息给 ${thread.agentName || "AI"}…`}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !e.shiftKey &&
+                    !e.nativeEvent.isComposing
+                  ) {
+                    e.preventDefault();
+                    void handleSend();
+                  }
+                }}
+              />
+              <div className="composer-toolbar">
+                <div className="composer-tools-left">
+                  <span className="dm-hint-pill">
+                    普通对话 · 保留最近 {thread.contextLimit} 轮
+                  </span>
+                </div>
+                <div className="composer-tools-right">
+                  {streaming && (
+                    <button
+                      type="button"
+                      className="stop-btn"
+                      aria-label="停止生成"
+                      title="停止生成"
+                      onClick={() => void handleStop()}
+                    >
+                      <Square size={13} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="send-btn"
+                    aria-label="发送消息"
+                    disabled={!input.trim() || sending || streaming}
+                    onClick={() => void handleSend()}
+                  >
+                    <Send size={15} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </footer>
+      </div>
+    </div>
+  );
+}

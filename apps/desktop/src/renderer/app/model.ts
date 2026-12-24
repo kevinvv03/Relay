@@ -141,18 +141,64 @@ export type DetectedAgent = {
   };
 };
 
+export type ApiProtocol = "openai_chat" | "anthropic_messages";
+
+export type ProviderPreset = {
+  id: string;
+  label: string;
+  protocol: ApiProtocol;
+  baseUrl: string;
+  defaultModels: string[];
+  requiresKey: boolean;
+  hint: string;
+};
+
 export type AgentConnection = {
   id: string;
   name: string;
   kind: AgentKind;
   endpoint: string;
   model: string;
+  protocol?: ApiProtocol;
+  models?: string[];
   hasSecret: boolean;
   status: AgentStatus;
   detail: string;
   checkedAt: string;
   createdAt: string;
   iconDataUrl?: string;
+};
+
+export type DirectThread = {
+  id: string;
+  title: string;
+  agentId: string;
+  model: string;
+  systemPrompt: string;
+  contextLimit: number;
+  lastMessageAt: string;
+  lastSnippet?: string;
+  createdAt: string;
+  updatedAt: string;
+  agentName: string;
+  agentKind: AgentKind | "";
+  agentStatus: AgentStatus;
+  agentProtocol: ApiProtocol;
+  agentModels: string[];
+  agentIconDataUrl?: string;
+};
+
+export type DirectMessage = {
+  id: string;
+  threadId: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  reasoning: string;
+  status: "sent" | "running" | "succeeded" | "failed" | "cancelled";
+  error: string;
+  modelUsed: string;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type GroupMemberDraft = {
@@ -254,6 +300,13 @@ declare global {
       save(name: string, source: string): Promise<boolean>;
       pickWorkspace(): Promise<string>;
       detectAgents(): Promise<{ detected: DetectedAgent[] }>;
+      listPresets(): Promise<{ presets: ProviderPreset[] }>;
+      fetchModels(params: {
+        id?: string;
+        endpoint: string;
+        protocol?: ApiProtocol;
+        apiKey?: string;
+      }): Promise<{ ok: boolean; models: string[]; status?: number; error: string }>;
       listAgents(): Promise<{ agents: AgentConnection[] }>;
       saveAgent(params: {
         id?: string;
@@ -261,6 +314,8 @@ declare global {
         kind: AgentKind;
         endpoint: string;
         model?: string;
+        protocol?: ApiProtocol;
+        models?: string[];
         apiKey?: string;
         clearSecret?: boolean;
       }): Promise<{ agent: AgentConnection }>;
@@ -342,6 +397,34 @@ declare global {
       chatPause(runId: string): Promise<{ run: GroupRun }>;
       chatResume(runId: string): Promise<{ run: GroupRun }>;
       chatAccept(runId: string): Promise<{ run: GroupRun }>;
+      listDirectThreads(): Promise<{ threads: DirectThread[] }>;
+      createDirectThread(params: {
+        agentId: string;
+        model?: string;
+        title?: string;
+        systemPrompt?: string;
+        contextLimit?: number;
+      }): Promise<{ thread: DirectThread }>;
+      updateDirectThread(params: {
+        id: string;
+        title?: string;
+        model?: string;
+        systemPrompt?: string;
+        contextLimit?: number;
+      }): Promise<{ thread: DirectThread }>;
+      removeDirectThread(id: string): Promise<{ removed: boolean; id: string }>;
+      clearDirectThread(id: string): Promise<{ cleared: boolean; id: string }>;
+      directState(threadId: string): Promise<{
+        thread: DirectThread;
+        messages: DirectMessage[];
+        streaming: boolean;
+      }>;
+      directSend(params: {
+        threadId: string;
+        content: string;
+      }): Promise<{ userMessageId: string; messageId: string; threadId: string }>;
+      directRegenerate(threadId: string): Promise<{ messageId: string; threadId: string }>;
+      directStop(threadId: string): Promise<{ stopped: boolean; threadId: string }>;
     };
   }
 }
