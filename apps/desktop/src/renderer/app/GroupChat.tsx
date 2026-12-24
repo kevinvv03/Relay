@@ -4,12 +4,14 @@ import {
   Check,
   Code2,
   Folder,
+  Globe,
   Menu,
   MoreHorizontal,
   Pause,
   Pencil,
   Settings2,
   Square,
+  Terminal,
   Trash2,
   Users,
 } from "lucide-react";
@@ -69,6 +71,58 @@ export function applyMention(
   const insert = `@${displayName} `;
   const nextText = text.slice(0, range.start) + insert + text.slice(range.end);
   return { nextText, nextCaret: range.start + insert.length };
+}
+
+function MemberAvatar({
+  iconDataUrl,
+  kind,
+  name,
+  role,
+  variant = "stack",
+}: {
+  iconDataUrl?: string;
+  kind?: string;
+  name: string;
+  role?: string;
+  variant?: "stack" | "bubble";
+}) {
+  const isReview =
+    role === "code_reviewer" ||
+    role === "reviewer" ||
+    role === "design_reviewer";
+  const cls =
+    variant === "bubble"
+      ? "avatar " + (isReview ? "review" : "format")
+      : "stack-avatar " + (isReview ? "review" : "format");
+  if (iconDataUrl) {
+    return (
+      <img
+        className={cls + " member-icon-img"}
+        src={iconDataUrl}
+        alt={name}
+        title={name}
+      />
+    );
+  }
+  if (kind === "openai_compat") {
+    return (
+      <span className={cls} title={name}>
+        <Globe size={variant === "bubble" ? 16 : 13} />
+      </span>
+    );
+  }
+  if (kind === "codex_cli" || kind === "antigravity_cli") {
+    return (
+      <span className={cls} title={name}>
+        <Terminal size={variant === "bubble" ? 16 : 13} />
+      </span>
+    );
+  }
+  return (
+    <span className={cls} title={name}>
+      {name.slice(0, 1)}
+    </span>
+  );
 }
 
 export function GroupChat({
@@ -315,20 +369,14 @@ export function GroupChat({
             }}
           >
             {group.members.slice(0, 4).map((m) => (
-              <span
+              <MemberAvatar
                 key={m.id}
-                className={
-                  "stack-avatar " +
-                  (m.role === "code_reviewer" ||
-                  m.role === "reviewer" ||
-                  m.role === "design_reviewer"
-                    ? "review"
-                    : "format")
-                }
-                title={`@${m.displayName} · ${m.roleName || roleLabels[m.role] || m.role}`}
-              >
-                {m.displayName.slice(0, 1)}
-              </span>
+                iconDataUrl={m.agentIconDataUrl}
+                kind={m.agentKind}
+                name={m.displayName}
+                role={m.role}
+                variant="stack"
+              />
             ))}
             {group.members.length > 4 && (
               <span className="stack-avatar more">
@@ -405,18 +453,13 @@ export function GroupChat({
                     setShowMembers(false);
                   }}
                 >
-                  <span
-                    className={
-                      "stack-avatar " +
-                      (m.role === "code_reviewer" ||
-                      m.role === "reviewer" ||
-                      m.role === "design_reviewer"
-                        ? "review"
-                        : "format")
-                    }
-                  >
-                    {m.displayName.slice(0, 1)}
-                  </span>
+                  <MemberAvatar
+                    iconDataUrl={m.agentIconDataUrl}
+                    kind={m.agentKind}
+                    name={m.displayName}
+                    role={m.role}
+                    variant="stack"
+                  />
                   <div className="gc-pop-meta">
                     <b>@{m.displayName}</b>
                     <small>
@@ -458,18 +501,18 @@ export function GroupChat({
                 </div>
               ) : (
                 <>
-                  <span
-                    className={
-                      "avatar " +
-                      (msg.role === "code_reviewer" ||
-                      msg.role === "reviewer" ||
-                      msg.role === "design_reviewer"
-                        ? "review"
-                        : "format")
-                    }
-                  >
-                    {msg.memberName.slice(0, 1)}
-                  </span>
+                  {(() => {
+                    const member = group.members.find((m) => m.id === msg.memberId);
+                    return (
+                      <MemberAvatar
+                        iconDataUrl={member?.agentIconDataUrl}
+                        kind={member?.agentKind}
+                        name={msg.memberName}
+                        role={msg.role}
+                        variant="bubble"
+                      />
+                    );
+                  })()}
                   <div className="bubble agent">
                     <div className="bubble-head">
                       <b>@{msg.memberName}</b>
@@ -565,18 +608,13 @@ export function GroupChat({
                     selectMentionCandidate(m.displayName);
                   }}
                 >
-                  <span
-                    className={
-                      "stack-avatar " +
-                      (m.role === "code_reviewer" ||
-                      m.role === "reviewer" ||
-                      m.role === "design_reviewer"
-                        ? "review"
-                        : "format")
-                    }
-                  >
-                    {m.displayName.slice(0, 1)}
-                  </span>
+                  <MemberAvatar
+                    iconDataUrl={m.agentIconDataUrl}
+                    kind={m.agentKind}
+                    name={m.displayName}
+                    role={m.role}
+                    variant="stack"
+                  />
                   <div className="gc-pop-meta">
                     <b>@{m.displayName}</b>
                     <small>

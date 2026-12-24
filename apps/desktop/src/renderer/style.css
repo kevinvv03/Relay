@@ -2016,3 +2016,18 @@ select:focus {
   background: #fdf0f2;
   color: #b52b3f;
 }
+
+/* Agent icon image inside group member avatars */
+.member-icon-img {
+  object-fit: cover;
+  background: #ffffff;
+  border-color: #e4e6f0;
+}
+.avatar.member-icon-img {
+  padding: 0;
+  border-radius: 10px;
+}
+.stack-avatar.member-icon-img {
+  padding: 0;
+  background: #ffffff;
+}

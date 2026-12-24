@@ -182,6 +182,7 @@ export type GroupMember = {
   createdAt: string;
   agentName: string;
   agentKind: AgentKind | "";
+  agentIconDataUrl?: string;
   agentModel: string;
   agentStatus: AgentStatus;
   agentDetail: string;

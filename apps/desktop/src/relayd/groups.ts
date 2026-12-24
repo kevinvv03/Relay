@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { iconForKind } from "./agents.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import {
   BUILTIN_ROLE_MAP,
@@ -194,6 +195,7 @@ export function loadGroupFromDb(db: DatabaseSync, groupId: string): Data {
       createdAt: r.created_at,
       agentName: r.agent_name || "未找到连接",
       agentKind: r.agent_kind || "",
+      agentIconDataUrl: r.agent_kind ? iconForKind(r.agent_kind) : "",
       agentModel: r.agent_model || "",
       agentStatus: r.agent_status || "unavailable",
       agentDetail: r.agent_detail || "",
