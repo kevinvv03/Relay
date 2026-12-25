@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAgentManifest } from "./adapters/manifests.js";
@@ -17,10 +17,12 @@ import {
 import {
   inspectDeepseekDesktop,
   probeDeepseekCli,
+  resolveDeepseekBinary,
 } from "./nativeDeepseek.js";
 import {
   inspectZcodeDesktop,
   probeZcodeCli,
+  resolveZcodeInvocation,
 } from "./nativeZcode.js";
 import {
   normalizeProviderBaseUrl,
@@ -51,23 +53,48 @@ const VALID_PROTOCOLS = new Set<ApiProtocol>([
 
 const iconCache = new Map<string, string>();
 
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
 function extractAppIconDataUrl(appPath: string): string {
   if (!existsSync(appPath)) return "";
-  if (iconCache.has(appPath)) return iconCache.get(appPath) ?? "";
   const directPng = join(appPath, "Contents/Resources/icon.png");
   if (existsSync(directPng)) {
     try {
-      const buf = readFileSync(directPng);
-      // Use direct PNG when compact (<= 512 KB) to avoid spawning sips.
-      if (buf.length > 0 && buf.length <= 512 * 1024) {
-        const url = `data:image/png;base64,${buf.toString("base64")}`;
-        iconCache.set(appPath, url);
-        return url;
+      const st = statSync(directPng);
+      const cacheKey = `${directPng}:${st.mtimeMs}:${st.size}`;
+      if (iconCache.has(cacheKey)) return iconCache.get(cacheKey) ?? "";
+      // Check stat bounds and PNG magic header before reading into memory.
+      if (st.isFile() && st.size > 8 && st.size <= 512 * 1024) {
+        const buf = readFileSync(directPng);
+        if (buf.subarray(0, 8).equals(PNG_MAGIC)) {
+          // Downscale larger icons to 64x64 so IPC payloads stay compact.
+          if (st.size > 24 * 1024) {
+            const dir = mkdtempSync(join(tmpdir(), "relay-icon-"));
+            try {
+              const out = join(dir, "icon.png");
+              spawnSync("sips", ["-s", "format", "png", "-z", "64", "64", directPng, "--out", out], {
+                stdio: ["ignore", "ignore", "ignore"],
+                timeout: 5000,
+              });
+              if (existsSync(out)) {
+                const resizedUrl = `data:image/png;base64,${readFileSync(out).toString("base64")}`;
+                iconCache.set(cacheKey, resizedUrl);
+                return resizedUrl;
+              }
+            } finally {
+              rmSync(dir, { recursive: true, force: true });
+            }
+          }
+          const url = `data:image/png;base64,${buf.toString("base64")}`;
+          iconCache.set(cacheKey, url);
+          return url;
+        }
       }
     } catch {
       /* fall through to icns extraction */
     }
   }
+  if (iconCache.has(appPath)) return iconCache.get(appPath) ?? "";
   try {
     const plist = join(appPath, "Contents/Info.plist");
     let iconName = execFileSync("defaults", ["read", plist, "CFBundleIconFile"], {
@@ -252,7 +279,10 @@ export async function detectLocalAgents(): Promise<Data[]> {
       iconDataUrl: iconForKind("zcode_desktop"),
       diagnostics: zcInfo.diagnostics,
       capabilities: getAgentManifest("zcode_desktop").capabilities,
-      compatibility: checkAgentCompatibility("zcode_desktop", String(zcInfo.detail ?? "")),
+      compatibility: checkAgentCompatibility(
+        "zcode_desktop",
+        String((zcInfo.diagnostics as Data)?.appVersion ?? ""),
+      ),
     },
     {
       kind: "zcode_cli",
@@ -279,7 +309,10 @@ export async function detectLocalAgents(): Promise<Data[]> {
       iconDataUrl: iconForKind("deepseek_desktop"),
       diagnostics: dsInfo.diagnostics,
       capabilities: getAgentManifest("deepseek_desktop").capabilities,
-      compatibility: checkAgentCompatibility("deepseek_desktop", String(dsInfo.detail ?? "")),
+      compatibility: checkAgentCompatibility(
+        "deepseek_desktop",
+        String((dsInfo.diagnostics as Data)?.appVersion ?? ""),
+      ),
     },
     {
       kind: "deepseek_cli",
@@ -419,16 +452,30 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
     status = String(info.status);
     detail = String(info.detail);
   } else if (kind === "zcode_cli") {
-    endpoint = endpoint || "zcode";
-    ({ status, detail } = probeZcodeCli(endpoint));
+    const raw = endpoint || "zcode";
+    const inv = resolveZcodeInvocation(raw);
+    if (inv) {
+      endpoint = inv.resolvedEndpoint;
+      ({ status, detail } = probeZcodeCli(endpoint));
+    } else {
+      status = "unavailable";
+      detail = `未找到合法的 ZCode CLI：${raw}`;
+    }
   } else if (kind === "deepseek_desktop") {
     const info = inspectDeepseekDesktop(endpoint || undefined);
     endpoint = String(info.endpoint);
     status = String(info.status);
     detail = String(info.detail);
   } else if (kind === "deepseek_cli") {
-    endpoint = endpoint || "dsh";
-    ({ status, detail } = probeDeepseekCli(endpoint));
+    const raw = endpoint || "dsh";
+    const bin = resolveDeepseekBinary(raw);
+    if (bin) {
+      endpoint = bin;
+      ({ status, detail } = probeDeepseekCli(endpoint));
+    } else {
+      status = "unavailable";
+      detail = `未找到合法的 DeepSeek Harness CLI（dsh）：${raw}`;
+    }
   } else {
     const bin = findBinary(endpoint || "agy");
     if (bin) {

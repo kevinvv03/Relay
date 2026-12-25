@@ -40,14 +40,14 @@
     ],
     "deepseek_desktop": [
       {
-        "version": "0.3.0",
+        "version": "0.3.0-rc.3",
         "level": "observed",
         "note": "已在本机检测到 DeepSeek Harness.app (0.3.0-rc.3) 与内置 dsh，待真实对话验证"
       }
     ],
     "deepseek_cli": [
       {
-        "version": "0.3.0",
+        "version": "0.3.0-rc.3",
         "level": "observed",
         "note": "已验证 dsh headless 帮助契约，待执行真实对话闭环验证"
       }

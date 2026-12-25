@@ -44,14 +44,14 @@ const DEFAULT_MATRIX: CompatMatrix = {
   ],
   deepseek_desktop: [
     {
-      version: "0.3.0",
+      version: "0.3.0-rc.3",
       level: "observed",
       note: "已在本机检测到 DeepSeek Harness.app (0.3.0-rc.3) 与内置 dsh，待真实对话验证",
     },
   ],
   deepseek_cli: [
     {
-      version: "0.3.0",
+      version: "0.3.0-rc.3",
       level: "observed",
       note: "已验证 dsh headless 帮助契约，待执行真实对话闭环验证",
     },
@@ -87,12 +87,13 @@ function loadMatrix(): CompatMatrix {
 }
 
 export function extractVersionToken(raw: string): string {
-  const m = raw.match(/\b(\d+\.\d+(?:\.\d+)?)\b/);
+  const m = raw.match(/\b(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?)\b/);
   return m?.[1] ?? "";
 }
 
 function majorMinor(version: string): string {
-  const parts = version.split(".");
+  const core = version.split("-")[0] ?? version;
+  const parts = core.split(".");
   if (parts.length < 2) return "";
   return `${parts[0]}.${parts[1]}`;
 }

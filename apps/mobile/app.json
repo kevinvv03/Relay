@@ -21,7 +21,7 @@
       "adaptiveIcon": {
         "backgroundColor": "#7057F5"
       },
-      "usesCleartextTraffic": true
+      "usesCleartextTraffic": false
     },
     "web": {
       "bundler": "metro",

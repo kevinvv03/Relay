@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { resolveProviderBrand } from "./providerIcons";
 
 describe("resolveProviderBrand", () => {
-  it("matches official and common provider endpoints and names", () => {
+  it("matches official and common provider hostnames and names", () => {
     expect(resolveProviderBrand("https://api.deepseek.com/v1", "My API")).toBe("deepseek");
     expect(resolveProviderBrand("https://api.openai.com/v1", "GPT")).toBe("openai");
     expect(resolveProviderBrand("https://api.anthropic.com", "Claude")).toBe("anthropic");
@@ -15,7 +15,8 @@ describe("resolveProviderBrand", () => {
     expect(resolveProviderBrand("http://127.0.0.1:11434/v1", "Local")).toBe("ollama");
   });
 
-  it("returns null for unknown custom relay endpoints", () => {
+  it("avoids false positives on custom relay paths containing provider words", () => {
+    expect(resolveProviderBrand("https://relay.example.com/openai-compat/v1", "自建中转")).toBeNull();
     expect(resolveProviderBrand("https://relay.example.com/v1", "自建中转")).toBeNull();
   });
 });

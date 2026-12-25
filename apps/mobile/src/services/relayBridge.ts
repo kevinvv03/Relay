@@ -5,13 +5,62 @@ import type {
   RemoteRun,
 } from "../types";
 
+const REMOTE_TIMEOUT_MS = 10_000;
+
+export class UnauthorizedError extends Error {
+  constructor(message = "未授权设备或令牌已撤销") {
+    super(message);
+    this.name = "UnauthorizedError";
+  }
+}
+
+function normalizeHostUrl(raw: string): string {
+  const cleaned = raw.trim().replace(/\/+$/, "");
+  const parsed = new URL(cleaned);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("桌面端地址必须以 http:// 或 https:// 开头");
+  }
+  return `${parsed.protocol}//${parsed.host}`;
+}
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  init: RequestInit,
+): Promise<{ status: number; data: T | null; rawText: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REMOTE_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    const rawText = await res.text();
+    let data: T | null = null;
+    try {
+      data = rawText ? (JSON.parse(rawText) as T) : null;
+    } catch {
+      data = null;
+    }
+    return { status: res.status, data, rawText };
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new Error("连接桌面端超时");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function pairWithDesktop(opts: {
   url: string;
   code: string;
   deviceName: string;
 }): Promise<PairedHostConfig> {
-  const cleanUrl = opts.url.trim().replace(/\/+$/, "");
-  const res = await fetch(`${cleanUrl}/pair`, {
+  const cleanUrl = normalizeHostUrl(opts.url);
+  const { status, data, rawText } = await fetchJsonWithTimeout<{
+    ok?: boolean;
+    deviceId?: string;
+    token?: string;
+    error?: string;
+  }>(`${cleanUrl}/pair`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -19,14 +68,8 @@ export async function pairWithDesktop(opts: {
       deviceName: opts.deviceName.trim() || "Relay Mobile",
     }),
   });
-  const data = (await res.json()) as {
-    ok?: boolean;
-    deviceId?: string;
-    token?: string;
-    error?: string;
-  };
-  if (!res.ok || !data.token || !data.deviceId) {
-    throw new Error(data.error || `配对失败（HTTP ${res.status}）`);
+  if (status < 200 || status >= 300 || !data?.token || !data?.deviceId) {
+    throw new Error(data?.error || rawText.slice(0, 120) || `配对失败（HTTP ${status}）`);
   }
   return {
     url: cleanUrl,
@@ -41,7 +84,11 @@ async function callRemoteRpc<T>(
   method: string,
   params: Record<string, unknown> = {},
 ): Promise<T> {
-  const res = await fetch(`${host.url}/rpc`, {
+  const { status, data, rawText } = await fetchJsonWithTimeout<{
+    ok?: boolean;
+    result?: T;
+    error?: string;
+  }>(`${host.url}/rpc`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -49,9 +96,11 @@ async function callRemoteRpc<T>(
     },
     body: JSON.stringify({ method, params }),
   });
-  const data = (await res.json()) as { ok?: boolean; result?: T; error?: string };
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || `远程请求失败（HTTP ${res.status}）`);
+  if (status === 401) {
+    throw new UnauthorizedError(data?.error || "设备授权已失效，请重新配对");
+  }
+  if (status < 200 || status >= 300 || !data?.ok) {
+    throw new Error(data?.error || rawText.slice(0, 120) || `远程请求失败（HTTP ${status}）`);
   }
   return data.result as T;
 }
@@ -70,14 +119,14 @@ export async function fetchRemoteChatState(
   host: PairedHostConfig,
   groupId: string,
 ): Promise<{ messages: RemoteMessage[]; activeRun: RemoteRun | null }> {
-  return callRemoteRpc(host, "chat.state", { groupId });
+  return callRemoteRpc(host, "chat.state", { groupId, limit: 100 });
 }
 
 export async function sendRemoteGroupMessage(
   host: PairedHostConfig,
   groupId: string,
   content: string,
-  mode: "chat" | "repair_review" | "review_once" = "repair_review",
+  mode: "chat" | "review_once" | "repair_review" = "chat",
 ): Promise<unknown> {
   return callRemoteRpc(host, "chat.send", { groupId, content, mode });
 }

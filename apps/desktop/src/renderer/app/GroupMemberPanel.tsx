@@ -72,6 +72,7 @@ export function GroupMemberPanel({
           type="button"
           className="rp-collapse-toggle no-drag"
           aria-expanded={membersExpanded}
+          aria-controls="rp-member-list"
           aria-label={membersExpanded ? "收起群成员" : "展开群成员"}
           onClick={toggleMembers}
         >
@@ -107,7 +108,7 @@ export function GroupMemberPanel({
 
       <div className="rp-body scroll">
         {membersExpanded && (
-          <div className="rp-member-list">
+          <div id="rp-member-list" className="rp-member-list">
             {/* Local Owner */}
             <div className="rp-member-row owner">
               <MemberAvatar
@@ -138,7 +139,7 @@ export function GroupMemberPanel({
                   >
                     <MemberAvatar
                       memberId={m.id}
-                      name={m.displayName}
+                      name={m.agentName || m.displayName}
                       role={m.role}
                       iconDataUrl={m.agentIconDataUrl}
                       kind={m.agentKind}

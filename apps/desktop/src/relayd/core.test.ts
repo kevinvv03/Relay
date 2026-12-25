@@ -131,6 +131,9 @@ describe("TS relayd core", () => {
       ).run(created.group.id);
     });
 
+    await expect(
+      dispatch(data, "group.pin", { id: created.group.id, pinned: "false" }),
+    ).rejects.toThrow(/布尔/);
     const pinned = (await dispatch(data, "group.pin", {
       id: created.group.id,
       pinned: true,

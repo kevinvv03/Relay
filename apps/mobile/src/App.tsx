@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -20,13 +23,15 @@ import {
   fetchRemoteGroups,
   pairWithDesktop,
   sendRemoteGroupMessage,
+  UnauthorizedError,
 } from "./services/relayBridge";
 import {
   clearPairedHost,
+  deleteProvider,
   loadPairedHost,
   loadProviders,
   savePairedHost,
-  saveProviders,
+  saveProvider,
 } from "./storage";
 import type {
   ChatMessageItem,
@@ -44,6 +49,7 @@ export default function App() {
   const [host, setHost] = useState<PairedHostConfig | null>(null);
   const [providers, setProviders] = useState<MobileProviderConfig[]>([]);
   const [toast, setToast] = useState("");
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Remote group state
   const [groups, setGroups] = useState<RemoteGroupSummary[]>([]);
@@ -52,11 +58,15 @@ export default function App() {
   const [activeRun, setActiveRun] = useState<RemoteRun | null>(null);
   const [remoteInput, setRemoteInput] = useState("");
   const [remoteBusy, setRemoteBusy] = useState(false);
+  const [controlBusy, setControlBusy] = useState(false);
+  const pollSeqRef = useRef(0);
+  const pollInFlightRef = useRef(false);
 
   // Pairing form
-  const [pairUrl, setPairUrl] = useState("http://192.168.1.10:43817");
+  const [pairUrl, setPairUrl] = useState("");
   const [pairCode, setPairCode] = useState("");
   const [deviceName, setDeviceName] = useState("我的手机");
+  const [pairBusy, setPairBusy] = useState(false);
 
   // Direct API chat state
   const [selectedProviderId, setSelectedProviderId] = useState("");
@@ -70,10 +80,19 @@ export default function App() {
   const [newModel, setNewModel] = useState("deepseek-chat");
   const [newBaseUrl, setNewBaseUrl] = useState("https://api.deepseek.com/v1");
 
-  const notify = (msg: string) => {
+  const notify = useCallback((msg: string) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast(msg);
-    setTimeout(() => setToast((prev) => (prev === msg ? "" : prev)), 3500);
-  };
+    toastTimerRef.current = setTimeout(() => {
+      setToast((prev) => (prev === msg ? "" : prev));
+    }, 3500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     void (async () => {
@@ -86,27 +105,57 @@ export default function App() {
     })();
   }, []);
 
+  const handleUnpair = useCallback(
+    async (reason?: string) => {
+      await clearPairedHost();
+      setHost(null);
+      setGroups([]);
+      setActiveGroup(null);
+      setRemoteMessages([]);
+      setActiveRun(null);
+      notify(reason || "已断开桌面端连接");
+    },
+    [notify],
+  );
+
   const refreshGroups = useCallback(async () => {
     if (!host) return;
     try {
       const list = await fetchRemoteGroups(host);
       setGroups(list);
-      if (!activeGroup && list[0]) setActiveGroup(list[0]);
+      setActiveGroup((prev) =>
+        prev && list.some((g) => g.id === prev.id) ? prev : (list[0] ?? null),
+      );
     } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        await handleUnpair("授权已失效，请重新配对");
+        return;
+      }
       notify(err instanceof Error ? err.message : "无法连接桌面端");
     }
-  }, [host, activeGroup]);
+  }, [host, handleUnpair, notify]);
 
-  const refreshActiveChat = useCallback(async () => {
-    if (!host || !activeGroup) return;
-    try {
-      const st = await fetchRemoteChatState(host, activeGroup.id);
-      setRemoteMessages(st.messages);
-      setActiveRun(st.activeRun);
-    } catch {
-      /* ignore transient poll failures */
-    }
-  }, [host, activeGroup]);
+  const refreshActiveChat = useCallback(
+    async (groupId: string) => {
+      if (!host || pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
+      const seq = ++pollSeqRef.current;
+      try {
+        const st = await fetchRemoteChatState(host, groupId);
+        if (seq !== pollSeqRef.current) return;
+        setRemoteMessages(st.messages);
+        setActiveRun(st.activeRun);
+      } catch (err) {
+        if (seq !== pollSeqRef.current) return;
+        if (err instanceof UnauthorizedError) {
+          await handleUnpair("设备授权已撤销，请重新配对");
+        }
+      } finally {
+        pollInFlightRef.current = false;
+      }
+    },
+    [host, handleUnpair],
+  );
 
   useEffect(() => {
     if (host && tab === "remote") {
@@ -116,12 +165,25 @@ export default function App() {
 
   useEffect(() => {
     if (!host || !activeGroup || tab !== "remote") return;
-    void refreshActiveChat();
-    const id = setInterval(() => void refreshActiveChat(), 1500);
-    return () => clearInterval(id);
-  }, [host, activeGroup, tab, refreshActiveChat]);
+    const gid = activeGroup.id;
+    pollSeqRef.current += 1;
+    setRemoteMessages([]);
+    setActiveRun(null);
+    void refreshActiveChat(gid);
+    const id = setInterval(() => void refreshActiveChat(gid), 1500);
+    return () => {
+      clearInterval(id);
+      pollSeqRef.current += 1;
+    };
+  }, [host, activeGroup?.id, tab, refreshActiveChat]);
 
   const handlePair = async () => {
+    if (pairBusy) return;
+    if (!pairUrl.trim() || !pairCode.trim()) {
+      notify("请填写桌面端地址与 6 位配对码");
+      return;
+    }
+    setPairBusy(true);
     try {
       const paired = await pairWithDesktop({
         url: pairUrl,
@@ -135,39 +197,44 @@ export default function App() {
       setTab("remote");
     } catch (err) {
       notify(err instanceof Error ? err.message : "配对失败");
+    } finally {
+      setPairBusy(false);
     }
-  };
-
-  const handleUnpair = async () => {
-    await clearPairedHost();
-    setHost(null);
-    setGroups([]);
-    setActiveGroup(null);
-    setRemoteMessages([]);
-    notify("已断开桌面端连接");
   };
 
   const handleSendRemote = async () => {
     if (!host || !activeGroup || !remoteInput.trim() || remoteBusy) return;
     setRemoteBusy(true);
     try {
-      await sendRemoteGroupMessage(host, activeGroup.id, remoteInput.trim());
+      // Always default mobile messages to safe read-only "chat" mode.
+      await sendRemoteGroupMessage(host, activeGroup.id, remoteInput.trim(), "chat");
       setRemoteInput("");
-      await refreshActiveChat();
+      await refreshActiveChat(activeGroup.id);
     } catch (err) {
-      notify(err instanceof Error ? err.message : "发送失败");
+      if (err instanceof UnauthorizedError) {
+        await handleUnpair("授权已失效，请重新配对");
+      } else {
+        notify(err instanceof Error ? err.message : "发送失败");
+      }
     } finally {
       setRemoteBusy(false);
     }
   };
 
   const handleControl = async (action: "stop" | "pause" | "resume" | "accept") => {
-    if (!host || !activeRun) return;
+    if (!host || !activeRun || !activeGroup || controlBusy) return;
+    setControlBusy(true);
     try {
       await controlRemoteRun(host, action, activeRun.id);
-      await refreshActiveChat();
+      await refreshActiveChat(activeGroup.id);
     } catch (err) {
-      notify(err instanceof Error ? err.message : "操作失败");
+      if (err instanceof UnauthorizedError) {
+        await handleUnpair("授权已失效，请重新配对");
+      } else {
+        notify(err instanceof Error ? err.message : "操作失败");
+      }
+    } finally {
+      setControlBusy(false);
     }
   };
 
@@ -185,12 +252,22 @@ export default function App() {
       model: newModel.trim() || preset.defaultModel,
       apiKey: newApiKey.trim(),
     };
+    await saveProvider(nextItem);
     const next = [...providers, nextItem];
     setProviders(next);
     setSelectedProviderId(nextItem.id);
     setNewApiKey("");
-    await saveProviders(next);
     notify(`已添加 ${preset.label}`);
+  };
+
+  const handleRemoveProvider = async (id: string) => {
+    await deleteProvider(id);
+    const next = providers.filter((p) => p.id !== id);
+    setProviders(next);
+    if (selectedProviderId === id) {
+      setSelectedProviderId(next[0]?.id ?? "");
+    }
+    notify("已删除 API 配置");
   };
 
   const handleSendDirect = async () => {
@@ -237,343 +314,409 @@ export default function App() {
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar style="dark" />
-      <View style={styles.header}>
-        <Text style={styles.brand}>Relay</Text>
-        <Text style={styles.subtitle}>
-          {tab === "remote" ? "远程群聊" : tab === "chat" ? "API 直连私聊" : "连接与密钥"}
-        </Text>
-      </View>
-
-      {toast ? (
-        <View style={styles.toast}>
-          <Text style={styles.toastText}>{toast}</Text>
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+      >
+        <View style={styles.header}>
+          <Text style={styles.brand}>Relay</Text>
+          <Text style={styles.subtitle}>
+            {tab === "remote" ? "远程群聊" : tab === "chat" ? "API 直连私聊" : "连接与密钥"}
+          </Text>
         </View>
-      ) : null}
 
-      <View style={styles.body}>
-        {tab === "remote" && (
-          !host ? (
+        {toast ? (
+          <View style={styles.toast} pointerEvents="none">
+            <Text style={styles.toastText}>{toast}</Text>
+          </View>
+        ) : null}
+
+        <View style={styles.body}>
+          {tab === "remote" &&
+            (!host ? (
+              <ScrollView contentContainerStyle={styles.panel}>
+                <Text style={styles.cardTitle}>配对桌面端 Relay</Text>
+                <Text style={styles.hint}>
+                  请在桌面端「设置 → 手机远程控制」开启服务并生成 6 位一次性配对码（手动输入配对）。
+                  建议通过 Tailscale / WireGuard / SSH 隧道访问以获得加密传输。
+                </Text>
+                <TextInput
+                  style={styles.input}
+                  value={pairUrl}
+                  onChangeText={setPairUrl}
+                  placeholder="例如 https://your-host 或 http://局域网IP:43817"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <TextInput
+                  style={styles.input}
+                  value={pairCode}
+                  onChangeText={setPairCode}
+                  placeholder="6 位配对码"
+                  keyboardType="number-pad"
+                />
+                <TextInput
+                  style={styles.input}
+                  value={deviceName}
+                  onChangeText={setDeviceName}
+                  placeholder="设备名称"
+                />
+                <Pressable
+                  style={styles.primaryBtn}
+                  disabled={pairBusy}
+                  onPress={() => void handlePair()}
+                >
+                  {pairBusy ? (
+                    <ActivityIndicator color="#fff" />
+                  ) : (
+                    <Text style={styles.primaryBtnText}>配对并连接</Text>
+                  )}
+                </Pressable>
+              </ScrollView>
+            ) : (
+              <View style={styles.flex}>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.groupStrip}
+                  contentContainerStyle={{ paddingHorizontal: 12, gap: 8 }}
+                >
+                  {groups.map((g) => (
+                    <Pressable
+                      key={g.id}
+                      style={[
+                        styles.chip,
+                        activeGroup?.id === g.id && styles.chipActive,
+                      ]}
+                      onPress={() => setActiveGroup(g)}
+                    >
+                      <Text
+                        style={[
+                          styles.chipText,
+                          activeGroup?.id === g.id && styles.chipTextActive,
+                        ]}
+                      >
+                        {g.name}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+
+                {activeRun &&
+                  ["running", "paused", "awaiting_accept"].includes(activeRun.state) && (
+                    <View style={styles.runBar}>
+                      <Text style={styles.runText}>
+                        状态：{activeRun.state} · 第 {activeRun.round} 轮
+                      </Text>
+                      <View style={styles.rowGap}>
+                        {activeRun.state === "running" && (
+                          <>
+                            <Pressable
+                              style={styles.smallBtn}
+                              disabled={controlBusy}
+                              onPress={() => void handleControl("pause")}
+                            >
+                              <Text style={styles.smallBtnText}>暂停</Text>
+                            </Pressable>
+                            <Pressable
+                              style={[styles.smallBtn, styles.dangerBtn]}
+                              disabled={controlBusy}
+                              onPress={() => void handleControl("stop")}
+                            >
+                              <Text style={styles.dangerText}>终止</Text>
+                            </Pressable>
+                          </>
+                        )}
+                        {activeRun.state === "paused" && (
+                          <Pressable
+                            style={styles.smallBtn}
+                            disabled={controlBusy}
+                            onPress={() => void handleControl("resume")}
+                          >
+                            <Text style={styles.smallBtnText}>恢复</Text>
+                          </Pressable>
+                        )}
+                        {activeRun.state === "awaiting_accept" && (
+                          <Pressable
+                            style={styles.primarySmallBtn}
+                            disabled={controlBusy}
+                            onPress={() => void handleControl("accept")}
+                          >
+                            <Text style={styles.primaryBtnText}>验收通过</Text>
+                          </Pressable>
+                        )}
+                      </View>
+                    </View>
+                  )}
+
+                <ScrollView
+                  style={styles.feed}
+                  contentContainerStyle={{ padding: 14, gap: 10 }}
+                >
+                  {remoteMessages.map((m) => (
+                    <View
+                      key={m.id}
+                      style={[
+                        styles.msgBox,
+                        m.senderKind === "user" ? styles.userBubble : styles.agentBlock,
+                      ]}
+                    >
+                      <Text style={styles.msgSender}>
+                        {m.senderKind === "user" ? "我" : m.memberName || "系统"}
+                      </Text>
+                      <Text style={styles.msgContent}>{m.content}</Text>
+                      {m.error ? <Text style={styles.errText}>错误：{m.error}</Text> : null}
+                    </View>
+                  ))}
+                </ScrollView>
+
+                <View style={styles.composer}>
+                  <TextInput
+                    style={[styles.input, styles.composerInput]}
+                    value={remoteInput}
+                    onChangeText={setRemoteInput}
+                    placeholder="发送普通对话消息或 @ 成员…"
+                    multiline
+                  />
+                  <Pressable
+                    style={styles.primaryBtn}
+                    disabled={remoteBusy}
+                    onPress={() => void handleSendRemote()}
+                  >
+                    {remoteBusy ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <Text style={styles.primaryBtnText}>发送</Text>
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+            ))}
+
+          {tab === "chat" &&
+            (providers.length === 0 ? (
+              <View style={styles.panel}>
+                <Text style={styles.cardTitle}>尚未配置 API Key</Text>
+                <Text style={styles.hint}>
+                  {Platform.OS === "web"
+                    ? "当前为 Web 模式，密钥仅保存在当前标签页内存中，刷新后清除。"
+                    : "前往「设置」添加密钥，密钥通过系统 SecureStore 分条加密保存在本机手机。"}
+                </Text>
+                <Pressable style={styles.primaryBtn} onPress={() => setTab("settings")}>
+                  <Text style={styles.primaryBtnText}>去配置</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <View style={styles.flex}>
+                <View style={styles.chatTopBar}>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{ paddingHorizontal: 12, gap: 8, alignItems: "center" }}
+                  >
+                    {providers.map((p) => (
+                      <Pressable
+                        key={p.id}
+                        style={[
+                          styles.chip,
+                          selectedProviderId === p.id && styles.chipActive,
+                        ]}
+                        onPress={() => setSelectedProviderId(p.id)}
+                      >
+                        <Text
+                          style={[
+                            styles.chipText,
+                            selectedProviderId === p.id && styles.chipTextActive,
+                          ]}
+                        >
+                          {p.label} · {p.model}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                  {chatMessages.length > 0 && (
+                    <Pressable
+                      style={styles.smallBtn}
+                      onPress={() => {
+                        setChatMessages([]);
+                        notify("已清空当前对话");
+                      }}
+                    >
+                      <Text style={styles.smallBtnText}>清空</Text>
+                    </Pressable>
+                  )}
+                </View>
+
+                <ScrollView
+                  style={styles.feed}
+                  contentContainerStyle={{ padding: 14, gap: 10 }}
+                >
+                  {chatMessages.map((m) => (
+                    <View
+                      key={m.id}
+                      style={[
+                        styles.msgBox,
+                        m.role === "user" ? styles.userBubble : styles.agentBlock,
+                      ]}
+                    >
+                      <Text style={styles.msgSender}>{m.role === "user" ? "我" : "AI"}</Text>
+                      {m.reasoning ? (
+                        <Text style={styles.reasoning}>思考过程：{m.reasoning}</Text>
+                      ) : null}
+                      {m.content ? <Text style={styles.msgContent}>{m.content}</Text> : null}
+                      {m.error ? <Text style={styles.errText}>错误：{m.error}</Text> : null}
+                    </View>
+                  ))}
+                </ScrollView>
+
+                <View style={styles.composer}>
+                  <TextInput
+                    style={[styles.input, styles.composerInput]}
+                    value={chatInput}
+                    onChangeText={setChatInput}
+                    placeholder="直接向大模型提问…"
+                    multiline
+                  />
+                  <Pressable
+                    style={styles.primaryBtn}
+                    disabled={chatBusy}
+                    onPress={() => void handleSendDirect()}
+                  >
+                    {chatBusy ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <Text style={styles.primaryBtnText}>发送</Text>
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+            ))}
+
+          {tab === "settings" && (
             <ScrollView contentContainerStyle={styles.panel}>
-              <Text style={styles.cardTitle}>配对桌面端 Relay</Text>
-              <Text style={styles.hint}>
-                请在桌面端「设置 → 手机远程控制」开启服务并生成 6 位一次性配对码。
-                桌面端 API Key 不会同步到手机。
-              </Text>
+              <Text style={styles.cardTitle}>桌面端连接</Text>
+              {host ? (
+                <View style={styles.card}>
+                  <Text style={styles.hint}>已连接：{host.url}</Text>
+                  <Pressable style={styles.dangerBtnFull} onPress={() => void handleUnpair()}>
+                    <Text style={styles.dangerText}>断开配对</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <Text style={styles.hint}>尚未配对桌面端</Text>
+              )}
+
+              {providers.length > 0 && (
+                <>
+                  <Text style={[styles.cardTitle, { marginTop: 14 }]}>已保存的 API</Text>
+                  {providers.map((p) => (
+                    <View key={p.id} style={styles.providerRow}>
+                      <View style={styles.flex}>
+                        <Text style={styles.providerName}>{p.label}</Text>
+                        <Text style={styles.hint}>{p.model}</Text>
+                      </View>
+                      <Pressable
+                        style={[styles.smallBtn, styles.dangerBtn]}
+                        onPress={() => void handleRemoveProvider(p.id)}
+                      >
+                        <Text style={styles.dangerText}>删除</Text>
+                      </Pressable>
+                    </View>
+                  ))}
+                </>
+              )}
+
+              <Text style={[styles.cardTitle, { marginTop: 14 }]}>添加直连 API Key</Text>
+              {Platform.OS === "web" && (
+                <Text style={styles.hint}>
+                  注意：Web 版密钥仅保留在当前会话内存中，不写入 localStorage。
+                </Text>
+              )}
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <View style={{ flexDirection: "row", gap: 6, marginBottom: 8 }}>
+                  {MOBILE_PROVIDER_PRESETS.map((p) => (
+                    <Pressable
+                      key={p.id}
+                      style={[styles.chip, newPresetId === p.id && styles.chipActive]}
+                      onPress={() => {
+                        setNewPresetId(p.id);
+                        setNewBaseUrl(p.baseUrl);
+                        setNewModel(p.defaultModel);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.chipText,
+                          newPresetId === p.id && styles.chipTextActive,
+                        ]}
+                      >
+                        {p.label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </ScrollView>
               <TextInput
                 style={styles.input}
-                value={pairUrl}
-                onChangeText={setPairUrl}
-                placeholder="http://192.168.1.10:43817"
+                value={newBaseUrl}
+                onChangeText={setNewBaseUrl}
+                placeholder="Base URL"
                 autoCapitalize="none"
               />
               <TextInput
                 style={styles.input}
-                value={pairCode}
-                onChangeText={setPairCode}
-                placeholder="6 位配对码"
-                keyboardType="number-pad"
+                value={newModel}
+                onChangeText={setNewModel}
+                placeholder="模型名称"
+                autoCapitalize="none"
               />
               <TextInput
                 style={styles.input}
-                value={deviceName}
-                onChangeText={setDeviceName}
-                placeholder="设备名称"
+                value={newApiKey}
+                onChangeText={setNewApiKey}
+                placeholder="API Key (sk-...)"
+                secureTextEntry
+                autoCapitalize="none"
               />
-              <Pressable style={styles.primaryBtn} onPress={() => void handlePair()}>
-                <Text style={styles.primaryBtnText}>配对并连接</Text>
+              <Pressable style={styles.primaryBtn} onPress={() => void handleAddProvider()}>
+                <Text style={styles.primaryBtnText}>
+                  {Platform.OS === "web" ? "保存至当前会话" : "加密保存"}
+                </Text>
               </Pressable>
             </ScrollView>
-          ) : (
-            <View style={styles.flex}>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={styles.groupStrip}
-                contentContainerStyle={{ paddingHorizontal: 12, gap: 8 }}
-              >
-                {groups.map((g) => (
-                  <Pressable
-                    key={g.id}
-                    style={[
-                      styles.chip,
-                      activeGroup?.id === g.id && styles.chipActive,
-                    ]}
-                    onPress={() => setActiveGroup(g)}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        activeGroup?.id === g.id && styles.chipTextActive,
-                      ]}
-                    >
-                      {g.name}
-                    </Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
+          )}
+        </View>
 
-              {activeRun &&
-                ["running", "paused", "awaiting_accept"].includes(activeRun.state) && (
-                  <View style={styles.runBar}>
-                    <Text style={styles.runText}>
-                      状态：{activeRun.state} · 第 {activeRun.round} 轮
-                    </Text>
-                    <View style={styles.rowGap}>
-                      {activeRun.state === "running" && (
-                        <>
-                          <Pressable
-                            style={styles.smallBtn}
-                            onPress={() => void handleControl("pause")}
-                          >
-                            <Text style={styles.smallBtnText}>暂停</Text>
-                          </Pressable>
-                          <Pressable
-                            style={[styles.smallBtn, styles.dangerBtn]}
-                            onPress={() => void handleControl("stop")}
-                          >
-                            <Text style={styles.dangerText}>终止</Text>
-                          </Pressable>
-                        </>
-                      )}
-                      {activeRun.state === "paused" && (
-                        <Pressable
-                          style={styles.smallBtn}
-                          onPress={() => void handleControl("resume")}
-                        >
-                          <Text style={styles.smallBtnText}>恢复</Text>
-                        </Pressable>
-                      )}
-                      {activeRun.state === "awaiting_accept" && (
-                        <Pressable
-                          style={styles.primarySmallBtn}
-                          onPress={() => void handleControl("accept")}
-                        >
-                          <Text style={styles.primaryBtnText}>验收通过</Text>
-                        </Pressable>
-                      )}
-                    </View>
-                  </View>
-                )}
-
-              <ScrollView style={styles.feed} contentContainerStyle={{ padding: 14, gap: 10 }}>
-                {remoteMessages.map((m) => (
-                  <View
-                    key={m.id}
-                    style={[
-                      styles.msgBox,
-                      m.senderKind === "user" ? styles.userBubble : styles.agentBlock,
-                    ]}
-                  >
-                    <Text style={styles.msgSender}>
-                      {m.senderKind === "user" ? "我" : m.memberName || "系统"}
-                    </Text>
-                    <Text style={styles.msgContent}>{m.content}</Text>
-                    {m.error ? <Text style={styles.errText}>错误：{m.error}</Text> : null}
-                  </View>
-                ))}
-              </ScrollView>
-
-              <View style={styles.composer}>
-                <TextInput
-                  style={[styles.input, styles.composerInput]}
-                  value={remoteInput}
-                  onChangeText={setRemoteInput}
-                  placeholder="发送消息或 @ 成员…"
-                  multiline
-                />
-                <Pressable
-                  style={styles.primaryBtn}
-                  disabled={remoteBusy}
-                  onPress={() => void handleSendRemote()}
-                >
-                  {remoteBusy ? (
-                    <ActivityIndicator color="#fff" />
-                  ) : (
-                    <Text style={styles.primaryBtnText}>发送</Text>
-                  )}
-                </Pressable>
-              </View>
-            </View>
-          )
-        )}
-
-        {tab === "chat" && (
-          providers.length === 0 ? (
-            <View style={styles.panel}>
-              <Text style={styles.cardTitle}>尚未配置 API Key</Text>
-              <Text style={styles.hint}>
-                前往「设置」添加 DeepSeek / OpenAI / Anthropic / Gemini / Kimi 等密钥，
-                密钥通过系统安全存储加密保存在本机手机。
+        <View style={styles.tabBar}>
+          {(
+            [
+              { key: "remote", label: "远程群聊" },
+              { key: "chat", label: "直连私聊" },
+              { key: "settings", label: "设置" },
+            ] as Array<{ key: TabKey; label: string }>
+          ).map((item) => (
+            <Pressable
+              key={item.key}
+              style={styles.tabItem}
+              onPress={() => setTab(item.key)}
+            >
+              <Text style={[styles.tabText, tab === item.key && styles.tabTextActive]}>
+                {item.label}
               </Text>
-              <Pressable style={styles.primaryBtn} onPress={() => setTab("settings")}>
-                <Text style={styles.primaryBtnText}>去配置</Text>
-              </Pressable>
-            </View>
-          ) : (
-            <View style={styles.flex}>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={styles.groupStrip}
-                contentContainerStyle={{ paddingHorizontal: 12, gap: 8 }}
-              >
-                {providers.map((p) => (
-                  <Pressable
-                    key={p.id}
-                    style={[
-                      styles.chip,
-                      selectedProviderId === p.id && styles.chipActive,
-                    ]}
-                    onPress={() => setSelectedProviderId(p.id)}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        selectedProviderId === p.id && styles.chipTextActive,
-                      ]}
-                    >
-                      {p.label} · {p.model}
-                    </Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
-
-              <ScrollView style={styles.feed} contentContainerStyle={{ padding: 14, gap: 10 }}>
-                {chatMessages.map((m) => (
-                  <View
-                    key={m.id}
-                    style={[
-                      styles.msgBox,
-                      m.role === "user" ? styles.userBubble : styles.agentBlock,
-                    ]}
-                  >
-                    <Text style={styles.msgSender}>{m.role === "user" ? "我" : "AI"}</Text>
-                    {m.reasoning ? (
-                      <Text style={styles.reasoning}>{m.reasoning}</Text>
-                    ) : null}
-                    {m.content ? <Text style={styles.msgContent}>{m.content}</Text> : null}
-                    {m.error ? <Text style={styles.errText}>错误：{m.error}</Text> : null}
-                  </View>
-                ))}
-              </ScrollView>
-
-              <View style={styles.composer}>
-                <TextInput
-                  style={[styles.input, styles.composerInput]}
-                  value={chatInput}
-                  onChangeText={setChatInput}
-                  placeholder="直接向大模型提问…"
-                  multiline
-                />
-                <Pressable
-                  style={styles.primaryBtn}
-                  disabled={chatBusy}
-                  onPress={() => void handleSendDirect()}
-                >
-                  {chatBusy ? (
-                    <ActivityIndicator color="#fff" />
-                  ) : (
-                    <Text style={styles.primaryBtnText}>发送</Text>
-                  )}
-                </Pressable>
-              </View>
-            </View>
-          )
-        )}
-
-        {tab === "settings" && (
-          <ScrollView contentContainerStyle={styles.panel}>
-            <Text style={styles.cardTitle}>桌面端连接</Text>
-            {host ? (
-              <View style={styles.card}>
-                <Text style={styles.hint}>已连接：{host.url}</Text>
-                <Pressable style={styles.dangerBtnFull} onPress={() => void handleUnpair()}>
-                  <Text style={styles.dangerText}>断开配对</Text>
-                </Pressable>
-              </View>
-            ) : (
-              <Text style={styles.hint}>尚未配对桌面端</Text>
-            )}
-
-            <Text style={[styles.cardTitle, { marginTop: 18 }]}>添加直连 API Key</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View style={{ flexDirection: "row", gap: 6, marginBottom: 8 }}>
-                {MOBILE_PROVIDER_PRESETS.map((p) => (
-                  <Pressable
-                    key={p.id}
-                    style={[styles.chip, newPresetId === p.id && styles.chipActive]}
-                    onPress={() => {
-                      setNewPresetId(p.id);
-                      setNewBaseUrl(p.baseUrl);
-                      setNewModel(p.defaultModel);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        newPresetId === p.id && styles.chipTextActive,
-                      ]}
-                    >
-                      {p.label}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-            </ScrollView>
-            <TextInput
-              style={styles.input}
-              value={newBaseUrl}
-              onChangeText={setNewBaseUrl}
-              placeholder="Base URL"
-              autoCapitalize="none"
-            />
-            <TextInput
-              style={styles.input}
-              value={newModel}
-              onChangeText={setNewModel}
-              placeholder="模型名称"
-              autoCapitalize="none"
-            />
-            <TextInput
-              style={styles.input}
-              value={newApiKey}
-              onChangeText={setNewApiKey}
-              placeholder="API Key (sk-...)"
-              secureTextEntry
-              autoCapitalize="none"
-            />
-            <Pressable style={styles.primaryBtn} onPress={() => void handleAddProvider()}>
-              <Text style={styles.primaryBtnText}>加密保存</Text>
             </Pressable>
-          </ScrollView>
-        )}
-      </View>
-
-      <View style={styles.tabBar}>
-        {(
-          [
-            { key: "remote", label: "远程群聊" },
-            { key: "chat", label: "直连私聊" },
-            { key: "settings", label: "设置" },
-          ] as Array<{ key: TabKey; label: string }>
-        ).map((item) => (
-          <Pressable
-            key={item.key}
-            style={styles.tabItem}
-            onPress={() => setTab(item.key)}
-          >
-            <Text style={[styles.tabText, tab === item.key && styles.tabTextActive]}>
-              {item.label}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
+          ))}
+        </View>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#FFFFFF" },
+  container: {
+    flex: 1,
+    backgroundColor: "#FFFFFF",
+    paddingTop: Platform.OS === "android" ? (RNStatusBar.currentHeight ?? 24) : 0,
+  },
   flex: { flex: 1 },
   header: {
     flexDirection: "row",
@@ -596,6 +739,17 @@ const styles = StyleSheet.create({
     borderColor: "#EAEAEF",
     gap: 8,
   },
+  providerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: "#F7F8FA",
+    borderWidth: 1,
+    borderColor: "#EAEAEF",
+    gap: 8,
+  },
+  providerName: { fontSize: 14, fontWeight: "600", color: "#18181B" },
   cardTitle: { fontSize: 16, fontWeight: "600", color: "#18181B" },
   hint: { fontSize: 13, color: "#71717A", lineHeight: 19 },
   input: {
@@ -628,6 +782,15 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: "#EAEAEF",
     paddingVertical: 8,
+  },
+  chatTopBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingRight: 10,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: "#EAEAEF",
+    gap: 8,
   },
   chip: {
     paddingHorizontal: 12,
@@ -687,11 +850,14 @@ const styles = StyleSheet.create({
   },
   composerInput: { flex: 1, maxHeight: 100 },
   toast: {
+    position: "absolute",
+    top: 56,
+    left: 16,
+    right: 16,
+    zIndex: 20,
     backgroundColor: "#18181B",
-    marginHorizontal: 14,
-    marginTop: 8,
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 9,
     borderRadius: 8,
   },
   toastText: { color: "#FFFFFF", fontSize: 12 },
