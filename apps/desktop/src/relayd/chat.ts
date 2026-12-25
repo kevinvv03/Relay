@@ -24,6 +24,7 @@ import {
   type RoleSpec,
 } from "./roles.js";
 import { callOpenAiCompatibleStream } from "./transports/httpSse.js";
+import { parseAcpCommand, runAcpSession } from "./transports/acp.js";
 
 const MAX_AUTO_ROUNDS = 2;
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -214,6 +215,45 @@ export function parseReviewVerdict(output: string): {
     return { verdict, blocking, summary };
   }
   return { verdict: "", blocking: [], summary: "" };
+}
+
+export function snapshotWorkspaceChanges(workspacePath: string): Map<string, string> | null {
+  if (!workspacePath || !existsSync(workspacePath)) return null;
+  try {
+    if (!statSync(workspacePath).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  const status = spawnSync("git", ["status", "--porcelain"], {
+    cwd: workspacePath,
+    stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  if (status.status !== 0) return null;
+  const map = new Map<string, string>();
+  for (const line of (status.stdout ?? "").split("\n")) {
+    const trimmed = line.replace(/\r$/, "");
+    if (!trimmed || trimmed.length < 4) continue;
+    const code = trimmed.slice(0, 2);
+    const pathPart = trimmed.slice(3);
+    map.set(pathPart, code);
+  }
+  return map;
+}
+
+export function findUnexpectedChanges(
+  before: Map<string, string> | null,
+  after: Map<string, string> | null,
+): string[] {
+  if (!before || !after) return [];
+  const changed: string[] = [];
+  for (const [pathPart, code] of after.entries()) {
+    if (before.get(pathPart) !== code) {
+      changed.push(`${code.trim()} ${pathPart}`);
+    }
+  }
+  return changed.sort();
 }
 
 export function captureWorkspaceDiff(workspacePath: string): string {
@@ -1039,6 +1079,56 @@ async function executeMember(opts: {
     }
     return recordFinish(res);
   }
+  if (kind === "acp_stdio") {
+    const parsed = parseAcpCommand(String(agent.endpoint));
+    if (!parsed) {
+      return recordFinish({
+        ok: false,
+        reply: "",
+        error: `ACP 启动命令无效：${agent.endpoint}`,
+      });
+    }
+    const prevSession = opts.ephemeral
+      ? ""
+      : String(opts.member.sessionId ?? "").trim();
+    const combinedPrompt = opts.systemPrompt?.trim()
+      ? `${opts.systemPrompt.trim()}\n\n${opts.prompt}`
+      : opts.prompt;
+    const res = await runAcpSession({
+      command: parsed.command,
+      args: parsed.args,
+      cwd:
+        opts.workspacePath && existsSync(opts.workspacePath)
+          ? opts.workspacePath
+          : undefined,
+      prompt: combinedPrompt,
+      sessionId: prevSession || undefined,
+      readOnly: opts.readOnly,
+      signal: opts.ctx.controller.signal,
+      idleTimeoutMs: DEFAULT_TIMEOUT_MS,
+      maxTimeoutMs: DEFAULT_MAX_TIMEOUT_MS,
+      onSpawn: (proc) => {
+        opts.ctx.proc = proc;
+      },
+      onDelta: opts.onDelta,
+    });
+    if (res.unknownUpdateTypes.length > 0) {
+      logWarn(
+        "acp.unknown_updates",
+        {
+          runId: opts.runId,
+          agentId: agent.id,
+          unknownUpdateTypes: res.unknownUpdateTypes,
+        },
+        opts.dataDir,
+      );
+    }
+    if (!opts.ephemeral && res.ok && res.sessionId && res.sessionId !== prevSession) {
+      opts.member.sessionId = res.sessionId;
+      updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId);
+    }
+    return recordFinish({ ok: res.ok, reply: res.reply, error: res.error });
+  }
   return callOpenAiCompatibleStream({
     endpoint: String(agent.endpoint),
     model: String(agent.model),
@@ -1126,6 +1216,7 @@ async function runPipeline(opts: {
           mode,
         });
         const flusher = makeDeltaFlusher(dataDir, String(msg.id));
+        const beforeSnapshot = readOnly ? snapshotWorkspaceChanges(workspacePath) : null;
         const res = await executeMember({
           dataDir,
           runId,
@@ -1141,16 +1232,36 @@ async function runPipeline(opts: {
           onDelta: flusher.onDelta,
         });
         flusher.flush();
+        const readonlyViolations = readOnly
+          ? findUnexpectedChanges(beforeSnapshot, snapshotWorkspaceChanges(workspacePath))
+          : [];
+        if (readonlyViolations.length > 0) {
+          logWarn(
+            "agent.readonly_violation",
+            {
+              runId,
+              memberId: member.id,
+              role: member.role,
+              files: readonlyViolations.slice(0, 20),
+            },
+            dataDir,
+          );
+        }
         const diff = readOnly ? "" : captureWorkspaceDiff(workspacePath);
         if (res.ok) {
           const verdict = roleSpec.structuredVerdict
             ? parseReviewVerdict(res.reply).verdict
             : "";
+          const violationWarning =
+            readonlyViolations.length > 0
+              ? `只读越界告警：该成员为只读角色，但检测到工作区文件变更（${readonlyViolations.slice(0, 5).join("、")}${readonlyViolations.length > 5 ? ` 等 ${readonlyViolations.length} 项` : ""}）。`
+              : "";
           updateMessage(dataDir, String(msg.id), {
             content: res.reply,
             status: "succeeded",
             verdict,
             diffText: diff,
+            ...(violationWarning ? { error: violationWarning } : {}),
           });
         } else {
           const cancelled = ctx.controller.signal.aborted;
@@ -1198,6 +1309,7 @@ async function runPipeline(opts: {
         `用户要求（只审一次，严禁修改代码）：\n${requirement}\n\n` +
         `当前工作区差异快照：\n${diff || "（无 git 差异或未绑定 git 目录）"}`;
       const reviewFlusher = makeDeltaFlusher(dataDir, String(msg.id));
+      const beforeReviewSnapshot = snapshotWorkspaceChanges(workspacePath);
       const res = await executeMember({
         dataDir,
         runId,
@@ -1212,6 +1324,23 @@ async function runPipeline(opts: {
         onDelta: reviewFlusher.onDelta,
       });
       reviewFlusher.flush();
+      const reviewViolations = findUnexpectedChanges(
+        beforeReviewSnapshot,
+        snapshotWorkspaceChanges(workspacePath),
+      );
+      if (reviewViolations.length > 0) {
+        logWarn(
+          "agent.readonly_violation",
+          {
+            runId,
+            memberId: target.id,
+            role: target.role,
+            mode: "review_once",
+            files: reviewViolations.slice(0, 20),
+          },
+          dataDir,
+        );
+      }
       if (!res.ok) {
         const cancelled = ctx.controller.signal.aborted;
         updateMessage(dataDir, String(msg.id), {
@@ -1226,11 +1355,16 @@ async function runPipeline(opts: {
         return;
       }
       const { verdict } = parseReviewVerdict(res.reply);
+      const reviewViolationWarning =
+        reviewViolations.length > 0
+          ? `只读越界告警：独立审查回合检测到工作区文件变更（${reviewViolations.slice(0, 5).join("、")}${reviewViolations.length > 5 ? ` 等 ${reviewViolations.length} 项` : ""}）。`
+          : "";
       updateMessage(dataDir, String(msg.id), {
         content: res.reply,
         status: "succeeded",
         verdict: verdict || "needs_info",
         diffText: diff,
+        ...(reviewViolationWarning ? { error: reviewViolationWarning } : {}),
       });
       updateRun(dataDir, runId, {
         state: "awaiting_accept",

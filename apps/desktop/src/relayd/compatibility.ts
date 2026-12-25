@@ -56,6 +56,13 @@ const DEFAULT_MATRIX: CompatMatrix = {
       note: "已验证 dsh headless 帮助契约，待执行真实对话闭环验证",
     },
   ],
+  acp_stdio: [
+    {
+      version: "1",
+      level: "observed",
+      note: "标准 ACP JSON-RPC v1 协议适配器，能力由 initialize 握手动态协商",
+    },
+  ],
   openai_compat: [],
 };
 
@@ -103,7 +110,9 @@ export function checkAgentCompatibility(
   rawVersion: string,
   matrix: CompatMatrix = loadMatrix(),
 ): CompatibilityReport {
-  const detectedVersion = extractVersionToken(rawVersion);
+  const detectedVersion =
+    extractVersionToken(rawVersion) ||
+    (kind === "acp_stdio" ? rawVersion.match(/\b(?:v)?(\d+)\b/i)?.[1] ?? "" : "");
   const rules = matrix[kind] ?? [];
   if (detectedVersion) {
     const exact = rules.find((r) => r.version === detectedVersion);

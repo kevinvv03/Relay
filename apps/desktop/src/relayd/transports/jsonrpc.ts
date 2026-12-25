@@ -29,6 +29,10 @@ export class JsonRpcStreamClient {
     private readonly input: Readable,
     private readonly output: Writable,
     private readonly onNotification?: (method: string, params: Record<string, unknown>) => void,
+    private readonly onRequest?: (
+      method: string,
+      params: Record<string, unknown>,
+    ) => unknown | Promise<unknown>,
   ) {
     this.input.setEncoding("utf8");
     this.input.on("data", (chunk: string) => this.handleData(chunk));
@@ -51,7 +55,25 @@ export class JsonRpcStreamClient {
       } catch {
         continue;
       }
-      if (typeof msg.id === "number" && this.pending.has(msg.id)) {
+      if (
+        (typeof msg.id === "number" || typeof msg.id === "string") &&
+        typeof msg.method === "string"
+      ) {
+        const reqId = msg.id;
+        const reqMethod = msg.method;
+        const reqParams = msg.params ?? {};
+        if (!this.onRequest) {
+          this.sendError(reqId, -32601, `Method not supported: ${reqMethod}`);
+          continue;
+        }
+        Promise.resolve()
+          .then(() => this.onRequest!(reqMethod, reqParams))
+          .then((result) => this.sendResult(reqId, result))
+          .catch((err: unknown) => {
+            const message = err instanceof Error ? err.message : String(err);
+            this.sendError(reqId, -32000, message);
+          });
+      } else if (typeof msg.id === "number" && this.pending.has(msg.id)) {
         const entry = this.pending.get(msg.id)!;
         this.pending.delete(msg.id);
         clearTimeout(entry.timer);
@@ -68,6 +90,18 @@ export class JsonRpcStreamClient {
         this.onNotification(msg.method, msg.params ?? {});
       }
     }
+  }
+
+  private sendResult(id: number | string, result: unknown): void {
+    if (this.closed) return;
+    this.output.write(JSON.stringify({ jsonrpc: "2.0", id, result: result ?? null }) + "\n");
+  }
+
+  private sendError(id: number | string, code: number, message: string): void {
+    if (this.closed) return;
+    this.output.write(
+      JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } }) + "\n",
+    );
   }
 
   request(

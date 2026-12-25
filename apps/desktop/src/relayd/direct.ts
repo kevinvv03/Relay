@@ -13,6 +13,7 @@ import {
   callOpenAiCompatibleStream,
   type ChatTurnMessage,
 } from "./transports/httpSse.js";
+import { parseAcpCommand, runAcpSession } from "./transports/acp.js";
 
 const activeDirectControllers = new Map<string, AbortController>();
 
@@ -496,6 +497,33 @@ function startAssistantGeneration(
         ok = res.ok;
         reply = res.reply;
         error = res.error;
+      } else if (kind === "acp_stdio") {
+        const parsed = parseAcpCommand(thread.agent_endpoint || "");
+        if (!parsed) {
+          error = `ACP 启动命令无效：${thread.agent_endpoint || "未配置"}`;
+        } else {
+          const directCwd = join(dataDir, "direct-sandbox");
+          mkdirSync(directCwd, { recursive: true });
+          const conversation = messages
+            .filter((m) => m.role === "user" || m.role === "assistant")
+            .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content}`)
+            .join("\n\n");
+          const promptText =
+            (thread.system_prompt ? `${thread.system_prompt}\n\n` : "") +
+            (conversation || messages.filter((m) => m.role === "user").pop()?.content || "");
+          const res = await runAcpSession({
+            command: parsed.command,
+            args: parsed.args,
+            cwd: directCwd,
+            prompt: promptText,
+            readOnly: true,
+            signal: controller.signal,
+            onDelta: (t) => flushDelta(t, ""),
+          });
+          ok = res.ok;
+          reply = res.reply;
+          error = res.error;
+        }
       } else {
         error = `私聊暂不支持该 Agent 类型：${kind || "未绑定"}`;
       }
