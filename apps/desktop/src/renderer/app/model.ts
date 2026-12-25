@@ -263,7 +263,7 @@ export type GroupMember = {
   agentDetail: string;
 };
 
-export type ChatMode = "chat" | "repair_review" | "review_once";
+export type ChatMode = "chat" | "repair_review" | "review_once" | "team";
 
 export type GroupMessage = {
   id: string;

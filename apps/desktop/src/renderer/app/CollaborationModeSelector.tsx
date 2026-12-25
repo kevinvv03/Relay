@@ -9,6 +9,7 @@ export const MODE_OPTIONS: {
 }[] = [
   { id: "chat", label: "普通对话", desc: "@ 点名触发回复" },
   { id: "repair_review", label: "修复并审查", desc: "开发修改后自动交接审查" },
+  { id: "team", label: "团队协作", desc: "Leader 拆解派单，汇总成员结果" },
   { id: "review_once", label: "只审一次", desc: "只读审查，不修改代码" },
 ];
 

@@ -543,7 +543,10 @@ export async function startRemoteBridge(
 
             if (method === "chat.send") {
               const mode = typeof params.mode === "string" ? params.mode : "chat";
-              if (mode === "repair_review" && !bridge.allowRemoteWrite) {
+              if (
+                (mode === "repair_review" || mode === "team") &&
+                !bridge.allowRemoteWrite
+              ) {
                 return sendJson(res, 403, {
                   error: "桌面端未开启远程写代码权限，请使用普通对话或只读模式",
                 });
