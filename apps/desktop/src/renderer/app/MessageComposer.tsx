@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { AtSign, FileText, Paperclip, Send, Smile, Square, X } from "lucide-react";
+import { AtSign, FileText, ImagePlus, Paperclip, Send, Smile, Square, X } from "lucide-react";
 import { applyMention, findMentionQuery, type MentionRange } from "./chatUtils";
 import { CollaborationModeSelector } from "./CollaborationModeSelector";
+import {
+  extractImageFilesFromClipboard,
+  processImageFile,
+  type ImageAttachment,
+} from "./imageAttachments";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
 import { roleLabels, type ChatMode, type GroupMember } from "./model";
 
 const QUICK_EMOJIS = ["👍", "❤️", "🎉", "👀", "🚀", "✅", "🤔", "🙏", "💡", "🛠️"];
+const MAX_IMAGES = 4;
 
 export interface AttachedSnippet {
   name: string;
@@ -37,7 +43,7 @@ export function MessageComposer({
   isRunning: boolean;
   replyTarget: { id: string; sender: string; snippet: string } | null;
   onClearReply: () => void;
-  onSend: (attachments: AttachedSnippet[]) => Promise<void>;
+  onSend: (attachments: AttachedSnippet[], images: ImageAttachment[]) => Promise<void>;
   onStop: () => void;
   onNotify: (msg: string) => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -46,7 +52,10 @@ export function MessageComposer({
   const [mentionIdx, setMentionIdx] = useState(0);
   const [showEmoji, setShowEmoji] = useState(false);
   const [attachments, setAttachments] = useState<AttachedSnippet[]>([]);
+  const [images, setImages] = useState<ImageAttachment[]>([]);
+  const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const emojiRef = useRef<HTMLDivElement>(null);
 
   const mentionCandidates = mentionRange
@@ -73,6 +82,23 @@ export function MessageComposer({
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
   }, [showEmoji]);
+
+  const addImageFiles = async (files: File[]) => {
+    for (const file of files) {
+      if (images.length >= MAX_IMAGES) {
+        onNotify(`单条消息最多附加 ${MAX_IMAGES} 张图片`);
+        break;
+      }
+      try {
+        const processed = await processImageFile(file);
+        setImages((prev) =>
+          prev.length >= MAX_IMAGES ? prev : [...prev, processed],
+        );
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : "图片处理失败");
+      }
+    }
+  };
 
   const selectMentionCandidate = (displayName: string) => {
     if (!mentionRange) return;
@@ -112,7 +138,12 @@ export function MessageComposer({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     e.target.value = "";
-    for (const file of files) {
+    const imgFiles = files.filter((f) => f.type.startsWith("image/"));
+    const textFiles = files.filter((f) => !f.type.startsWith("image/"));
+    if (imgFiles.length > 0) {
+      await addImageFiles(imgFiles);
+    }
+    for (const file of textFiles) {
       if (file.size > 64 * 1024) {
         onNotify(`文件「${file.name}」超过 64 KB，暂不支持直接附带全文`);
         continue;
@@ -129,15 +160,34 @@ export function MessageComposer({
     }
   };
 
-  const submit = async () => {
-    if ((!input.trim() && attachments.length === 0) || sending || isRunning) {
-      return;
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedImages = extractImageFilesFromClipboard(e.clipboardData);
+    if (pastedImages.length > 0) {
+      e.preventDefault();
+      void addImageFiles(pastedImages);
     }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    const droppedImages = extractImageFilesFromClipboard(e.dataTransfer);
+    if (droppedImages.length > 0) {
+      void addImageFiles(droppedImages);
+    }
+  };
+
+  const hasContent = Boolean(input.trim() || attachments.length > 0 || images.length > 0);
+
+  const submit = async () => {
+    if (!hasContent || sending || isRunning) return;
     const currentAttachments = attachments;
+    const currentImages = images;
     setAttachments([]);
+    setImages([]);
     setShowEmoji(false);
     setMentionRange(null);
-    await onSend(currentAttachments);
+    await onSend(currentAttachments, currentImages);
   };
 
   return (
@@ -164,10 +214,11 @@ export function MessageComposer({
               >
                 <MemberAvatar
                   memberId={m.id}
-                  name={m.displayName}
+                  name={m.agentName || m.displayName}
                   role={m.role}
                   iconDataUrl={m.agentIconDataUrl}
                   kind={m.agentKind}
+                  endpoint={m.agentEndpoint}
                   size={30}
                   presence={mapAgentStatusToPresence(m.agentStatus)}
                   showPresence
@@ -181,7 +232,17 @@ export function MessageComposer({
           </div>
         )}
 
-        <div className="composer-card">
+        <div
+          className={`composer-card ${dragOver ? "drag-over" : ""}`.trim()}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes("Files")) {
+              e.preventDefault();
+              setDragOver(true);
+            }
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={handleDrop}
+        >
           {replyTarget && (
             <div className="composer-reply-strip">
               <span className="quote-ref-bar" aria-hidden="true" />
@@ -196,6 +257,25 @@ export function MessageComposer({
               >
                 <X size={13} />
               </button>
+            </div>
+          )}
+
+          {images.length > 0 && (
+            <div className="composer-image-strip" aria-label="待发送图片">
+              {images.map((img) => (
+                <div key={img.id} className="composer-image-thumb">
+                  <img src={img.dataUrl} alt={img.name} />
+                  <button
+                    type="button"
+                    aria-label={`移除图片 ${img.name}`}
+                    onClick={() =>
+                      setImages((prev) => prev.filter((item) => item.id !== img.id))
+                    }
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
             </div>
           )}
 
@@ -225,8 +305,9 @@ export function MessageComposer({
             ref={textareaRef}
             rows={2}
             aria-label="群聊消息"
-            placeholder="发送消息，输入 @ 提及成员…"
+            placeholder="发送消息，输入 @ 提及成员，支持粘贴或拖入图片…"
             value={input}
+            onPaste={handlePaste}
             onChange={(e) => {
               onInputChange(e.target.value);
               updateMentionFromEl(e.target);
@@ -290,11 +371,32 @@ export function MessageComposer({
           <div className="composer-toolbar">
             <div className="composer-tools-left">
               <input
+                ref={imageInputRef}
+                type="file"
+                hidden
+                multiple
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  e.target.value = "";
+                  void addImageFiles(files);
+                }}
+              />
+              <button
+                type="button"
+                className="composer-tool-btn"
+                title="附加图片（支持粘贴或拖拽，≤ 5 MB）"
+                aria-label="附加图片"
+                onClick={() => imageInputRef.current?.click()}
+              >
+                <ImagePlus size={17} />
+              </button>
+              <input
                 ref={fileInputRef}
                 type="file"
                 hidden
                 multiple
-                accept=".md,.txt,.json,.ts,.tsx,.js,.jsx,.py,.css,.html,.yaml,.yml,.sql,.diff"
+                accept=".md,.txt,.json,.ts,.tsx,.js,.jsx,.py,.css,.html,.yaml,.yml,.sql,.diff,image/png,image/jpeg,image/webp,image/gif"
                 onChange={(e) => void handleFileChange(e)}
               />
               <button
@@ -364,11 +466,7 @@ export function MessageComposer({
                 type="button"
                 className="send-btn"
                 aria-label="发送消息"
-                disabled={
-                  (!input.trim() && attachments.length === 0) ||
-                  sending ||
-                  isRunning
-                }
+                disabled={!hasContent || sending || isRunning}
                 onClick={() => void submit()}
               >
                 <Send size={15} />

@@ -36,6 +36,30 @@ interface DirectThreadRow {
   agent_status?: string;
 }
 
+const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_IMAGES_PER_MSG = 4;
+
+function sanitizeImages(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && SAFE_DATA_IMAGE_RE.test(item) && item.length <= 4 * 1024 * 1024) {
+      out.push(item);
+      if (out.length >= MAX_IMAGES_PER_MSG) break;
+    }
+  }
+  return out;
+}
+
+function parseImagesJson(raw: string | undefined): string[] {
+  if (!raw) return [];
+  try {
+    return sanitizeImages(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
 interface DirectMessageRow {
   id: string;
   thread_id: string;
@@ -45,6 +69,7 @@ interface DirectMessageRow {
   status: string;
   error: string;
   model_used: string;
+  images_json?: string;
   created_at: string;
   updated_at: string;
 }
@@ -101,6 +126,7 @@ function rowToMessage(r: DirectMessageRow): Data {
     status: r.status,
     error: r.error,
     modelUsed: r.model_used,
+    images: parseImagesJson(r.images_json),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -243,7 +269,7 @@ export function getDirectState(dataDir: string, threadId: string): Data {
   const messages = withDb(dataDir, (db) =>
     db
       .prepare(
-        `SELECT id, thread_id, role, content, reasoning, status, error, model_used, created_at, updated_at
+        `SELECT id, thread_id, role, content, reasoning, status, error, model_used, images_json, created_at, updated_at
          FROM direct_messages WHERE thread_id = ? ORDER BY created_at ASC`,
       )
       .all(threadId),
@@ -341,12 +367,12 @@ function startAssistantGeneration(
   const historyRows = withDb(dataDir, (db) =>
     db
       .prepare(
-        `SELECT role, content FROM direct_messages
-         WHERE thread_id = ? AND id != ? AND status IN ('sent', 'succeeded') AND content != ''
+        `SELECT role, content, images_json FROM direct_messages
+         WHERE thread_id = ? AND id != ? AND status IN ('sent', 'succeeded') AND (content != '' OR images_json != '[]')
          ORDER BY created_at DESC LIMIT ?`,
       )
       .all(threadId, assistantId, Math.max(2, thread.context_limit * 2)),
-  ) as Array<{ role: string; content: string }>;
+  ) as Array<{ role: string; content: string; images_json?: string }>;
   historyRows.reverse();
 
   const messages: ChatTurnMessage[] = [];
@@ -355,7 +381,12 @@ function startAssistantGeneration(
   }
   for (const row of historyRows) {
     if (row.role === "user" || row.role === "assistant") {
-      messages.push({ role: row.role, content: row.content });
+      const imgs = parseImagesJson(row.images_json);
+      messages.push({
+        role: row.role,
+        content: row.content,
+        ...(imgs.length > 0 ? { images: imgs } : {}),
+      });
     }
   }
 
@@ -506,7 +537,12 @@ function startAssistantGeneration(
 
 export function sendDirectMessage(dataDir: string, params: Data): Data {
   const threadId = validText(params.threadId, 128).trim();
-  const content = validText(params.content, 32000).trim();
+  const images = sanitizeImages(params.images);
+  const rawContent = typeof params.content === "string" ? params.content.trim() : "";
+  if (!rawContent && images.length === 0) {
+    throw new Error("请输入消息内容或附加图片");
+  }
+  const content = rawContent ? validText(rawContent, 32000).trim() : "";
   const thread = queryThread(dataDir, threadId);
   if (!thread) throw new Error("私聊会话不存在");
   if (activeDirectControllers.has(threadId)) {
@@ -525,11 +561,11 @@ export function sendDirectMessage(dataDir: string, params: Data): Data {
   withTx(dataDir, (db) => {
     db.prepare(
       `INSERT INTO direct_messages
-       (id, thread_id, role, content, reasoning, status, error, model_used, created_at, updated_at)
-       VALUES (?, ?, 'user', ?, '', 'sent', '', '', ?, ?)`,
-    ).run(userMsgId, threadId, content, now, now);
+       (id, thread_id, role, content, reasoning, status, error, model_used, images_json, created_at, updated_at)
+       VALUES (?, ?, 'user', ?, '', 'sent', '', '', ?, ?, ?)`,
+    ).run(userMsgId, threadId, content, JSON.stringify(images), now, now);
     if (isFirstMessage && thread.title.includes(" · ")) {
-      const autoTitle = content.replace(/\s+/g, " ").trim().slice(0, 28);
+      const autoTitle = (content || "图片对话").replace(/\s+/g, " ").trim().slice(0, 28);
       if (autoTitle) {
         db.prepare("UPDATE direct_threads SET title = ?, updated_at = ? WHERE id = ?").run(
           autoTitle,

@@ -84,6 +84,7 @@ export function ensureChatTables(db: DatabaseSync): void {
       verdict TEXT NOT NULL DEFAULT '',
       diff_text TEXT NOT NULL DEFAULT '',
       error TEXT NOT NULL DEFAULT '',
+      images_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -103,6 +104,42 @@ export function ensureChatTables(db: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
   `);
+  const cols = new Set(
+    (
+      db.prepare("PRAGMA table_info(group_messages)").all() as Array<{
+        name: string;
+      }>
+    ).map((r) => r.name),
+  );
+  if (!cols.has("images_json")) {
+    db.exec(
+      "ALTER TABLE group_messages ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'",
+    );
+  }
+}
+
+const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_IMAGES_PER_MSG = 4;
+
+function sanitizeImages(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && SAFE_DATA_IMAGE_RE.test(item) && item.length <= 4 * 1024 * 1024) {
+      out.push(item);
+      if (out.length >= MAX_IMAGES_PER_MSG) break;
+    }
+  }
+  return out;
+}
+
+function parseImagesJson(raw: string | undefined): string[] {
+  if (!raw) return [];
+  try {
+    return sanitizeImages(JSON.parse(raw));
+  } catch {
+    return [];
+  }
 }
 
 function escapeRegExp(text: string): string {
@@ -234,6 +271,7 @@ interface MessageRow {
   verdict: string;
   diff_text: string;
   error: string;
+  images_json?: string;
   created_at: string;
   updated_at: string;
 }
@@ -269,6 +307,7 @@ function rowToMessage(r: MessageRow): Data {
     verdict: r.verdict,
     diffText: r.diff_text,
     error: r.error,
+    images: parseImagesJson(r.images_json),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -307,17 +346,19 @@ function insertMessage(
     verdict?: string;
     diffText?: string;
     error?: string;
+    images?: string[];
   },
 ): Data {
   const id = randomUUID().replaceAll("-", "");
   const now = nowIso();
+  const images = sanitizeImages(input.images);
   return withTx(dataDir, (db) => {
     ensureChatTables(db);
     db.prepare(
       `INSERT INTO group_messages
        (id, group_id, sender_kind, member_id, member_name, role, content, status,
-        run_id, mode, verdict, diff_text, error, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        run_id, mode, verdict, diff_text, error, images_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       input.groupId,
@@ -332,6 +373,7 @@ function insertMessage(
       input.verdict ?? "",
       input.diffText ?? "",
       input.error ?? "",
+      JSON.stringify(images),
       now,
       now,
     );
@@ -688,6 +730,7 @@ async function executeMember(opts: {
   workspacePath: string;
   prompt: string;
   systemPrompt: string;
+  images?: string[];
   readOnly: boolean;
   ephemeral: boolean;
   secrets: Record<string, string>;
@@ -1002,6 +1045,7 @@ async function executeMember(opts: {
     apiKey: opts.secrets[String(agent.id)] ?? "",
     prompt: opts.prompt,
     systemPrompt: opts.systemPrompt,
+    images: opts.images,
     signal: opts.ctx.controller.signal,
     onDelta: opts.onDelta,
   });
@@ -1043,13 +1087,14 @@ async function runPipeline(opts: {
   runId: string;
   mode: string;
   requirement: string;
+  images?: string[];
   targets: Data[];
   workspacePath: string;
   secrets: Record<string, string>;
   ctx: ActiveRunCtx;
   startRound?: number;
 }): Promise<void> {
-  const { dataDir, groupId, runId, mode, requirement, workspacePath, secrets, ctx } =
+  const { dataDir, groupId, runId, mode, requirement, images, workspacePath, secrets, ctx } =
     opts;
   const startRound = opts.startRound ?? 1;
   try {
@@ -1089,6 +1134,7 @@ async function runPipeline(opts: {
           workspacePath,
           prompt: requirement,
           systemPrompt: buildExecutionPrompt(roleSpec),
+          images,
           readOnly,
           ephemeral: false,
           secrets,
@@ -1490,7 +1536,7 @@ export function getChatState(dataDir: string, params: Data): Data {
     const msgRows = db
       .prepare(
         `SELECT id, group_id, sender_kind, member_id, member_name, role, content,
-                status, run_id, mode, verdict, diff_text, error, created_at, updated_at
+                status, run_id, mode, verdict, diff_text, error, images_json, created_at, updated_at
          FROM group_messages WHERE group_id = ? ORDER BY created_at ASC`,
       )
       .all(groupId) as unknown as MessageRow[];
@@ -1512,7 +1558,12 @@ export function getChatState(dataDir: string, params: Data): Data {
 
 export function sendChat(dataDir: string, params: Data): Data {
   const groupId = validText(params.groupId, 128).trim();
-  const content = validText(params.content, 8000).trim();
+  const images = sanitizeImages(params.images);
+  const rawContent = typeof params.content === "string" ? params.content.trim() : "";
+  if (!rawContent && images.length === 0) {
+    throw new Error("请输入消息内容或附加图片");
+  }
+  const content = rawContent ? validText(rawContent, 8000).trim() : "";
   const mode = String(params.mode ?? "chat").trim();
   if (mode !== "chat" && mode !== "repair_review" && mode !== "review_once") {
     throw new Error("不支持的协作模式");
@@ -1535,6 +1586,7 @@ export function sendChat(dataDir: string, params: Data): Data {
     content,
     status: "sent",
     mode,
+    images,
   });
 
   if (mode === "chat" && targets.length === 0) {
@@ -1553,6 +1605,10 @@ export function sendChat(dataDir: string, params: Data): Data {
 
   const runId = randomUUID().replaceAll("-", "");
   const now = nowIso();
+  const effectiveRequirement =
+    images.length > 0
+      ? `${content ? `${content}\n\n` : ""}[用户附加了 ${images.length} 张图片]`
+      : content;
   withTx(dataDir, (db) => {
     ensureChatTables(db);
     db.prepare(
@@ -1560,7 +1616,7 @@ export function sendChat(dataDir: string, params: Data): Data {
        (id, group_id, control_epoch, state, mode, requirement, round, max_rounds,
         active_member_id, latest_diff, latest_verdict, created_at, updated_at)
        VALUES (?, ?, 1, 'running', ?, ?, 0, ?, '', '', '', ?, ?)`,
-    ).run(runId, groupId, mode, content, MAX_AUTO_ROUNDS, now, now);
+    ).run(runId, groupId, mode, effectiveRequirement, MAX_AUTO_ROUNDS, now, now);
   });
 
   const ctx: ActiveRunCtx = { controller: new AbortController(), paused: false };
@@ -1571,12 +1627,13 @@ export function sendChat(dataDir: string, params: Data): Data {
       groupId,
       runId,
       mode,
+      imageCount: images.length,
       targets: targets.map((m) => ({
         id: m.id,
         displayName: m.displayName,
         role: m.role,
       })),
-      requirement: summarizeText(content),
+      requirement: summarizeText(effectiveRequirement),
     },
     dataDir,
   );
@@ -1585,7 +1642,8 @@ export function sendChat(dataDir: string, params: Data): Data {
     groupId,
     runId,
     mode,
-    requirement: content,
+    requirement: effectiveRequirement,
+    images,
     targets,
     workspacePath: String(group.workspacePath ?? ""),
     secrets,

@@ -212,6 +212,7 @@ export function ensureSchema(db: DatabaseSync): void {
       status TEXT NOT NULL DEFAULT 'sent',
       error TEXT NOT NULL DEFAULT '',
       model_used TEXT NOT NULL DEFAULT '',
+      images_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -264,6 +265,12 @@ export function ensureSchema(db: DatabaseSync): void {
   if (!directCols.has("pinned")) {
     db.exec(
       "ALTER TABLE direct_threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+    );
+  }
+  const directMsgCols = getTableColumns(db, "direct_messages");
+  if (!directMsgCols.has("images_json")) {
+    db.exec(
+      "ALTER TABLE direct_messages ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'",
     );
   }
 }

@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Copy,
   Eraser,
+  ImagePlus,
   Menu,
   PanelLeft,
   RefreshCw,
@@ -13,11 +14,18 @@ import {
   SlidersHorizontal,
   Square,
   Trash2,
+  X,
 } from "lucide-react";
 import { formatTime } from "./chatUtils";
+import {
+  extractImageFilesFromClipboard,
+  processImageFile,
+  type ImageAttachment,
+} from "./imageAttachments";
 import { MarkdownView } from "./MarkdownView";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
 import type { DirectMessage, DirectThread } from "./model";
+import { ModelSelector } from "./ModelSelector";
 import { DEFAULT_USER_PROFILE, type UserProfile } from "./userProfile";
 
 function ReasoningBlock({ text, streaming }: { text: string; streaming: boolean }) {
@@ -71,10 +79,29 @@ export function DirectChat({
   const [titleDraft, setTitleDraft] = useState(thread.title);
   const [copiedId, setCopiedId] = useState("");
   const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const [images, setImages] = useState<ImageAttachment[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState("");
 
   const feedRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const nearBottomRef = useRef(true);
+
+  const addImageFiles = async (files: File[]) => {
+    for (const file of files) {
+      if (images.length >= 4) {
+        onNotify("单条消息最多附加 4 张图片");
+        break;
+      }
+      try {
+        const processed = await processImageFile(file);
+        setImages((prev) => (prev.length >= 4 ? prev : [...prev, processed]));
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : "图片处理失败");
+      }
+    }
+  };
 
   const refresh = useCallback(async () => {
     try {
@@ -131,11 +158,17 @@ export function DirectChat({
 
   const handleSend = async () => {
     const content = input.trim();
-    if (!content || sending || streaming) return;
+    if ((!content && images.length === 0) || sending || streaming) return;
+    const currentImages = images;
     setSending(true);
     try {
-      await window.relay.directSend({ threadId: thread.id, content });
+      await window.relay.directSend({
+        threadId: thread.id,
+        content,
+        images: currentImages.map((img) => img.dataUrl),
+      });
       setInput("");
+      setImages([]);
       nearBottomRef.current = true;
       setStreaming(true);
       await refresh();
@@ -268,20 +301,6 @@ export function DirectChat({
           </div>
 
           <div className="gc-head-right no-drag">
-            {modelOptions.length > 0 && (
-              <select
-                className="dm-model-select"
-                aria-label="切换模型"
-                value={thread.model || modelOptions[0]}
-                onChange={(e) => void handleModelChange(e.target.value)}
-              >
-                {modelOptions.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            )}
             <button
               type="button"
               className={`icon-btn-subtle ${showSettings ? "active" : ""}`.trim()}
@@ -412,7 +431,24 @@ export function DirectChat({
                           <span className="msg-time">{formatTime(msg.createdAt)}</span>
                         </div>
                         <div className="user-bubble">
-                          <div className="msg-body-text">{msg.content}</div>
+                          {msg.images && msg.images.length > 0 && (
+                            <div className="msg-image-grid">
+                              {msg.images.map((src, i) => (
+                                <button
+                                  key={`${msg.id}-img-${i}`}
+                                  type="button"
+                                  className="msg-image-thumb"
+                                  aria-label={`预览图片 ${i + 1}`}
+                                  onClick={() => setLightboxUrl(src)}
+                                >
+                                  <img src={src} alt={`附件图片 ${i + 1}`} />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {msg.content && (
+                            <div className="msg-body-text">{msg.content}</div>
+                          )}
                         </div>
                       </div>
                       <MemberAvatar
@@ -516,13 +552,53 @@ export function DirectChat({
 
         <footer className="chat-footer">
           <div className="composer-wrap">
-            <div className="composer-card">
+            <div
+              className={`composer-card ${dragOver ? "drag-over" : ""}`.trim()}
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes("Files")) {
+                  e.preventDefault();
+                  setDragOver(true);
+                }
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                const dropped = extractImageFilesFromClipboard(e.dataTransfer);
+                if (dropped.length > 0) void addImageFiles(dropped);
+              }}
+            >
+              {images.length > 0 && (
+                <div className="composer-image-strip" aria-label="待发送图片">
+                  {images.map((img) => (
+                    <div key={img.id} className="composer-image-thumb">
+                      <img src={img.dataUrl} alt={img.name} />
+                      <button
+                        type="button"
+                        aria-label={`移除图片 ${img.name}`}
+                        onClick={() =>
+                          setImages((prev) => prev.filter((item) => item.id !== img.id))
+                        }
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
               <textarea
                 ref={textareaRef}
                 rows={2}
                 aria-label="私聊消息"
-                placeholder={`发送消息给 ${thread.agentName || "AI"}…`}
+                placeholder={`发送消息给 ${thread.agentName || "AI"}，支持粘贴或拖入图片…`}
                 value={input}
+                onPaste={(e) => {
+                  const pasted = extractImageFilesFromClipboard(e.clipboardData);
+                  if (pasted.length > 0) {
+                    e.preventDefault();
+                    void addImageFiles(pasted);
+                  }
+                }}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (
@@ -537,8 +613,42 @@ export function DirectChat({
               />
               <div className="composer-toolbar">
                 <div className="composer-tools-left">
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    hidden
+                    multiple
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files ?? []);
+                      e.target.value = "";
+                      void addImageFiles(files);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="composer-tool-btn"
+                    title="附加图片（支持粘贴或拖拽，≤ 5 MB）"
+                    aria-label="附加图片"
+                    onClick={() => imageInputRef.current?.click()}
+                  >
+                    <ImagePlus size={17} />
+                  </button>
+                  {modelOptions.length > 0 && (
+                    <>
+                      <span className="toolbar-divider" aria-hidden="true" />
+                      <ModelSelector
+                        models={modelOptions}
+                        value={thread.model || modelOptions[0]!}
+                        providerEndpoint={thread.agentEndpoint}
+                        providerName={thread.agentName}
+                        disabled={streaming}
+                        onChange={(m) => void handleModelChange(m)}
+                      />
+                    </>
+                  )}
                   <span className="dm-hint-pill">
-                    普通对话 · 保留最近 {thread.contextLimit} 轮
+                    保留 {thread.contextLimit} 轮
                   </span>
                 </div>
                 <div className="composer-tools-right">
@@ -557,7 +667,7 @@ export function DirectChat({
                     type="button"
                     className="send-btn"
                     aria-label="发送消息"
-                    disabled={!input.trim() || sending || streaming}
+                    disabled={(!input.trim() && images.length === 0) || sending || streaming}
                     onClick={() => void handleSend()}
                   >
                     <Send size={15} />
@@ -568,6 +678,30 @@ export function DirectChat({
           </div>
         </footer>
       </div>
+
+      {lightboxUrl && (
+        <div
+          className="image-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label="图片预览"
+          onClick={() => setLightboxUrl("")}
+        >
+          <button
+            type="button"
+            className="lightbox-close"
+            aria-label="关闭图片预览"
+            onClick={() => setLightboxUrl("")}
+          >
+            <X size={20} />
+          </button>
+          <img
+            src={lightboxUrl}
+            alt="预览大图"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
     </div>
   );
 }
