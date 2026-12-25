@@ -138,11 +138,7 @@ export function AppSidebar({
 }) {
   return (
     <aside className="nav">
-      <div className="brand drag">
-        <div className="brand-left">
-          <i className="mark" aria-hidden="true" />
-          <h1>Relay</h1>
-        </div>
+      <div className="sidebar-chrome drag">
         <div className="brand-actions no-drag">
           {onToggleSidebar && (
             <button
@@ -152,7 +148,7 @@ export function AppSidebar({
               aria-label="隐藏侧边栏"
               onClick={onToggleSidebar}
             >
-              <PanelLeft size={17} />
+              <PanelLeft size={16} />
             </button>
           )}
           {onCloseMobile && (
@@ -165,6 +161,12 @@ export function AppSidebar({
               <X size={16} />
             </button>
           )}
+        </div>
+      </div>
+      <div className="brand drag">
+        <div className="brand-left">
+          <i className="mark" aria-hidden="true" />
+          <h1>Relay</h1>
         </div>
       </div>
 

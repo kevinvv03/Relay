@@ -239,18 +239,26 @@ button {
   padding: 0;
 }
 
+.sidebar-chrome {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 36px;
+  padding: 6px 10px 0 80px;
+}
+
 .brand {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 40px 12px 14px 14px;
+  padding: 2px 12px 12px 14px;
   gap: 8px;
 }
 
 .brand-left {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 7px;
 }
 
 .brand-actions {
@@ -260,19 +268,20 @@ button {
 }
 
 .mark {
-  width: 38px;
-  height: 38px;
+  width: 22px;
+  height: 22px;
   flex: none;
   display: inline-block;
-  border-radius: 10px;
+  border-radius: 6px;
   background: url("./assets/relay-icon.png") center / cover no-repeat;
-  box-shadow: 0 2px 8px rgba(112, 87, 245, 0.16);
+  filter: grayscale(0.35) contrast(1.04);
+  opacity: 0.92;
 }
 
 .brand h1 {
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: -0.3px;
+  font-size: 15.5px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
   line-height: 1.1;
   color: var(--text-primary);
 }
