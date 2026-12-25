@@ -92,11 +92,8 @@ export function RemoteControlPanel({
     <div className="settings-section">
       <div className="settings-card">
         <div className="settings-card-copy">
-          <b>手机远程控制（默认关闭）</b>
-          <small>
-            允许已配对的 Relay 手机端查看群聊并发送控制指令（暂停、终止、验收）。
-            桌面端保存的 API Key 永不会通过远程接口泄露。
-          </small>
+          <b>手机远程控制</b>
+          <small>在手机上查看并控制当前群聊</small>
         </div>
         <button
           type="button"
@@ -110,43 +107,41 @@ export function RemoteControlPanel({
       </div>
 
       <div className="warning-banner" style={{ width: "100%" }}>
-        当前远程接口使用明文 HTTP（无 TLS）。仅建议在可信局域网内临时使用；
-        公网或共享 Wi-Fi 请优先配合 Tailscale、WireGuard 或 SSH 隧道访问。
+        未加密连接，仅建议在可信 Wi-Fi 下使用。
       </div>
 
       {!status?.enabled && (
         <>
           <div className="settings-card">
             <div className="settings-card-copy">
-              <b>允许局域网设备访问</b>
-              <small>
-                关闭时仅监听 127.0.0.1（推荐配合 SSH 隧道 / Tailscale）；开启后手机可在同一局域网连接
-                {status?.lanIps?.length ? `（${status.lanIps.join(" / ")}）` : ""}
-              </small>
+              <b>允许局域网连接</b>
+              <small>开启后同一 Wi-Fi 下的手机可配对</small>
             </div>
-            <input
-              type="checkbox"
-              aria-label="允许局域网设备访问"
-              checked={allowLan}
-              onChange={(e) => setAllowLan(e.target.checked)}
-              style={{ width: 18, height: 18 }}
-            />
+            <label className="toggle-switch">
+              <input
+                type="checkbox"
+                aria-label="允许局域网连接"
+                checked={allowLan}
+                onChange={(e) => setAllowLan(e.target.checked)}
+              />
+              <span className="toggle-track" />
+            </label>
           </div>
 
           <div className="settings-card">
             <div className="settings-card-copy">
-              <b>允许手机端发起写代码任务（默认关闭）</b>
-              <small>
-                关闭时手机端仅可发送普通对话或只读审查；开启后允许触发 <code>repair_review</code> 修改本地工作区。
-              </small>
+              <b>允许修改本地代码</b>
+              <small>开启后手机端可发起修复与团队任务</small>
             </div>
-            <input
-              type="checkbox"
-              aria-label="允许手机端发起写代码任务"
-              checked={allowRemoteWrite}
-              onChange={(e) => setAllowRemoteWrite(e.target.checked)}
-              style={{ width: 18, height: 18 }}
-            />
+            <label className="toggle-switch">
+              <input
+                type="checkbox"
+                aria-label="允许修改本地代码"
+                checked={allowRemoteWrite}
+                onChange={(e) => setAllowRemoteWrite(e.target.checked)}
+              />
+              <span className="toggle-track" />
+            </label>
           </div>
         </>
       )}
@@ -155,21 +150,20 @@ export function RemoteControlPanel({
         <>
           <div className="settings-card column">
             <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
-              <b>连接地址（{status.allowRemoteWrite ? "已允许写任务" : "仅只读/对话"}）</b>
+              <b>连接地址（{status.allowRemoteWrite ? "允许改代码" : "仅查看与对话"}）</b>
               <small style={{ fontFamily: "var(--font-mono)" }}>{status.url}</small>
             </div>
             {status.host === "0.0.0.0" && status.lanIps.length > 1 && (
-              <small>本机可用地址：{status.lanIps.map((ip) => `http://${ip}:${status.port}`).join(" · ")}</small>
+              <small>可用地址：{status.lanIps.map((ip) => `http://${ip}:${status.port}`).join(" · ")}</small>
             )}
-            <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
-              <small>仅允许白名单 RPC：{status.allowlist.join("、")}</small>
+            <div className="row" style={{ justifyContent: "flex-end", width: "100%" }}>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void generatePairCode()}
               >
                 <KeyRound size={13} />
-                生成一次性配对码
+                生成配对码
               </button>
             </div>
             {status.pendingPair && pairRemainingSec > 0 && (
