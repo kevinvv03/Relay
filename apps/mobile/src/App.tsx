@@ -13,6 +13,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { QrScannerModal } from "./components/QrScannerModal";
 import {
   MOBILE_PROVIDER_PRESETS,
   sendDirectProviderChat,
@@ -71,6 +72,7 @@ export default function App() {
   const [pairCode, setPairCode] = useState("");
   const [deviceName, setDeviceName] = useState("我的手机");
   const [pairBusy, setPairBusy] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   // Direct API chat state
   const [selectedProviderId, setSelectedProviderId] = useState("");
@@ -181,6 +183,50 @@ export default function App() {
       pollSeqRef.current += 1;
     };
   }, [host, activeGroup?.id, tab, refreshActiveChat]);
+
+  const handleScannedQr = async (raw: string) => {
+    setScannerOpen(false);
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("relay://pair?")) {
+      setPairBusy(true);
+      try {
+        const paired = pairWithTunnelUri({ uri: trimmed, deviceName });
+        await savePairedHost(paired);
+        setHost(paired);
+        setPairUri("");
+        notify("扫码成功，已建立端到端加密连接");
+        setTab("remote");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "无效的配对二维码");
+      } finally {
+        setPairBusy(false);
+      }
+      return;
+    }
+    try {
+      const obj = JSON.parse(trimmed) as { url?: string; code?: string };
+      if (obj.url && obj.code) {
+        setPairMode("lan");
+        setPairUrl(obj.url);
+        setPairCode(obj.code);
+        setPairBusy(true);
+        const paired = await pairWithDesktop({
+          url: obj.url,
+          code: obj.code,
+          deviceName,
+        });
+        await savePairedHost(paired);
+        setHost(paired);
+        setPairCode("");
+        notify("扫码成功，已连接局域网桌面端");
+        setTab("remote");
+        return;
+      }
+    } catch {
+      /* fall through to invalid notice */
+    }
+    notify("未识别到有效的 Relay 配对二维码");
+  };
 
   const handlePair = async () => {
     if (pairBusy) return;
@@ -382,8 +428,17 @@ export default function App() {
                 {pairMode === "cloud" ? (
                   <>
                     <Text style={styles.hint}>
-                      在桌面端「设置 → 手机远程控制 → 添加」中复制配对链接粘贴到这里，端到端加密连接。
+                      打开桌面端「设置 → 手机远程控制 → 添加」，扫码或粘贴配对链接即可全球加密连接。
                     </Text>
+                    {Platform.OS !== "web" && (
+                      <Pressable
+                        style={styles.smallBtn}
+                        disabled={pairBusy}
+                        onPress={() => setScannerOpen(true)}
+                      >
+                        <Text style={styles.smallBtnText}>扫码连接</Text>
+                      </Pressable>
+                    )}
                     <TextInput
                       style={styles.input}
                       value={pairUri}
@@ -770,6 +825,11 @@ export default function App() {
           ))}
         </View>
       </KeyboardAvoidingView>
+      <QrScannerModal
+        visible={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScanned={(data) => void handleScannedQr(data)}
+      />
     </SafeAreaView>
   );
 }

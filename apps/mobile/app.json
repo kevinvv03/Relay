@@ -6,6 +6,14 @@
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "scheme": "relay",
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Relay to scan the pairing QR code shown on your desktop."
+        }
+      ]
+    ],
     "splash": {
       "backgroundColor": "#FFFFFF"
     },
