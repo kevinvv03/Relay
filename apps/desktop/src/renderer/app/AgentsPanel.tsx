@@ -582,42 +582,60 @@ export function AgentsPanel({
             </div>
           ) : (
             agents.map((agent) => {
+              const displayName = cleanAgentName(agent.name);
               const modelCount = agent.models?.length ?? (agent.model ? 1 : 0);
+              const isApi = agent.kind === "openai_compat";
+              const isAvailable = agent.status === "available";
+              const statusText =
+                agent.status === "available"
+                  ? "可用"
+                  : agent.status === "needs_login"
+                    ? "需登录"
+                    : agent.status === "unavailable"
+                      ? "不可用"
+                      : "未验证";
+              const summary = isApi
+                ? [
+                    agent.protocol === "anthropic_messages"
+                      ? "Anthropic 兼容"
+                      : "OpenAI 兼容",
+                    modelCount > 0
+                      ? `${agent.model || agent.models?.[0]}${modelCount > 1 ? ` 等 ${modelCount} 个模型` : ""}`
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : "";
               return (
-                <div className="agent-card" key={agent.id}>
-                  <AgentIcon
-                    kind={agent.kind}
-                    iconDataUrl={agent.iconDataUrl}
-                    name={agent.name}
-                    endpoint={agent.endpoint}
-                  />
-                  <div className="agent-card-body">
-                    <div className="row">
-                      <b>{agent.name}</b>
-                      <span className="pill">
-                        {agent.kind === "openai_compat"
-                          ? agent.protocol === "anthropic_messages"
-                            ? "Anthropic 兼容"
-                            : "OpenAI 兼容"
-                          : agentKindLabels[agent.kind]}
-                      </span>
-                      <AgentStatusBadge status={agent.status} />
+                <div
+                  className="detect-row"
+                  key={agent.id}
+                  title={agent.endpoint}
+                >
+                  <div className="detect-col-main">
+                    <AgentIcon
+                      kind={agent.kind}
+                      iconDataUrl={agent.iconDataUrl}
+                      name={displayName}
+                      endpoint={agent.endpoint}
+                    />
+                    <div className="detect-info">
+                      <b>{displayName}</b>
+                      {summary && <small>{summary}</small>}
                     </div>
-                    <small>
-                      {agent.endpoint}
-                      {modelCount > 0
-                        ? ` · ${agent.model || agent.models?.[0]}${modelCount > 1 ? ` 等 ${modelCount} 个模型` : ""}`
-                        : ""}
-                      {agent.hasSecret ? " · 已加密密钥" : ""}
-                    </small>
                   </div>
-                  <div className="actions nowrap">
+                  <div className="detect-col-status">
+                    <span className={`detect-dot ${isAvailable ? "ok" : "off"}`} />
+                    <span>{statusText}</span>
+                  </div>
+                  <div className="detect-col-action">
                     <button disabled={busy} onClick={() => void onTest(agent.id)}>
                       测试
                     </button>
                     <button
-                      className="danger"
-                      aria-label={`移除 ${agent.name}`}
+                      className="icon-trash-subtle"
+                      aria-label={`移除 ${displayName}`}
+                      title={`移除 ${displayName}`}
                       disabled={busy}
                       onClick={() => void onRemove(agent.id)}
                     >

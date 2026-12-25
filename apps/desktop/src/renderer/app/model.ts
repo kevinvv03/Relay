@@ -87,13 +87,13 @@ export interface RemoteBridgeStatus {
 export type RoleAccessMode = "read_only" | "workspace_write";
 
 export const agentKindLabels: Record<AgentKind, string> = {
-  codex_desktop: "Codex 原生应用",
+  codex_desktop: "Codex",
   codex_cli: "Codex CLI",
-  antigravity_desktop: "Antigravity 原生应用",
+  antigravity_desktop: "Antigravity",
   antigravity_cli: "Antigravity CLI",
-  zcode_desktop: "ZCode 原生应用",
+  zcode_desktop: "ZCode",
   zcode_cli: "ZCode CLI",
-  deepseek_desktop: "DeepSeek Harness 原生应用",
+  deepseek_desktop: "DeepSeek Harness",
   deepseek_cli: "DeepSeek Harness CLI",
   openai_compat: "OpenAI 兼容 API",
 };
