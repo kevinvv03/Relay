@@ -175,6 +175,33 @@ function AgentIcon({
   );
 }
 
+function cleanAgentName(name: string): string {
+  return name.replace(/\s*原生应用\s*$/, "").trim() || name;
+}
+
+function formatDetectDetail(detail: string): string {
+  const raw = detail.trim();
+  if (!raw) return "";
+  if (raw.startsWith("未在 PATH 找到 ")) {
+    return `未安装 ${raw.slice("未在 PATH 找到 ".length).trim()}`;
+  }
+  const verMatch = raw.match(/\b(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?)\b/);
+  const version = verMatch?.[1] ?? "";
+  if (/Logged in using ChatGPT/i.test(raw)) {
+    return version ? `${version} · 已登录 ChatGPT` : "已登录 ChatGPT";
+  }
+  if (/官方托管 App Server 已连接/.test(raw)) {
+    return version ? `${version} · 运行中` : "运行中";
+  }
+  if (/未验证登录状态/.test(raw)) {
+    return version ? `${version} · 未验证登录` : "未验证登录";
+  }
+  if (/Sidecar agentapi 就绪/.test(raw)) {
+    return version || "就绪";
+  }
+  return version || raw.replace(/[()（）]/g, " ").replace(/\s+/g, " ").trim();
+}
+
 export function AgentsPanel({
   agents,
   detected,
@@ -388,13 +415,13 @@ export function AgentsPanel({
                 }}
               >
                 <option value="openai_compat">API Key / 自定义中转</option>
-                <option value="codex_desktop">Codex 原生应用</option>
+                <option value="codex_desktop">Codex</option>
                 <option value="codex_cli">Codex CLI</option>
-                <option value="antigravity_desktop">Antigravity 原生应用</option>
+                <option value="antigravity_desktop">Antigravity</option>
                 <option value="antigravity_cli">Antigravity CLI</option>
-                <option value="zcode_desktop">ZCode 原生应用</option>
+                <option value="zcode_desktop">ZCode</option>
                 <option value="zcode_cli">ZCode CLI</option>
-                <option value="deepseek_desktop">DeepSeek Harness 原生应用</option>
+                <option value="deepseek_desktop">DeepSeek Harness</option>
                 <option value="deepseek_cli">DeepSeek Harness CLI</option>
               </select>
             </label>
@@ -604,89 +631,119 @@ export function AgentsPanel({
         </div>
       )}
 
-      {tab === "detect" && (
-        <div className="detected-list">
-          {detected.length === 0 ? (
-            <div className="empty-box">
-              <small>点击「重新检测」扫描本机</small>
-            </div>
-          ) : (
-            detected.map((item) => {
-              const exists = agents.some((a) => a.kind === item.kind);
-              return (
-                <div className="agent-card" key={item.kind}>
-                  <AgentIcon
-                    kind={item.kind}
-                    iconDataUrl={item.iconDataUrl}
-                    name={item.name}
-                    endpoint={item.endpoint}
-                  />
-                  <div className="agent-card-body">
-                    <div className="row">
-                      <b>{item.name}</b>
-                      <span className="pill">
-                        {item.mode === "native" ? "原生应用" : "CLI"}
-                      </span>
-                      <AgentStatusBadge status={item.status} />
-                      {item.compatibility && (
-                        <span
-                          className={"compat-pill " + item.compatibility.level}
-                          title={item.compatibility.note || ""}
-                        >
-                          {item.compatibility.level === "verified"
-                            ? "已验证"
-                            : item.compatibility.level === "observed"
-                              ? "已观测"
-                              : item.compatibility.level === "blocked"
-                                ? "不兼容"
-                                : "未验证版本"}
-                        </span>
-                      )}
-                    </div>
-                    <small>{item.detail}</small>
-                  </div>
-                  <div className="actions">
-                    {item.kind === "codex_desktop" &&
-                      item.status !== "available" &&
-                      item.diagnostics?.canStartDaemon &&
-                      onStartCodexDaemon && (
-                        <button
-                          disabled={busy}
-                          onClick={() => void onStartCodexDaemon()}
-                        >
-                          启动 Daemon
-                        </button>
-                      )}
-                    <button
-                      className={
-                        exists
-                          ? "detect-btn joined"
-                          : item.status === "available"
-                            ? "detect-btn ready"
-                            : "detect-btn pending"
-                      }
-                      disabled={busy || item.status !== "available" || exists}
-                      onClick={() =>
-                        void onSave({
-                          name: item.name,
-                          kind: item.kind,
-                          endpoint: item.endpoint,
-                        })
-                      }
-                    >
-                      {exists
-                        ? "已接入"
-                        : item.status === "available"
-                          ? "接入"
-                          : "未就绪"}
-                    </button>
-                  </div>
+      {tab === "detect" && (() => {
+        const joinedItems = detected.filter((item) =>
+          agents.some((a) => a.kind === item.kind),
+        );
+        const readyItems = detected.filter(
+          (item) =>
+            !agents.some((a) => a.kind === item.kind) &&
+            item.status === "available",
+        );
+        const missingItems = detected.filter(
+          (item) =>
+            !agents.some((a) => a.kind === item.kind) &&
+            item.status !== "available",
+        );
+
+        const renderDetectRow = (item: DetectedAgent) => {
+          const exists = agents.some((a) => a.kind === item.kind);
+          const displayName = cleanAgentName(item.name);
+          const shortDetail = formatDetectDetail(item.detail);
+          const isAvailable = item.status === "available";
+          return (
+            <div
+              className={`detect-row ${!isAvailable && !exists ? "is-missing" : ""}`.trim()}
+              key={item.kind}
+            >
+              <div className="detect-col-main">
+                <AgentIcon
+                  kind={item.kind}
+                  iconDataUrl={item.iconDataUrl}
+                  name={displayName}
+                  endpoint={item.endpoint}
+                />
+                <div className="detect-info">
+                  <b>{displayName}</b>
+                  {shortDetail && <small>{shortDetail}</small>}
                 </div>
-              );
-            })
-          )}
-        </div>
-      )}
+              </div>
+              <div className="detect-col-status">
+                <span className={`detect-dot ${isAvailable ? "ok" : "off"}`} />
+                <span>{isAvailable ? "可用" : "未安装"}</span>
+              </div>
+              <div className="detect-col-action">
+                {item.kind === "codex_desktop" &&
+                  !isAvailable &&
+                  item.diagnostics?.canStartDaemon &&
+                  onStartCodexDaemon && (
+                    <button
+                      className="detect-btn pending"
+                      disabled={busy}
+                      onClick={() => void onStartCodexDaemon()}
+                    >
+                      启动
+                    </button>
+                  )}
+                <button
+                  className={
+                    exists
+                      ? "detect-btn joined"
+                      : isAvailable
+                        ? "detect-btn ready"
+                        : "detect-btn pending"
+                  }
+                  disabled={busy || !isAvailable || exists}
+                  onClick={() =>
+                    void onSave({
+                      name: displayName,
+                      kind: item.kind,
+                      endpoint: item.endpoint,
+                    })
+                  }
+                >
+                  {exists ? "已接入" : isAvailable ? "接入" : "未就绪"}
+                </button>
+              </div>
+            </div>
+          );
+        };
+
+        return (
+          <div className="detected-list">
+            {detected.length === 0 ? (
+              <div className="empty-box">
+                <small>点击「重新检测」扫描本机</small>
+              </div>
+            ) : (
+              <>
+                {joinedItems.length > 0 && (
+                  <div className="detect-group">
+                    <div className="detect-group-label">已接入 · {joinedItems.length}</div>
+                    {joinedItems.map(renderDetectRow)}
+                  </div>
+                )}
+                {readyItems.length > 0 && (
+                  <div className="detect-group">
+                    <div className="detect-group-label">可接入 · {readyItems.length}</div>
+                    {readyItems.map(renderDetectRow)}
+                  </div>
+                )}
+                {missingItems.length > 0 && (
+                  <details className="detect-group-collapse">
+                    <summary className="detect-group-label">
+                      未检测到 · {missingItems.length}
+                    </summary>
+                    <div className="detect-group">
+                      {missingItems.map(renderDetectRow)}
+                    </div>
+                  </details>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }
