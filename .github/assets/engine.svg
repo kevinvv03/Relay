@@ -1,43 +1,130 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 414" role="img" aria-labelledby="title desc">
-  <title id="title">Relay 本地工作区与规划中的 AI 接力</title>
-  <desc id="desc">桌面端通过本机管道访问 Python 服务，服务负责检查和版本管理，将任务存入 SQLite。群聊调度、外部执行和手机审批尚未接入。</desc>
-  <style>
-    text { font: 17px -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #494961 }
-    .label { font-size: 16px; font-weight: 600; letter-spacing: 1px; fill: #583ac7 }
-    .name { font-size: 22px; font-weight: 650; fill: #201d39 }
-    .card { fill: #fff; stroke: #d9d9eb; stroke-width: 1.5 }
-    .flow { stroke: #674add; stroke-width: 2.5; fill: none; stroke-linejoin: round; stroke-linecap: round }
-  </style>
-  <rect width="960" height="414" rx="22" fill="#f6f6fd"/>
-  <circle cx="38" cy="36" r="6" fill="#674add"/>
-  <text x="54" y="42" class="label">桌面预览版 · 本机运行</text>
-  <rect x="28" y="66" width="230" height="180" rx="15" class="card"/>
-  <rect x="340" y="66" width="280" height="180" rx="15" fill="#ede9ff" stroke="#a08af2" stroke-width="1.5"/>
-  <rect x="702" y="66" width="230" height="180" rx="15" class="card"/>
-  <g class="flow">
-    <rect x="126" y="89" width="34" height="25" rx="4"/>
-    <path d="M143 115v6m-9 0h18 M474 89l-13 15 13 15m12-30 13 15-13 15"/>
-    <ellipse cx="817" cy="95" rx="16" ry="6"/>
-    <path d="M801 95v20c0 8 32 8 32 0V95m-32 10c0 8 32 8 32 0"/>
-    <path d="M271 157h56m-49-7-7 7 7 7m42-14 7 7-7 7 M633 157h56m-49-7-7 7 7 7m42-14 7 7-7 7"/>
-  </g>
-  <g text-anchor="middle">
-    <text x="143" y="157" class="name">桌面工作区</text>
-    <text x="143" y="190">Electron · React · TS</text>
-    <text x="143" y="218">导入、对比与验收</text>
-    <text x="299" y="136">管道</text>
-    <text x="480" y="157" class="name">relayd</text>
-    <text x="480" y="190">Python 3.12</text>
-    <text x="480" y="218">副本检查、版本与复核</text>
-    <text x="661" y="136">读写</text>
-    <text x="817" y="157" class="name">本地存储</text>
-    <text x="817" y="190">SQLite</text>
-    <text x="817" y="218">快照、记录与复核依据</text>
-  </g>
-  <rect x="28" y="274" width="904" height="112" rx="15" stroke="#8784a1" stroke-width="1.5" stroke-dasharray="6 5" fill="none"/>
-  <text x="52" y="311" class="label" style="fill:#605e78">规划中 · 尚未接入桌面端</text>
-  <text x="52" y="354">群聊与 @ 点名</text>
-  <text x="268" y="354">策略调度与授权</text>
-  <text x="491" y="354">Code Agent / 模型 API</text>
-  <text x="774" y="354">手机远程审批</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 600" width="1160" height="600" role="img" aria-labelledby="title desc">
+  <title id="title">Relay 运行时分层架构图</title>
+  <desc id="desc">展示 Relay 的四层运行时架构：桌面与移动端客户端、本地 Unix Socket 与 Cloudflare E2EE 云中继通信层、Node.js 24 relayd 调度内核，以及多协议适配器与本地安全存储层。</desc>
+  <defs>
+    <style>
+      text { font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; fill: #18181b; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .h1 { font-size: 20px; font-weight: 700; fill: #18181b; }
+      .sub { font-size: 12.5px; fill: #52525b; }
+      .sec { font-size: 11.5px; font-weight: 700; fill: #3f3f46; letter-spacing: 0.04em; }
+      .t { font-size: 13.5px; font-weight: 700; fill: #18181b; }
+      .b { font-size: 11.5px; fill: #3f3f46; }
+      .s { font-size: 10.5px; fill: #52525b; }
+      .badge { font-size: 10px; font-weight: 700; }
+    </style>
+    <marker id="ap" markerWidth="9" markerHeight="9" refX="7.5" refY="4.5" orient="auto">
+      <path d="M0,1 L8,4.5 L0,8 Z" fill="#6549e9"/>
+    </marker>
+    <marker id="ag" markerWidth="9" markerHeight="9" refX="7.5" refY="4.5" orient="auto">
+      <path d="M0,1 L8,4.5 L0,8 Z" fill="#16a34a"/>
+    </marker>
+    <marker id="az" markerWidth="9" markerHeight="9" refX="7.5" refY="4.5" orient="auto">
+      <path d="M0,1 L8,4.5 L0,8 Z" fill="#71717a"/>
+    </marker>
+    <filter id="sh" x="-4%" y="-6%" width="108%" height="114%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#18181b" flood-opacity="0.05"/>
+    </filter>
+  </defs>
+
+  <rect width="1160" height="600" rx="18" fill="#fbfbfd" stroke="#e4e4e7"/>
+
+  <!-- Header -->
+  <text x="34" y="42" class="h1">Relay 运行时分层架构</text>
+  <text x="34" y="64" class="sub">本地优先桌面核心（Electron + Node.js 24）· 零知识 Cloudflare E2EE 云中继 · 多协议 Agent 解耦接入</text>
+
+  <!-- Layer 1: Clients -->
+  <rect x="28" y="88" width="1104" height="96" rx="14" fill="#ffffff" stroke="#e4e4ef" filter="url(#sh)"/>
+  <text x="46" y="110" class="sec">LAYER 1 · 客户端层（CLIENTS）</text>
+
+  <rect x="46" y="122" width="460" height="48" rx="10" fill="#f4f2ff" stroke="#c4b5fd"/>
+  <text x="64" y="142" class="t">桌面端 · Relay Desktop（Electron + React + TS）</text>
+  <text x="64" y="159" class="s">三栏群聊 · 1v1 私聊 · 图片多模态 · 模型切换 · 本地离线 QR 扫码弹窗</text>
+
+  <rect x="526" y="122" width="586" height="48" rx="10" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="544" y="142" class="t" style="fill:#1e3a8a">移动端 · Relay Mobile（Expo + React Native + Web PWA）</text>
+  <text x="544" y="159" class="s">expo-camera 原生扫码 · @noble/ciphers AES-256-GCM · 远程群控 · 直连 BYOK 私聊</text>
+
+  <!-- Connectors Layer 1 -> Layer 2 -->
+  <line x1="276" y1="170" x2="276" y2="206" stroke="#6549e9" stroke-width="2" marker-end="url(#ap)"/>
+  <line x1="700" y1="170" x2="700" y2="206" stroke="#16a34a" stroke-width="2" marker-end="url(#ag)"/>
+  <line x1="1000" y1="170" x2="1000" y2="206" stroke="#71717a" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#az)"/>
+
+  <!-- Layer 2: Transport & Security -->
+  <rect x="28" y="210" width="1104" height="86" rx="14" fill="#ffffff" stroke="#e4e4ef" filter="url(#sh)"/>
+  <text x="46" y="232" class="sec">LAYER 2 · 安全通信层（TRANSPORT &amp; E2EE）</text>
+
+  <rect x="46" y="242" width="460" height="42" rx="9" fill="#f7f8fa" stroke="#d4d4d8"/>
+  <text x="64" y="260" class="b" style="font-weight:700">私有 Unix Domain Socket（mode 0600）</text>
+  <text x="64" y="275" class="s">JSON-RPC 2.0 · 仅限当前本机用户进程访问 · Electron IPC 白名单桥接</text>
+
+  <rect x="526" y="242" width="380" height="42" rx="9" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="544" y="260" class="b" style="font-weight:700;fill:#166534">Cloudflare 零知识云中继（默认 · 全球可达）</text>
+  <text x="544" y="275" class="s" style="fill:#166534">Workers + SQLite Durable Objects · WSS · 仅转发 AES-256-GCM 密文</text>
+
+  <rect x="920" y="242" width="192" height="42" rx="9" fill="#fffbeb" stroke="#fcd34d"/>
+  <text x="934" y="260" class="b" style="font-weight:700;fill:#92400e">局域网直连（可选）</text>
+  <text x="934" y="275" class="s" style="fill:#92400e">HTTP + 6 位码 · 防爆破限流</text>
+
+  <!-- Connectors Layer 2 -> Layer 3 -->
+  <line x1="276" y1="284" x2="276" y2="318" stroke="#6549e9" stroke-width="2" marker-end="url(#ap)"/>
+  <line x1="716" y1="284" x2="716" y2="318" stroke="#16a34a" stroke-width="2" marker-end="url(#ag)"/>
+  <line x1="1016" y1="284" x2="1016" y2="318" stroke="#71717a" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#az)"/>
+
+  <!-- Layer 3: relayd Kernel -->
+  <rect x="28" y="322" width="1104" height="114" rx="14" fill="#f4f2ff" stroke="#a78bfa" stroke-width="1.5" filter="url(#sh)"/>
+  <text x="46" y="344" class="sec" style="fill:#4c1d95">LAYER 3 · 调度内核 relayd（ELECTRON_RUN_AS_NODE=1 · Node.js 24，零独立 Python 运行时）</text>
+
+  <rect x="46" y="356" width="210" height="64" rx="10" fill="#ffffff" stroke="#c4b5fd"/>
+  <text x="62" y="376" class="t">GoalPipeline</text>
+  <text x="62" y="393" class="s">repair_review / review_once</text>
+  <text x="62" y="408" class="s">ephemeral 独立只读审查闭环</text>
+
+  <rect x="270" y="356" width="210" height="64" rx="10" fill="#ffffff" stroke="#c4b5fd"/>
+  <text x="286" y="376" class="t">TeamPipeline</text>
+  <text x="286" y="393" class="s">Leader 拆解 · 白名单派单(≤6)</text>
+  <text x="286" y="408" class="s">专员隔离执行 · results-only 汇总</text>
+
+  <rect x="494" y="356" width="196" height="64" rx="10" fill="#ffffff" stroke="#c4b5fd"/>
+  <text x="510" y="376" class="t">直聊与角色库</text>
+  <text x="510" y="393" class="s">direct.ts · 6 内置 + 自定义角色</text>
+  <text x="510" y="408" class="s">default / append / override</text>
+
+  <rect x="704" y="356" width="214" height="64" rx="10" fill="#ffffff" stroke="#c4b5fd"/>
+  <text x="720" y="376" class="t">Remote Bridge &amp; 隧道</text>
+  <text x="720" y="393" class="s">relayTunnelClient.ts 出站 WSS</text>
+  <text x="720" y="408" class="s">REMOTE_RPC_ALLOWLIST 门控</text>
+
+  <rect x="932" y="356" width="180" height="64" rx="10" fill="#ffffff" stroke="#c4b5fd"/>
+  <text x="948" y="376" class="t">安全与隔离防护</text>
+  <text x="948" y="393" class="s">control_epoch 控制代次</text>
+  <text x="948" y="408" class="s">git status 只读越界检测</text>
+
+  <!-- Connector Layer 3 -> Layer 4 -->
+  <line x1="400" y1="436" x2="400" y2="468" stroke="#71717a" stroke-width="1.8" marker-end="url(#az)"/>
+  <line x1="940" y1="436" x2="940" y2="468" stroke="#71717a" stroke-width="1.8" marker-end="url(#az)"/>
+
+  <!-- Layer 4: Adapters & Storage -->
+  <rect x="28" y="472" width="1104" height="104" rx="14" fill="#ffffff" stroke="#e4e4ef" filter="url(#sh)"/>
+  <text x="46" y="494" class="sec">LAYER 4 · 多协议适配器（ADAPTERS）与本地持久化（STORAGE）</text>
+
+  <rect x="46" y="506" width="174" height="54" rx="9" fill="#f4f2ff" stroke="#a78bfa"/>
+  <text x="60" y="525" class="b" style="font-weight:700;fill:#4c1d95">acp_stdio（标准）</text>
+  <text x="60" y="542" class="s">initialize 握手 · 权限门禁</text>
+
+  <rect x="232" y="506" width="174" height="54" rx="9" fill="#f7f8fa" stroke="#d4d4d8"/>
+  <text x="246" y="525" class="b" style="font-weight:700">Codex 原生 / CLI</text>
+  <text x="246" y="542" class="s">App Server / exec --json</text>
+
+  <rect x="418" y="506" width="198" height="54" rx="9" fill="#f7f8fa" stroke="#d4d4d8"/>
+  <text x="432" y="525" class="b" style="font-weight:700">Antigravity / ZCode / DSH</text>
+  <text x="432" y="542" class="s">Sidecar / 内置 CLI + 兼容矩阵</text>
+
+  <rect x="628" y="506" width="190" height="54" rx="9" fill="#f7f8fa" stroke="#d4d4d8"/>
+  <text x="642" y="525" class="b" style="font-weight:700">OpenAI / Anthropic SSE</text>
+  <text x="642" y="542" class="s">官方/中转 · 图片 · 思考折叠</text>
+
+  <rect x="832" y="506" width="280" height="54" rx="9" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="846" y="525" class="b" style="font-weight:700;fill:#166534">node:sqlite (WAL) + 安全存储</text>
+  <text x="846" y="542" class="s">group_runs · run_steps · safeStorage / SecureStore</text>
 </svg>
