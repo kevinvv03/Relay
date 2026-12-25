@@ -17,6 +17,10 @@
 </p>
 
 <p align="center">
+  <strong>中文</strong> · <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
   <a href="#界面预览">界面预览</a> ·
   <a href="#功能特性">功能特性</a> ·
   <a href="#支持的-agent">支持的 Agent</a> ·
