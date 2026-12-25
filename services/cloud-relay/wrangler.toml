@@ -1,0 +1,13 @@
+name = "relay-cloud-relay"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+
+[durable_objects]
+bindings = [
+  { name = "RELAY_ROOM", class_name = "RelayRoom" }
+]
+
+# Required for Cloudflare Workers Free Plan (SQLite-backed Durable Objects)
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayRoom"]
