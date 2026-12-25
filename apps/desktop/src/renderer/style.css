@@ -2786,6 +2786,26 @@ dialog.modal::backdrop {
   min-width: 76px;
 }
 
+.icon-trash-subtle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.icon-trash-subtle:hover:not(:disabled) {
+  background: var(--status-danger-bg);
+  border-color: transparent;
+  color: var(--status-danger);
+}
+
 .detect-btn {
   font-weight: 500;
   font-size: 12.5px;
