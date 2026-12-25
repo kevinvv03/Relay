@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.1.0-preview"><img src="https://img.shields.io/badge/release-v0.1.0--preview-6549e9" alt="Release"></a>
+  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-6549e9" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-1f2937" alt="Platform">
   <img src="https://img.shields.io/badge/runtime-Electron%20%2B%20Node.js%2024%20%7C%20Expo-339933" alt="Runtime">
@@ -93,31 +93,43 @@
 
 ## Download & Install
 
-### macOS (Apple Silicon)
+Download the latest prebuilt binaries directly from [Releases (v0.2.0)](https://github.com/kevinvv03/Relay/releases/tag/v0.2.0).
 
-Latest published preview release (GitHub Release):
+### macOS (Apple Silicon)
 
 | File | Size | SHA-256 |
 | :--- | :--- | :--- |
-| [Relay-0.1.0-arm64.dmg][dmg] | 127 MB | `927c8adcd73918ce789f832fe6ea8f2a25885ae865662ff6fca3c17fdfb8e557` |
-| [Relay-0.1.0-arm64.dmg.sha256][sha] | — | Checksum file |
+| [Relay-0.2.0-arm64.dmg][dmg] | 127 MB | `7d5a164862bea3bf5e02a47d5514f4eae5e027347b40ca5f6ca2506d5a8a1751` |
+| [Relay-0.2.0-arm64.dmg.sha256][dmg-sha] | — | DMG checksum file |
+| [Relay-0.2.0-arm64.zip][zip] | 116 MB | `4f9e7deb2ea7185879c1a13ecb793358af594deeec6f80fd11dd97cf6a9360d8` |
+| [Relay-0.2.0-arm64.zip.sha256][zip-sha] | — | ZIP checksum file |
 
-[dmg]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg
-[sha]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg.sha256
+[dmg]: https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-0.2.0-arm64.dmg
+[dmg-sha]: https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-0.2.0-arm64.dmg.sha256
+[zip]: https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-0.2.0-arm64.zip
+[zip-sha]: https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-0.2.0-arm64.zip.sha256
 
-> The current preview build uses ad-hoc signing and is not notarized with an Apple Developer ID. If macOS warns that the developer cannot be verified on first launch, run:
+> The current build uses ad-hoc signing and is not notarized with an Apple Developer ID. If macOS warns that the developer cannot be verified on first launch, run:
 > ```sh
 > xattr -dr com.apple.quarantine /Applications/Relay.app
 > ```
 
-### Android (APK) & Web PWA
+### Android (APK)
 
-- Run **Build Mobile Android APK** (`.github/workflows/mobile-android.yml`) in GitHub Actions to download `relay-mobile-android-debug-apk` (`app-debug.apk`) and `relay-mobile-pwa-web` (static Web PWA bundle).
+| File | Size | SHA-256 |
+| :--- | :--- | :--- |
+| [Relay-Mobile-v0.2.0.apk][apk] | 143 MB | `88a08a3453acf7fa2d2df86d9081c5911ad5d5144aaa4c2d81ad238e93dde875` |
+| [Relay-Mobile-v0.2.0.apk.sha256][apk-sha] | — | APK checksum file |
+
+[apk]: https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-Mobile-v0.2.0.apk
+[apk-sha]: https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-Mobile-v0.2.0.apk.sha256
+
+> Note: This APK is built by GitHub Actions `.github/workflows/mobile-android.yml` (`app-debug.apk` with debug signing; not published on Google Play). For newer development builds, download `relay-mobile-android-debug-apk` and `relay-mobile-pwa-web` from the Actions page.
 
 ### iOS (TestFlight / EAS / PWA)
 
-- Signed `.ipa` builds require an Apple Developer account and macOS / EAS build runner: run `eas init` inside `apps/mobile/` to bind your `projectId`, then run `npx eas build --platform ios --profile preview`.
-- Without signing, host the `relay-mobile-pwa-web` static bundle and use Safari's **Add to Home Screen** on iOS.
+- Signed `.ipa` builds and TestFlight distribution require a paid Apple Developer account and macOS / EAS build runner: run `eas init` inside `apps/mobile/` to bind your `projectId`, then run `npx eas build --platform ios --profile preview`.
+- Without paid signing, host the `relay-mobile-pwa-web` static bundle on Cloudflare Pages (or any static host) and use Safari's **Add to Home Screen** on iOS.
 
 ## Quick Start
 
