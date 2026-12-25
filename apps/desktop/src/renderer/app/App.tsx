@@ -257,7 +257,11 @@ export function App() {
   }, []);
   const updateUserProfile = useCallback((next: UserProfile) => {
     setUserProfile(next);
-    saveUserProfile(next);
+    if (!saveUserProfile(next)) {
+      notify("个人资料保存失败：本地存储不可用或已满");
+    } else {
+      notify("已保存个人资料");
+    }
   }, []);
   const updateAppearance = (patch: Partial<AppearanceSettings>) => {
     setAppearance((prev) => {
@@ -449,6 +453,15 @@ export function App() {
         requestAnimationFrame(() => searchBox.current?.focus());
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+        const target = e.target as HTMLElement | null;
+        const isEditable =
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable);
+        if (isEditable || document.querySelector("dialog[open]")) return;
+        if (window.innerWidth <= 820) return;
         e.preventDefault();
         toggleSidebar();
       }
@@ -485,16 +498,30 @@ export function App() {
         onPickGroup={(g) => pickGroup(g)}
         onPickDirect={(dm) => pickDirect(dm)}
         onPinGroup={(g, pinned) => {
-          void attempt(async () => {
-            await window.relay.pinGroup(g.id, pinned);
-            await loadGroups();
-          });
+          void (async () => {
+            try {
+              const res = await window.relay.pinGroup(g.id, pinned);
+              setActiveGroup((prev) =>
+                prev?.id === g.id ? { ...prev, pinned: Boolean(res.group.pinned) } : prev,
+              );
+              await loadGroups();
+            } catch (e) {
+              notify(String(e).replace(/^.*Error: /, ""));
+            }
+          })();
         }}
         onPinDirect={(dm, pinned) => {
-          void attempt(async () => {
-            await window.relay.pinDirectThread(dm.id, pinned);
-            await loadDirectThreads();
-          });
+          void (async () => {
+            try {
+              const res = await window.relay.pinDirectThread(dm.id, pinned);
+              setActiveDirect((prev) =>
+                prev?.id === dm.id ? { ...prev, pinned: Boolean(res.thread.pinned) } : prev,
+              );
+              await loadDirectThreads();
+            } catch (e) {
+              notify(String(e).replace(/^.*Error: /, ""));
+            }
+          })();
         }}
         onCreateGroup={() => open("group-create")}
         onCreateDirect={() => open("direct-create")}

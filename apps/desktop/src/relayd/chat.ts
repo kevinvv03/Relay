@@ -915,42 +915,86 @@ async function executeMember(opts: {
     const prevSession = opts.ephemeral
       ? ""
       : String(opts.member.sessionId ?? "").trim();
-    const res = await runZcodeTurn({
-      endpoint: String(agent.endpoint),
-      workspacePath: opts.workspacePath,
-      prompt: opts.prompt,
-      systemPrompt: opts.systemPrompt,
-      readOnly: opts.readOnly,
-      sessionId: prevSession || undefined,
-      signal: opts.ctx.controller.signal,
-      timeoutMs: DEFAULT_TIMEOUT_MS,
-      onDelta: opts.onDelta,
-    });
-    if (!opts.ephemeral && res.sessionId && res.sessionId !== prevSession) {
+    const runOnce = (sessionId: string) =>
+      runZcodeTurn({
+        endpoint: String(agent.endpoint),
+        workspacePath: opts.workspacePath,
+        prompt: opts.prompt,
+        systemPrompt: opts.systemPrompt,
+        readOnly: opts.readOnly,
+        sessionId: sessionId || undefined,
+        signal: opts.ctx.controller.signal,
+        idleTimeoutMs: DEFAULT_TIMEOUT_MS,
+        maxTimeoutMs: DEFAULT_MAX_TIMEOUT_MS,
+        onSpawn: (proc) => {
+          opts.ctx.proc = proc;
+        },
+        onDelta: opts.onDelta,
+      });
+    let res = await runOnce(prevSession);
+    if (!res.ok && prevSession && !opts.ctx.controller.signal.aborted) {
+      logWarn(
+        "session.fallback",
+        {
+          runId: opts.runId,
+          memberId: opts.member.id,
+          agentKind: kind,
+          staleSessionId: prevSession,
+          error: res.error,
+        },
+        opts.dataDir,
+      );
+      opts.member.sessionId = "";
+      updateMemberSession(opts.dataDir, String(opts.member.id), "");
+      res = await runOnce("");
+    }
+    if (!opts.ephemeral && res.ok && res.sessionId && res.sessionId !== prevSession) {
       opts.member.sessionId = res.sessionId;
       updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId);
     }
-    return res;
+    return recordFinish(res);
   }
   if (kind === "deepseek_desktop" || kind === "deepseek_cli") {
     const prevSession = opts.ephemeral
       ? ""
       : String(opts.member.sessionId ?? "").trim();
-    const res = await runDeepseekTurn({
-      endpoint: String(agent.endpoint),
-      workspacePath: opts.workspacePath,
-      prompt: opts.prompt,
-      systemPrompt: opts.systemPrompt,
-      sessionId: prevSession || undefined,
-      signal: opts.ctx.controller.signal,
-      timeoutMs: DEFAULT_TIMEOUT_MS,
-      onDelta: opts.onDelta,
-    });
-    if (!opts.ephemeral && res.sessionId && res.sessionId !== prevSession) {
+    const runOnce = (sessionId: string) =>
+      runDeepseekTurn({
+        endpoint: String(agent.endpoint),
+        workspacePath: opts.workspacePath,
+        prompt: opts.prompt,
+        systemPrompt: opts.systemPrompt,
+        sessionId: sessionId || undefined,
+        signal: opts.ctx.controller.signal,
+        idleTimeoutMs: DEFAULT_TIMEOUT_MS,
+        maxTimeoutMs: DEFAULT_MAX_TIMEOUT_MS,
+        onSpawn: (proc) => {
+          opts.ctx.proc = proc;
+        },
+        onDelta: opts.onDelta,
+      });
+    let res = await runOnce(prevSession);
+    if (!res.ok && prevSession && !opts.ctx.controller.signal.aborted) {
+      logWarn(
+        "session.fallback",
+        {
+          runId: opts.runId,
+          memberId: opts.member.id,
+          agentKind: kind,
+          staleSessionId: prevSession,
+          error: res.error,
+        },
+        opts.dataDir,
+      );
+      opts.member.sessionId = "";
+      updateMemberSession(opts.dataDir, String(opts.member.id), "");
+      res = await runOnce("");
+    }
+    if (!opts.ephemeral && res.ok && res.sessionId && res.sessionId !== prevSession) {
       opts.member.sessionId = res.sessionId;
       updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId);
     }
-    return res;
+    return recordFinish(res);
   }
   return callOpenAiCompatibleStream({
     endpoint: String(agent.endpoint),

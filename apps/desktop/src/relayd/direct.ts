@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { iconForKind } from "./agents.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { logError, logInfo } from "./logger.js";
@@ -425,10 +427,16 @@ function startAssistantGeneration(
         reply = res.reply;
         error = res.error;
       } else if (kind === "zcode_desktop" || kind === "zcode_cli") {
-        const latestUser = messages.filter((m) => m.role === "user").pop()?.content ?? "";
+        const directCwd = join(dataDir, "direct-sandbox");
+        mkdirSync(directCwd, { recursive: true });
+        const conversation = messages
+          .filter((m) => m.role === "user" || m.role === "assistant")
+          .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content}`)
+          .join("\n\n");
         const res = await runZcodeTurn({
           endpoint: thread.agent_endpoint || (kind === "zcode_desktop" ? "/Applications/ZCode.app" : "zcode"),
-          prompt: latestUser,
+          workspacePath: directCwd,
+          prompt: conversation || messages.filter((m) => m.role === "user").pop()?.content || "",
           systemPrompt: thread.system_prompt || undefined,
           readOnly: true,
           signal: controller.signal,
@@ -438,12 +446,18 @@ function startAssistantGeneration(
         reply = res.reply;
         error = res.error;
       } else if (kind === "deepseek_desktop" || kind === "deepseek_cli") {
-        const latestUser = messages.filter((m) => m.role === "user").pop()?.content ?? "";
+        const directCwd = join(dataDir, "direct-sandbox");
+        mkdirSync(directCwd, { recursive: true });
+        const conversation = messages
+          .filter((m) => m.role === "user" || m.role === "assistant")
+          .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content}`)
+          .join("\n\n");
         const res = await runDeepseekTurn({
           endpoint:
             thread.agent_endpoint ||
             (kind === "deepseek_desktop" ? "/Applications/DeepSeek Harness.app" : "dsh"),
-          prompt: latestUser,
+          workspacePath: directCwd,
+          prompt: conversation || messages.filter((m) => m.role === "user").pop()?.content || "",
           systemPrompt: thread.system_prompt || undefined,
           signal: controller.signal,
           onDelta: (t) => flushDelta(t, ""),
@@ -576,14 +590,18 @@ export function directDispatch(
   if (method === "direct.update") return { thread: updateDirectThread(dataDir, params) };
   if (method === "direct.pin") {
     const id = validText(params.id, 128).trim();
+    if (typeof params.pinned !== "boolean") {
+      throw new Error("pinned 参数必须为布尔值");
+    }
     const pinned = params.pinned ? 1 : 0;
     withDb(dataDir, (db) => {
       const info = db
-        .prepare("UPDATE direct_threads SET pinned = ?, updated_at = ? WHERE id = ?")
-        .run(pinned, nowIso(), id);
+        .prepare("UPDATE direct_threads SET pinned = ? WHERE id = ?")
+        .run(pinned, id);
       if (info.changes === 0) throw new Error("私聊会话不存在");
     });
-    return { thread: rowToThread(queryThread(dataDir, id)!) };
+    const updated = listDirectThreads(dataDir).find((t) => t.id === id);
+    return { thread: updated ?? rowToThread(queryThread(dataDir, id)!) };
   }
   if (method === "direct.remove") return removeDirectThread(dataDir, params);
   if (method === "direct.clear") return clearDirectThread(dataDir, params);

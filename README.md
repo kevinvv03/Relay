@@ -77,8 +77,9 @@
 
 `apps/mobile/` 提供基于 **Expo + React Native + TypeScript** 的独立移动端应用：
 
-- **远程群聊控制**：通过桌面端「设置 → 手机远程控制」生成 5 分钟有效的 6 位一次性配对码，查看群聊消息、发送 `@` 指令并执行暂停 / 恢复 / 终止 / 验收。
-- **直连 API Key 私聊**：将 DeepSeek / OpenAI / Anthropic / Gemini / Kimi 等密钥通过 `expo-secure-store` 加密保存在手机本地，无需桌面端即可直接对话。
+- **远程群聊控制**：通过桌面端「设置 → 手机远程控制」生成 5 分钟有效、最多尝试 5 次的 6 位一次性配对码（手动输入配对），查看已脱敏的群聊消息、发送普通对话或 `@` 指令并执行暂停 / 恢复 / 终止 / 验收。默认仅允许只读/对话，写代码任务（`repair_review`）需桌面端显式开启。
+- **直连 API Key 私聊**：原生端（iOS / Android）通过 `expo-secure-store` 分条加密保存个人 API Key；Web PWA 版仅保留在当前会话内存中（不写入 `localStorage`），刷新后清除。
+- **传输安全提示**：当前 Remote Bridge 使用明文 HTTP（无 TLS），Android 默认禁用全局明文流量（`usesCleartextTraffic: false`）；建议通过 Tailscale、WireGuard 或 SSH 隧道访问桌面端。
 
 ## 下载与安装
 
@@ -91,11 +92,11 @@
 | [Relay-0.1.0-arm64.dmg][dmg] | 127 MB | `927c8adcd73918ce789f832fe6ea8f2a25885ae865662ff6fca3c17fdfb8e557` |
 | [Relay-0.1.0-arm64.dmg.sha256][sha] | — | 校验文件 |
 
-本地最新集成构建校验（合入 UI 优化、ZCode / DeepSeek Harness 与手机远程控制）：
+本地源码构建校验参考（需自行执行 `make archive-macos` 生成）：
 
 | 文件 | 大小 | SHA-256 |
 | :--- | :--- | :--- |
-| `Relay-0.1.0-arm64.zip` | 116 MB | `d59e87bf572c99c3836bcac05dff6ea1cbbc19e92deb7719bdd4191978c33fce` |
+| `Relay-0.1.0-arm64.zip`（本地构建参考） | 116 MB | `d59e87bf572c99c3836bcac05dff6ea1cbbc19e92deb7719bdd4191978c33fce` |
 
 [dmg]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg
 [sha]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg.sha256
@@ -111,7 +112,7 @@
 
 ### iOS（TestFlight / EAS / PWA）
 
-- 签名 `.ipa` 安装包需要 Apple Developer 账号与 macOS / EAS 构建环境：在 `apps/mobile/` 下执行 `npx eas build --platform ios --profile preview`。
+- 签名 `.ipa` 安装包需要 Apple Developer 账号与 macOS / EAS 构建环境：先在 `apps/mobile/` 下执行 `eas init` 绑定 `projectId`，再运行 `npx eas build --platform ios --profile preview`。
 - 无需签名时，可托管 `relay-mobile-pwa-web` 静态包并通过 iOS Safari「添加到主屏幕」作为 PWA 使用。
 
 ## 快速上手

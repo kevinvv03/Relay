@@ -243,7 +243,7 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 36px 12px 14px 14px;
+  padding: 40px 12px 14px 14px;
   gap: 8px;
 }
 
@@ -395,6 +395,11 @@ kbd {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.conv-item-wrap:hover .conv-item,
+.conv-item-wrap:focus-within .conv-item {
+  padding-right: 36px;
 }
 
 .conv-item-wrap:hover .conv-pin-btn,
@@ -2846,7 +2851,7 @@ select {
   }
   .shell.sidebar-hidden .gc-header,
   .shell.sidebar-hidden .welcome-drag {
-    padding-left: 16px;
+    padding-left: 78px;
   }
   .nav {
     display: none;
@@ -3063,6 +3068,39 @@ select:focus {
 }
 :root[data-theme="dark"] button:hover {
   background-color: #252a3a;
+}
+:root[data-theme="dark"] .conv-item,
+:root[data-theme="dark"] .rp-collapse-toggle,
+:root[data-theme="dark"] .sidebar-section-head .section-plus {
+  background-color: transparent;
+  border-color: transparent;
+}
+:root[data-theme="dark"] .conv-item:hover:not(:disabled) {
+  background-color: var(--bg-surface-hover);
+}
+:root[data-theme="dark"] .conv-item.selected,
+:root[data-theme="dark"] .conv-item.selected:hover:not(:disabled) {
+  background-color: var(--bg-selected);
+}
+:root[data-theme="dark"] .conv-pin-btn {
+  background-color: var(--bg-surface);
+  border-color: transparent;
+  color: var(--text-tertiary);
+}
+:root[data-theme="dark"] .conv-pin-btn:hover:not(:disabled),
+:root[data-theme="dark"] .conv-pin-btn.active {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+}
+:root[data-theme="dark"] .avatar-preset-btn {
+  background-color: transparent;
+  border-color: transparent;
+}
+:root[data-theme="dark"] .avatar-preset-btn.active {
+  border-color: var(--accent);
+}
+:root[data-theme="dark"] .provider-brand-icon {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
 }
 :root[data-theme="dark"] .search {
   background: #1c202d;

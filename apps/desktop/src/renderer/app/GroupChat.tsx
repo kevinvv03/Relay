@@ -328,15 +328,20 @@ export function GroupChat({
 
   const jumpToQuotedMessage = (sender: string, snippet: string) => {
     const clean = snippet.slice(0, 24).trim();
-    const target = [...messages]
-      .reverse()
-      .find(
-        (m) =>
-          (m.memberName === sender ||
-            ((sender === "本地用户" || sender === userProfile.displayName) &&
-              m.senderKind === "user")) &&
-          m.content.includes(clean),
+    const reversed = [...messages].reverse();
+    let target = reversed.find(
+      (m) =>
+        (m.memberName === sender ||
+          ((sender === "本地用户" || sender === userProfile.displayName) &&
+            m.senderKind === "user")) &&
+        m.content.includes(clean),
+    );
+    if (!target && clean) {
+      const userMatches = reversed.filter(
+        (m) => m.senderKind === "user" && m.content.includes(clean),
       );
+      if (userMatches.length === 1) target = userMatches[0];
+    }
     if (!target) return;
     const node = document.getElementById(`msg-${target.id}`);
     if (node) {
@@ -577,7 +582,7 @@ export function GroupChat({
                     <MemberAvatar
                       key={m.id}
                       memberId={m.id}
-                      name={m.displayName}
+                      name={m.agentName || m.displayName}
                       role={m.role}
                       iconDataUrl={m.agentIconDataUrl}
                       kind={m.agentKind}
@@ -718,7 +723,7 @@ export function GroupChat({
                         ) : (
                           <MemberAvatar
                             memberId={msg.memberId}
-                            name={displayName}
+                            name={member?.agentName || displayName}
                             role={msg.role}
                             iconDataUrl={member?.agentIconDataUrl}
                             kind={member?.agentKind}

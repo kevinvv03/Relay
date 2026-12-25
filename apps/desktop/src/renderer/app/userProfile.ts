@@ -16,6 +16,28 @@ export const DEFAULT_USER_PROFILE: UserProfile = {
 };
 
 const STORAGE_KEY = "relay.user_profile.v1";
+const ALLOWED_UPLOAD_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const MAX_STORED_AVATAR_LEN = 256 * 1024;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+export function sanitizeDisplayName(raw: string): string {
+  // Strip colons so user nicknames never break the `> @Name：...` reply quote parser.
+  return raw.replace(/[:：]/g, "").trim().slice(0, 32);
+}
+
+export function isValidAvatarUrl(url: unknown): url is string {
+  if (typeof url !== "string") return false;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > MAX_STORED_AVATAR_LEN) return false;
+  if ((AVATAR_PRESETS as readonly string[]).includes(trimmed)) return true;
+  return SAFE_DATA_IMAGE_RE.test(trimmed);
+}
 
 export function loadUserProfile(): UserProfile {
   try {
@@ -25,36 +47,52 @@ export function loadUserProfile(): UserProfile {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_USER_PROFILE;
     const parsed = JSON.parse(raw) as Partial<UserProfile>;
+    const cleanName =
+      typeof parsed.displayName === "string"
+        ? sanitizeDisplayName(parsed.displayName)
+        : "";
     return {
-      displayName:
-        typeof parsed.displayName === "string" && parsed.displayName.trim()
-          ? parsed.displayName.trim().slice(0, 32)
-          : DEFAULT_USER_PROFILE.displayName,
-      avatarUrl:
-        typeof parsed.avatarUrl === "string" && parsed.avatarUrl.trim()
-          ? parsed.avatarUrl
-          : DEFAULT_USER_PROFILE.avatarUrl,
+      displayName: cleanName || DEFAULT_USER_PROFILE.displayName,
+      avatarUrl: isValidAvatarUrl(parsed.avatarUrl)
+        ? parsed.avatarUrl
+        : DEFAULT_USER_PROFILE.avatarUrl,
     };
   } catch {
     return DEFAULT_USER_PROFILE;
   }
 }
 
-export function saveUserProfile(profile: UserProfile): void {
+export function saveUserProfile(profile: UserProfile): boolean {
   try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
+    if (typeof window === "undefined" || !window.localStorage) {
+      return false;
     }
+    const safe: UserProfile = {
+      displayName:
+        sanitizeDisplayName(profile.displayName) ||
+        DEFAULT_USER_PROFILE.displayName,
+      avatarUrl: isValidAvatarUrl(profile.avatarUrl)
+        ? profile.avatarUrl
+        : DEFAULT_USER_PROFILE.avatarUrl,
+    };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(safe));
+    return true;
   } catch {
-    /* ignore storage quota errors */
+    return false;
   }
 }
 
 /**
- * Downscale a user-selected image file to a crisp 160x160 data URL
- * so it persists reliably in localStorage without bloating storage.
+ * Downscale a validated raster image file to a crisp 160x160 WebP (or PNG fallback)
+ * data URL so transparency is preserved and storage stays compact.
  */
 export async function compressAvatarFile(file: File): Promise<string> {
+  if (!ALLOWED_UPLOAD_TYPES.has(file.type.toLowerCase())) {
+    throw new Error("仅支持 PNG、JPG、WebP 或 GIF 格式的图片");
+  }
+  if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
+    throw new Error("图片大小须在 5 MB 以内");
+  }
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ""));
@@ -67,15 +105,27 @@ export async function compressAvatarFile(file: File): Promise<string> {
     el.onerror = () => reject(new Error("无法解析图片"));
     el.src = rawDataUrl;
   });
+  if (img.width <= 0 || img.height <= 0) {
+    throw new Error("无效的图片尺寸");
+  }
   const canvas = document.createElement("canvas");
   const size = 160;
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return rawDataUrl;
+  if (!ctx) {
+    throw new Error("当前环境无法处理图片缩放");
+  }
   const side = Math.min(img.width, img.height);
   const sx = (img.width - side) / 2;
   const sy = (img.height - side) / 2;
   ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
-  return canvas.toDataURL("image/jpeg", 0.85);
+  let encoded = canvas.toDataURL("image/webp", 0.85);
+  if (!SAFE_DATA_IMAGE_RE.test(encoded)) {
+    encoded = canvas.toDataURL("image/png");
+  }
+  if (!isValidAvatarUrl(encoded)) {
+    throw new Error("压缩后的头像超出存储限制，请换一张更小的图片");
+  }
+  return encoded;
 }

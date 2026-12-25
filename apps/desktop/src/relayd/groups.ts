@@ -166,6 +166,7 @@ export function loadGroupFromDb(db: DatabaseSync, groupId: string): Data {
     session_id: string;
     agent_name: string | null;
     agent_kind: string | null;
+    agent_endpoint: string | null;
     agent_model: string | null;
     agent_status: string | null;
     agent_detail: string | null;
@@ -196,7 +197,7 @@ export function loadGroupFromDb(db: DatabaseSync, groupId: string): Data {
       createdAt: r.created_at,
       agentName: r.agent_name || "未找到连接",
       agentKind: r.agent_kind || "",
-      agentEndpoint: String((r as Record<string, unknown>).agent_endpoint ?? ""),
+      agentEndpoint: r.agent_endpoint || "",
       agentIconDataUrl: r.agent_kind ? iconForKind(r.agent_kind) : "",
       agentModel: r.agent_model || "",
       agentStatus: r.agent_status || "unavailable",
@@ -227,6 +228,9 @@ export function listGroups(dataDir: string): Data[] {
 
 export function setGroupPinned(dataDir: string, params: Data): Data {
   const groupId = validText(params.id, 128).trim();
+  if (typeof params.pinned !== "boolean") {
+    throw new Error("pinned 参数必须为布尔值");
+  }
   const pinned = params.pinned ? 1 : 0;
   return withTx(dataDir, (db) => {
     const info = db

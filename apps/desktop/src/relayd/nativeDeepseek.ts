@@ -1,13 +1,70 @@
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { AgentRunResult } from "./adapters/types.js";
 import type { Data } from "./db.js";
 import { findBinary, readPlistVersion } from "./nativeCodex.js";
 
-const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
-const SESSION_ID_RE = /\b(session-[a-zA-Z0-9_-]{4,})\b/;
+const DEFAULT_IDLE_TIMEOUT_MS = 180_000;
+const DEFAULT_MAX_TIMEOUT_MS = 900_000;
+const MAX_STREAM_BUFFER_BYTES = 2 * 1024 * 1024;
+const SAFE_DSH_SESSION_RE = /^session-[A-Za-z0-9_-]{4,128}$/;
+// Only match explicit session header lines to avoid poisoning sessionId from prose/code.
+const EXPLICIT_SESSION_LINE_RE =
+  /(?:^|\n)\s*(?:session[_\s-]?id|resumed\s+session)\s*[:=]\s*(session-[A-Za-z0-9_-]{4,128})\b/im;
+
+function appendTail(current: string, chunk: string, limit = MAX_STREAM_BUFFER_BYTES): string {
+  const next = current + chunk;
+  return next.length > limit ? next.slice(next.length - limit) : next;
+}
+
+function buildSanitizedEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  // Never leak relayd's own ELECTRON_RUN_AS_NODE=1 into external dsh launcher.
+  delete env.ELECTRON_RUN_AS_NODE;
+  const rawNoProxy = env.NO_PROXY || env.no_proxy || "";
+  const entries = rawNoProxy
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const host of ["127.0.0.1", "localhost"]) {
+    if (!entries.includes(host)) entries.push(host);
+  }
+  const noProxy = entries.join(",");
+  env.NO_PROXY = noProxy;
+  env.no_proxy = noProxy;
+  return env;
+}
+
+function killProcessGroup(proc: ChildProcess, signal: NodeJS.Signals): void {
+  if (!proc.pid) return;
+  try {
+    process.kill(-proc.pid, signal);
+  } catch {
+    try {
+      proc.kill(signal);
+    } catch {
+      /* process already exited */
+    }
+  }
+}
+
+function isExecutableFile(filePath: string): boolean {
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile()) return false;
+    accessSync(filePath, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function extractDeepseekSessionId(output: string): string {
+  const m = output.match(EXPLICIT_SESSION_LINE_RE);
+  return m?.[1] && SAFE_DSH_SESSION_RE.test(m[1]) ? m[1] : "";
+}
 
 export function findDeepseekApp(): { path: string | null; version: string } {
   for (const candidate of [
@@ -23,18 +80,22 @@ export function findDeepseekApp(): { path: string | null; version: string } {
 
 export function resolveDeepseekEmbeddedCli(appPath: string | null): string | null {
   if (!appPath) return null;
-  const launcher = join(appPath, "Contents/Resources/runtime/cli/bin/dsh");
-  return existsSync(launcher) ? launcher : null;
+  const clean = appPath.replace(/\/+$/, "");
+  const launcher = join(clean, "Contents/Resources/runtime/cli/bin/dsh");
+  return isExecutableFile(launcher) ? launcher : null;
 }
 
 export function resolveDeepseekBinary(endpoint: string): string | null {
-  const target = endpoint.trim();
-  if (!target) return null;
+  const target = endpoint.trim().replace(/\/+$/, "");
+  if (!target || target.startsWith("-")) return null;
   if (target.endsWith(".app")) {
     return resolveDeepseekEmbeddedCli(target);
   }
-  if (existsSync(target)) return target;
-  return findBinary(target);
+  if (isAbsolute(target)) {
+    return isExecutableFile(target) ? target : null;
+  }
+  const found = findBinary(target);
+  return found && isExecutableFile(found) ? found : null;
 }
 
 export function probeDeepseekCli(endpoint: string): { status: string; detail: string } {
@@ -46,19 +107,31 @@ export function probeDeepseekCli(endpoint: string): { status: string; detail: st
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
     timeout: 8000,
+    env: buildSanitizedEnv(),
   });
-  const line = (res.stdout || res.stderr || "dsh").trim().split("\n")[0] ?? "dsh";
-  if (res.status !== 0) {
-    return { status: "unavailable", detail: `无法运行：${line}` };
+  if (res.error) {
+    return { status: "unavailable", detail: `无法运行：${res.error.message}` };
   }
-  return { status: "available", detail: `dsh ${line} · 已就绪` };
+  const line = (res.stdout || res.stderr || "").trim().split("\n")[0] ?? "";
+  if (res.status !== 0) {
+    return { status: "unavailable", detail: `无法运行：${line || `退出码 ${res.status}`}` };
+  }
+  return {
+    status: "available",
+    detail: `dsh ${line || "unknown"} · 已检测到（未验证登录状态）`,
+  };
 }
 
 export function inspectDeepseekDesktop(customEndpoint?: string): Data {
-  const { path: appPath, version: appVersion } = findDeepseekApp();
-  const targetApp = customEndpoint?.trim().endsWith(".app")
-    ? customEndpoint.trim()
-    : appPath;
+  const customClean = customEndpoint?.trim().replace(/\/+$/, "") ?? "";
+  const { path: appPath, version: defaultVersion } = findDeepseekApp();
+  const targetApp = customClean.endsWith(".app") ? customClean : appPath;
+  const appVersion =
+    targetApp && targetApp === appPath
+      ? defaultVersion
+      : targetApp && existsSync(targetApp)
+        ? readPlistVersion(targetApp)
+        : "";
   const embeddedCli = resolveDeepseekEmbeddedCli(targetApp);
   const cliProbe = embeddedCli ? probeDeepseekCli(embeddedCli) : null;
 
@@ -73,7 +146,7 @@ export function inspectDeepseekDesktop(customEndpoint?: string): Data {
   if (!targetApp || !existsSync(targetApp)) {
     return {
       status: "unavailable",
-      endpoint: customEndpoint?.trim() || "/Applications/DeepSeek Harness.app",
+      endpoint: customClean || "/Applications/DeepSeek Harness.app",
       detail: "未检测到 DeepSeek Harness.app",
       diagnostics,
     };
@@ -108,13 +181,13 @@ export function buildDeepseekHeadlessArgs(opts: {
   prompt?: string;
 }): string[] {
   const args = ["headless"];
-  if (opts.sessionId && opts.sessionId.trim()) {
+  if (opts.sessionId && SAFE_DSH_SESSION_RE.test(opts.sessionId.trim())) {
     args.push("--session-id", opts.sessionId.trim());
   }
   if (opts.useStdin) {
     args.push("-");
   } else if (opts.prompt) {
-    args.push(opts.prompt);
+    args.push("--", opts.prompt);
   }
   return args;
 }
@@ -126,15 +199,21 @@ export function runDeepseekTurn(opts: {
   systemPrompt?: string;
   sessionId?: string;
   signal: AbortSignal;
+  idleTimeoutMs?: number;
+  maxTimeoutMs?: number;
   timeoutMs?: number;
+  onSpawn?: (proc: ChildProcess | undefined) => void;
   onDelta?: (text: string) => void;
 }): Promise<AgentRunResult> {
+  if (opts.signal.aborted) {
+    return Promise.resolve({ ok: false, reply: "", error: "任务已取消" });
+  }
   const bin = resolveDeepseekBinary(opts.endpoint);
   if (!bin) {
     return Promise.resolve({
       ok: false,
       reply: "",
-      error: `未找到 DeepSeek Harness CLI（dsh）：${opts.endpoint}`,
+      error: `未找到合法的 DeepSeek Harness CLI（dsh）：${opts.endpoint}`,
     });
   }
   const combinedPrompt = opts.systemPrompt?.trim()
@@ -144,57 +223,87 @@ export function runDeepseekTurn(opts: {
     opts.workspacePath && existsSync(opts.workspacePath)
       ? opts.workspacePath
       : undefined;
+  const safeSession =
+    opts.sessionId && SAFE_DSH_SESSION_RE.test(opts.sessionId.trim())
+      ? opts.sessionId.trim()
+      : "";
   const args = buildDeepseekHeadlessArgs({
-    sessionId: opts.sessionId,
+    sessionId: safeSession || undefined,
     useStdin: true,
   });
 
-  return new Promise((resolve) => {
+  const idleMs = opts.idleTimeoutMs ?? opts.timeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const maxMs = opts.maxTimeoutMs ?? Math.max(idleMs, DEFAULT_MAX_TIMEOUT_MS);
+
+  return new Promise((resolvePromise) => {
     let stdout = "";
     let stderr = "";
-    let detectedSessionId = opts.sessionId?.trim() || "";
     let settled = false;
-    let timedOut = false;
+    let timedOutReason = "";
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
 
     const child = spawn(bin, args, {
       cwd,
+      detached: true,
       stdio: ["pipe", "pipe", "pipe"],
+      env: buildSanitizedEnv(),
     });
+    opts.onSpawn?.(child);
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 1500).unref();
-    }, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-    timer.unref();
-
-    const onAbort = () => {
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 1000).unref();
+    const scheduleKill = (reason?: string) => {
+      if (reason && !timedOutReason) timedOutReason = reason;
+      killProcessGroup(child, "SIGTERM");
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          killProcessGroup(child, "SIGKILL");
+        }, 1500);
+        killTimer.unref();
+      }
     };
+
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        scheduleKill(`DeepSeek Harness 空闲超过 ${Math.round(idleMs / 1000)} 秒无输出，已终止`);
+      }, idleMs);
+      idleTimer.unref();
+    };
+    resetIdleTimer();
+
+    const maxTimer = setTimeout(() => {
+      scheduleKill(
+        `DeepSeek Harness 执行超过总时长上限 ${Math.round(maxMs / 1000)} 秒，已终止`,
+      );
+    }, maxMs);
+    maxTimer.unref();
+
+    const onAbort = () => scheduleKill();
     opts.signal.addEventListener("abort", onAbort, { once: true });
 
     const finish = (result: AgentRunResult) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (idleTimer) clearTimeout(idleTimer);
+      clearTimeout(maxTimer);
+      if (killTimer) clearTimeout(killTimer);
       opts.signal.removeEventListener("abort", onAbort);
-      resolve(result);
+      opts.onSpawn?.(undefined);
+      resolvePromise(result);
     };
 
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
-      stdout += chunk;
-      const m = chunk.match(SESSION_ID_RE);
-      if (m?.[1] && !detectedSessionId) detectedSessionId = m[1];
-      opts.onDelta?.(chunk);
+      resetIdleTimer();
+      stdout = appendTail(stdout, chunk);
+      // Pass cumulative stdout to match chat.ts / direct.ts replacement delta contract.
+      opts.onDelta?.(stdout);
     });
 
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (chunk: string) => {
-      stderr += chunk;
-      const m = chunk.match(SESSION_ID_RE);
-      if (m?.[1] && !detectedSessionId) detectedSessionId = m[1];
+      resetIdleTimer();
+      stderr = appendTail(stderr, chunk);
     });
 
     child.on("error", (err) => {
@@ -209,16 +318,18 @@ export function runDeepseekTurn(opts: {
       if (opts.signal.aborted) {
         return finish({ ok: false, reply: stdout.trim(), error: "任务已取消" });
       }
-      if (timedOut) {
-        return finish({ ok: false, reply: stdout.trim(), error: "DeepSeek Harness 执行超时" });
+      if (timedOutReason) {
+        return finish({ ok: false, reply: stdout.trim(), error: timedOutReason });
       }
       const reply = stdout.trim();
+      const detectedSession =
+        extractDeepseekSessionId(stderr) || extractDeepseekSessionId(stdout);
       if (code === 0 && reply) {
         return finish({
           ok: true,
           reply,
           error: "",
-          sessionId: detectedSessionId || undefined,
+          sessionId: detectedSession || safeSession || undefined,
         });
       }
       const errDetail = stderr.trim().split("\n").slice(-5).join("\n");

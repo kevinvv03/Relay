@@ -3,6 +3,7 @@ import { abortAllActiveRuns, recoverStaleRuns } from "./chat.js";
 import { closeAllDatabases } from "./db.js";
 import { abortAllDirectRuns, recoverStaleDirectRuns } from "./direct.js";
 import { initLogger, logInfo } from "./logger.js";
+import { stopAllRemoteBridges } from "./remoteBridge.js";
 import { defaultSocketPath, startUnixServer } from "./server.js";
 
 async function main(): Promise<void> {
@@ -30,7 +31,8 @@ async function main(): Promise<void> {
     try {
       const abortedRuns = abortAllActiveRuns();
       const abortedDirect = abortAllDirectRuns();
-      logInfo("system.shutdown", { abortedRuns, abortedDirect });
+      const stoppedBridges = await stopAllRemoteBridges();
+      logInfo("system.shutdown", { abortedRuns, abortedDirect, stoppedBridges });
       await instance.close();
       closeAllDatabases();
     } finally {

@@ -35,6 +35,7 @@ import {
   AVATAR_PRESETS,
   compressAvatarFile,
   DEFAULT_USER_PROFILE,
+  sanitizeDisplayName,
   type UserProfile,
 } from "./userProfile";
 
@@ -154,11 +155,15 @@ export function SettingsModal({
 
   const commitDisplayName = () => {
     if (!onUpdateUserProfile) return;
-    const clean = nameDraft.trim().slice(0, 32) || DEFAULT_USER_PROFILE.displayName;
+    const clean = sanitizeDisplayName(nameDraft);
+    if (!clean) {
+      setNameDraft(userProfile.displayName);
+      onNotify?.("昵称不能为空（且不能仅含冒号）");
+      return;
+    }
     setNameDraft(clean);
     if (clean !== userProfile.displayName) {
       onUpdateUserProfile({ ...userProfile, displayName: clean });
-      onNotify?.("已更新用户昵称");
     }
   };
 
@@ -167,7 +172,6 @@ export function SettingsModal({
     try {
       const dataUrl = await compressAvatarFile(file);
       onUpdateUserProfile({ ...userProfile, avatarUrl: dataUrl });
-      onNotify?.("已更新用户头像");
     } catch (e) {
       onNotify?.(String(e).replace(/^.*Error: /, ""));
     }
@@ -320,7 +324,6 @@ export function SettingsModal({
                           aria-pressed={active}
                           onClick={() => {
                             onUpdateUserProfile?.({ ...userProfile, avatarUrl: src });
-                            onNotify?.("已更换用户头像");
                           }}
                         >
                           <img src={src} alt={`预设头像 ${idx + 1}`} />

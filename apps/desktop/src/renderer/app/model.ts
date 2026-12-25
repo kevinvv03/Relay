@@ -61,6 +61,23 @@ export type AgentStatus =
   | "error";
 export type AgentRole = string;
 export type PromptMode = "default" | "append" | "override";
+export interface RemoteBridgeStatus {
+  enabled: boolean;
+  host: string;
+  port: number;
+  allowRemoteWrite: boolean;
+  lanIp: string;
+  lanIps: string[];
+  url: string;
+  pendingPair: {
+    code: string;
+    expiresAt: string;
+    attemptsLeft: number;
+    qrPayload: string;
+  } | null;
+  devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt: string }>;
+  allowlist: string[];
+}
 export type RoleAccessMode = "read_only" | "workspace_write";
 
 export const agentKindLabels: Record<AgentKind, string> = {
@@ -439,39 +456,17 @@ declare global {
       }): Promise<{ userMessageId: string; messageId: string; threadId: string }>;
       directRegenerate(threadId: string): Promise<{ messageId: string; threadId: string }>;
       directStop(threadId: string): Promise<{ stopped: boolean; threadId: string }>;
-      remoteStatus(): Promise<{
-        enabled: boolean;
-        host: string;
-        port: number;
-        lanIp: string;
-        url: string;
-        pendingPair: { code: string; expiresAt: string; qrPayload: string } | null;
-        devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt: string }>;
-        allowlist: string[];
-      }>;
-      remoteStart(params: { allowLan?: boolean; port?: number }): Promise<{
-        enabled: boolean;
-        host: string;
-        port: number;
-        lanIp: string;
-        url: string;
-        pendingPair: { code: string; expiresAt: string; qrPayload: string } | null;
-        devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt: string }>;
-        allowlist: string[];
-      }>;
-      remoteStop(): Promise<{
-        enabled: boolean;
-        host: string;
-        port: number;
-        lanIp: string;
-        url: string;
-        pendingPair: { code: string; expiresAt: string; qrPayload: string } | null;
-        devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt: string }>;
-        allowlist: string[];
-      }>;
+      remoteStatus(): Promise<RemoteBridgeStatus>;
+      remoteStart(params: {
+        allowLan?: boolean;
+        allowRemoteWrite?: boolean;
+        port?: number;
+      }): Promise<RemoteBridgeStatus>;
+      remoteStop(): Promise<RemoteBridgeStatus>;
       remoteCreatePairCode(): Promise<{
         code: string;
         expiresAt: string;
+        attemptsLeft: number;
         url: string;
         qrPayload: string;
       }>;

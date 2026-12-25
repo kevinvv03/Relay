@@ -12,6 +12,9 @@ on:
       - "apps/mobile/**"
       - ".github/workflows/mobile-android.yml"
 
+permissions:
+  contents: read
+
 jobs:
   android-apk:
     runs-on: ubuntu-latest

@@ -282,6 +282,12 @@ describe("multi-provider transport & direct chat", () => {
         model: "deepseek-chat",
         title: "较新会话",
       });
+      expect(() =>
+        directDispatch(dataDir, "direct.pin", {
+          id: String(thread.id),
+          pinned: "false",
+        }),
+      ).toThrow(/布尔/);
       await directDispatch(dataDir, "direct.pin", {
         id: String(thread.id),
         pinned: true,

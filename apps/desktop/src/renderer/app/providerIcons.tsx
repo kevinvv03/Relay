@@ -14,15 +14,35 @@ export function resolveProviderBrand(
   endpoint?: string,
   name?: string,
 ): ProviderBrandId | null {
-  const hay = `${endpoint ?? ""} ${name ?? ""}`.toLowerCase();
-  if (hay.includes("deepseek")) return "deepseek";
-  if (hay.includes("anthropic") || hay.includes("claude")) return "anthropic";
-  if (hay.includes("generativelanguage.googleapis") || hay.includes("gemini")) return "gemini";
-  if (hay.includes("moonshot") || hay.includes("kimi")) return "moonshot";
-  if (hay.includes("dashscope") || hay.includes("qwen") || hay.includes("通义")) return "qwen";
-  if (hay.includes("openrouter")) return "openrouter";
-  if (hay.includes("11434") || hay.includes("ollama")) return "ollama";
-  if (hay.includes("api.openai.com") || hay.includes("openai")) return "openai";
+  const rawEndpoint = (endpoint ?? "").trim().replace(/#$/, "");
+  if (rawEndpoint) {
+    try {
+      const parsed = new URL(rawEndpoint);
+      const host = parsed.hostname.toLowerCase();
+      const port = parsed.port;
+      if (host === "api.deepseek.com" || host.endsWith(".deepseek.com")) return "deepseek";
+      if (host === "api.openai.com" || host.endsWith(".openai.com")) return "openai";
+      if (host === "api.anthropic.com" || host.endsWith(".anthropic.com")) return "anthropic";
+      if (host === "generativelanguage.googleapis.com") return "gemini";
+      if (host === "api.moonshot.cn" || host.endsWith(".moonshot.cn") || host.endsWith(".moonshot.ai")) {
+        return "moonshot";
+      }
+      if (host === "dashscope.aliyuncs.com" || host.endsWith(".aliyuncs.com")) return "qwen";
+      if (host === "openrouter.ai" || host.endsWith(".openrouter.ai")) return "openrouter";
+      if (port === "11434" || host.endsWith(".ollama.com")) return "ollama";
+    } catch {
+      /* not a full URL — fall through to name matching */
+    }
+  }
+  const n = (name ?? "").toLowerCase();
+  if (n.includes("deepseek")) return "deepseek";
+  if (n.includes("anthropic") || n.includes("claude")) return "anthropic";
+  if (n.includes("gemini")) return "gemini";
+  if (n.includes("moonshot") || n.includes("kimi")) return "moonshot";
+  if (n.includes("qwen") || n.includes("通义") || n.includes("dashscope")) return "qwen";
+  if (n.includes("openrouter")) return "openrouter";
+  if (n.includes("ollama")) return "ollama";
+  if (n.includes("openai")) return "openai";
   return null;
 }
 
