@@ -25,6 +25,14 @@ import {
 } from "./roles.js";
 import { callOpenAiCompatibleStream } from "./transports/httpSse.js";
 import { parseAcpCommand, runAcpSession } from "./transports/acp.js";
+import {
+  buildFeedbackReminder,
+  collectWorkspaceArtifacts,
+  formatArtifactsForPrompt,
+  safeParseArtifacts,
+  serializeArtifacts,
+  type PipelineArtifact,
+} from "./pipelines/artifacts.js";
 
 const MAX_AUTO_ROUNDS = 2;
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -95,12 +103,35 @@ export function ensureChatTables(db: DatabaseSync): void {
       control_epoch INTEGER NOT NULL DEFAULT 1,
       state TEXT NOT NULL,
       mode TEXT NOT NULL,
+      pipeline_kind TEXT NOT NULL DEFAULT 'chat',
       requirement TEXT NOT NULL,
       round INTEGER NOT NULL DEFAULT 0,
       max_rounds INTEGER NOT NULL DEFAULT 2,
+      current_step INTEGER NOT NULL DEFAULT 0,
+      max_steps INTEGER NOT NULL DEFAULT 0,
       active_member_id TEXT NOT NULL DEFAULT '',
       latest_diff TEXT NOT NULL DEFAULT '',
       latest_verdict TEXT NOT NULL DEFAULT '',
+      artifacts_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS run_steps (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      group_id TEXT NOT NULL,
+      step_index INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      member_id TEXT NOT NULL DEFAULT '',
+      member_name TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      input_summary TEXT NOT NULL DEFAULT '',
+      output_summary TEXT NOT NULL DEFAULT '',
+      artifacts_json TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'running',
+      error TEXT NOT NULL DEFAULT '',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -116,6 +147,25 @@ export function ensureChatTables(db: DatabaseSync): void {
     db.exec(
       "ALTER TABLE group_messages ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'",
     );
+  }
+  const runCols = new Set(
+    (
+      db.prepare("PRAGMA table_info(group_runs)").all() as Array<{
+        name: string;
+      }>
+    ).map((r) => r.name),
+  );
+  if (!runCols.has("pipeline_kind")) {
+    db.exec("ALTER TABLE group_runs ADD COLUMN pipeline_kind TEXT NOT NULL DEFAULT 'chat'");
+  }
+  if (!runCols.has("current_step")) {
+    db.exec("ALTER TABLE group_runs ADD COLUMN current_step INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!runCols.has("max_steps")) {
+    db.exec("ALTER TABLE group_runs ADD COLUMN max_steps INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!runCols.has("artifacts_json")) {
+    db.exec("ALTER TABLE group_runs ADD COLUMN artifacts_json TEXT NOT NULL DEFAULT '[]'");
   }
 }
 
@@ -322,12 +372,36 @@ interface RunRow {
   control_epoch: number;
   state: string;
   mode: string;
+  pipeline_kind?: string;
   requirement: string;
   round: number;
   max_rounds: number;
+  current_step?: number;
+  max_steps?: number;
   active_member_id: string;
   latest_diff: string;
   latest_verdict: string;
+  artifacts_json?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface RunStepRow {
+  id: string;
+  run_id: string;
+  group_id: string;
+  step_index: number;
+  kind: string;
+  member_id: string;
+  member_name: string;
+  role: string;
+  title: string;
+  input_summary: string;
+  output_summary: string;
+  artifacts_json: string;
+  status: string;
+  error: string;
+  duration_ms: number;
   created_at: string;
   updated_at: string;
 }
@@ -360,15 +434,126 @@ function rowToRun(r: RunRow): Data {
     controlEpoch: r.control_epoch,
     state: r.state,
     mode: r.mode,
+    pipelineKind: r.pipeline_kind || (r.mode === "repair_review" ? "goal" : "chat"),
     requirement: r.requirement,
     round: r.round,
     maxRounds: r.max_rounds,
+    currentStep: r.current_step ?? 0,
+    maxSteps: r.max_steps ?? 0,
     activeMemberId: r.active_member_id,
     latestDiff: r.latest_diff,
     latestVerdict: r.latest_verdict,
+    artifacts: safeParseArtifacts(r.artifacts_json),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
+}
+
+function rowToRunStep(r: RunStepRow): Data {
+  return {
+    id: r.id,
+    runId: r.run_id,
+    groupId: r.group_id,
+    stepIndex: r.step_index,
+    kind: r.kind,
+    memberId: r.member_id,
+    memberName: r.member_name,
+    role: r.role,
+    title: r.title,
+    inputSummary: r.input_summary,
+    outputSummary: r.output_summary,
+    artifacts: safeParseArtifacts(r.artifacts_json),
+    status: r.status,
+    error: r.error,
+    durationMs: r.duration_ms,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function startRunStep(
+  dataDir: string,
+  opts: {
+    runId: string;
+    groupId: string;
+    stepIndex: number;
+    kind: string;
+    memberId?: string;
+    memberName?: string;
+    role?: string;
+    title: string;
+    inputSummary?: string;
+  },
+): string {
+  const id = randomUUID().replaceAll("-", "");
+  const now = nowIso();
+  withTx(dataDir, (db) => {
+    ensureChatTables(db);
+    db.prepare(
+      `INSERT INTO run_steps
+       (id, run_id, group_id, step_index, kind, member_id, member_name, role, title,
+        input_summary, output_summary, artifacts_json, status, error, duration_ms, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '[]', 'running', '', 0, ?, ?)`,
+    ).run(
+      id,
+      opts.runId,
+      opts.groupId,
+      opts.stepIndex,
+      opts.kind,
+      opts.memberId ?? "",
+      opts.memberName ?? "",
+      opts.role ?? "",
+      opts.title,
+      (opts.inputSummary ?? "").slice(0, 500),
+      now,
+      now,
+    );
+  });
+  return id;
+}
+
+function finishRunStep(
+  dataDir: string,
+  stepId: string,
+  opts: {
+    status: "succeeded" | "failed" | "cancelled";
+    outputSummary?: string;
+    artifacts?: PipelineArtifact[];
+    error?: string;
+    startedAtMs: number;
+  },
+): void {
+  withTx(dataDir, (db) => {
+    ensureChatTables(db);
+    db.prepare(
+      `UPDATE run_steps
+       SET status = ?, output_summary = ?, artifacts_json = ?, error = ?, duration_ms = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      opts.status,
+      (opts.outputSummary ?? "").slice(0, 500),
+      serializeArtifacts(opts.artifacts ?? []),
+      opts.error ?? "",
+      Math.max(0, Date.now() - opts.startedAtMs),
+      nowIso(),
+      stepId,
+    );
+  });
+}
+
+export function listRunSteps(dataDir: string, runId: string): Data[] {
+  return withDb(dataDir, (db) => {
+    ensureChatTables(db);
+    const rows = db
+      .prepare(
+        `SELECT id, run_id, group_id, step_index, kind, member_id, member_name, role,
+                title, input_summary, output_summary, artifacts_json, status, error,
+                duration_ms, created_at, updated_at
+         FROM run_steps WHERE run_id = ? ORDER BY step_index ASC, created_at ASC`,
+      )
+      .all(runId) as unknown as RunStepRow[];
+    return rows.map(rowToRunStep);
+  });
 }
 
 function insertMessage(
@@ -477,18 +662,24 @@ function updateRun(
   fields: Partial<{
     state: string;
     round: number;
+    currentStep: number;
+    maxSteps: number;
     activeMemberId: string;
     latestDiff: string;
     latestVerdict: string;
+    artifactsJson: string;
     controlEpoch: number;
   }>,
 ): void {
   const mapping: Record<string, string> = {
     state: "state",
     round: "round",
+    currentStep: "current_step",
+    maxSteps: "max_steps",
     activeMemberId: "active_member_id",
     latestDiff: "latest_diff",
     latestVerdict: "latest_verdict",
+    artifactsJson: "artifacts_json",
     controlEpoch: "control_epoch",
   };
   const sets = ["updated_at = ?"];
@@ -1412,10 +1603,23 @@ async function runPipeline(opts: {
         runId,
         mode,
       });
-      const devPrompt =
-        blockingFeedback.length > 0
-          ? `原始需求：\n${requirement}\n\n第 ${roundNum - 1} 轮独立审查提出的阻塞项，请逐项修复并重新测试：\n${blockingFeedback.map((i) => `- ${i}`).join("\n")}`
-          : `用户需求：\n${requirement}`;
+      const devPrompt = buildFeedbackReminder({
+        requirement,
+        round: roundNum,
+        blocking: blockingFeedback,
+      });
+      const devStepStarted = Date.now();
+      const devStepId = startRunStep(dataDir, {
+        runId,
+        groupId,
+        stepIndex: (roundNum - 1) * 2 + 1,
+        kind: "goal_execute",
+        memberId: String(dev.id),
+        memberName: String(dev.displayName),
+        role: String(dev.role),
+        title: `第 ${roundNum} 轮执行`,
+        inputSummary: devPrompt,
+      });
       const devRoleSpec = memberRoleSpec(dataDir, dev);
       const devFlusher = makeDeltaFlusher(dataDir, String(devMsg.id));
       const devRes = await executeMember({
@@ -1435,6 +1639,11 @@ async function runPipeline(opts: {
       const diff = captureWorkspaceDiff(workspacePath);
       if (!devRes.ok) {
         const cancelled = ctx.controller.signal.aborted;
+        finishRunStep(dataDir, devStepId, {
+          status: cancelled ? "cancelled" : "failed",
+          error: devRes.error,
+          startedAtMs: devStepStarted,
+        });
         updateMessage(dataDir, String(devMsg.id), {
           content: cancelled ? "已终止" : "开发执行失败",
           status: cancelled ? "cancelled" : "failed",
@@ -1516,10 +1725,36 @@ async function runPipeline(opts: {
         runId,
         mode,
       });
+      const devArtifacts = collectWorkspaceArtifacts({
+        workspacePath,
+        diffText: diff,
+        replyText: devRes.reply,
+      });
+      finishRunStep(dataDir, devStepId, {
+        status: "succeeded",
+        outputSummary: devRes.reply,
+        artifacts: devArtifacts,
+        startedAtMs: devStepStarted,
+      });
+      updateRun(dataDir, runId, {
+        currentStep: (roundNum - 1) * 2 + 1,
+        artifactsJson: serializeArtifacts(devArtifacts),
+      });
       const revPrompt =
         `用户原始需求：\n${requirement}\n\n` +
-        `第 ${roundNum} 轮代码差异快照：\n${diff || "（无 git 差异）"}\n\n` +
-        `开发者交付说明（仅供参考，请以代码与测试证据为准）：\n${devRes.reply.slice(0, 2000)}`;
+        `第 ${roundNum} 轮交付产物与证据：\n${formatArtifactsForPrompt(devArtifacts)}`;
+      const revStepStarted = Date.now();
+      const revStepId = startRunStep(dataDir, {
+        runId,
+        groupId,
+        stepIndex: (roundNum - 1) * 2 + 2,
+        kind: "goal_verify",
+        memberId: String(reviewer.id),
+        memberName: String(reviewer.displayName),
+        role: String(reviewer.role),
+        title: `第 ${roundNum} 轮独立审查`,
+        inputSummary: `artifacts=${devArtifacts.length}`,
+      });
       const revRoleSpec = memberRoleSpec(dataDir, reviewer);
       const revFlusher = makeDeltaFlusher(dataDir, String(revMsg.id));
       const revRes = await executeMember({
@@ -1538,6 +1773,11 @@ async function runPipeline(opts: {
       revFlusher.flush();
       if (!revRes.ok) {
         const cancelled = ctx.controller.signal.aborted;
+        finishRunStep(dataDir, revStepId, {
+          status: cancelled ? "cancelled" : "failed",
+          error: revRes.error,
+          startedAtMs: revStepStarted,
+        });
         updateMessage(dataDir, String(revMsg.id), {
           content: cancelled ? "已终止" : "审查执行失败",
           status: cancelled ? "cancelled" : "failed",
@@ -1550,6 +1790,13 @@ async function runPipeline(opts: {
         return;
       }
       const { verdict, blocking, summary } = parseReviewVerdict(revRes.reply);
+      finishRunStep(dataDir, revStepId, {
+        status: "succeeded",
+        outputSummary: summary || revRes.reply,
+        artifacts: devArtifacts,
+        startedAtMs: revStepStarted,
+      });
+      updateRun(dataDir, runId, { currentStep: (roundNum - 1) * 2 + 2 });
       logInfo(
         "handoff.reviewer_verdict",
         {
@@ -1676,16 +1923,28 @@ export function getChatState(dataDir: string, params: Data): Data {
       .all(groupId) as unknown as MessageRow[];
     const runRow = db
       .prepare(
-        `SELECT id, group_id, control_epoch, state, mode, requirement, round,
-                max_rounds, active_member_id, latest_diff, latest_verdict,
-                created_at, updated_at
+        `SELECT id, group_id, control_epoch, state, mode, pipeline_kind, requirement, round,
+                max_rounds, current_step, max_steps, active_member_id, latest_diff, latest_verdict,
+                artifacts_json, created_at, updated_at
          FROM group_runs WHERE group_id = ? ORDER BY created_at DESC LIMIT 1`,
       )
       .get(groupId) as RunRow | undefined;
+    const stepRows = runRow
+      ? (db
+          .prepare(
+            `SELECT id, run_id, group_id, step_index, kind, member_id, member_name, role,
+                    title, input_summary, output_summary, artifacts_json, status, error,
+                    duration_ms, created_at, updated_at
+             FROM run_steps WHERE run_id = ? ORDER BY step_index ASC, created_at ASC`,
+          )
+          .all(runRow.id) as unknown as RunStepRow[])
+      : [];
     return {
       group,
       messages: msgRows.map(rowToMessage),
-      activeRun: runRow ? rowToRun(runRow) : null,
+      activeRun: runRow
+        ? { ...rowToRun(runRow), steps: stepRows.map(rowToRunStep) }
+        : null,
     };
   });
 }
@@ -1743,14 +2002,17 @@ export function sendChat(dataDir: string, params: Data): Data {
     images.length > 0
       ? `${content ? `${content}\n\n` : ""}[用户附加了 ${images.length} 张图片]`
       : content;
+  const pipelineKind = mode === "repair_review" ? "goal" : "chat";
+  const maxSteps = mode === "repair_review" ? MAX_AUTO_ROUNDS * 2 : 0;
   withTx(dataDir, (db) => {
     ensureChatTables(db);
     db.prepare(
       `INSERT INTO group_runs
-       (id, group_id, control_epoch, state, mode, requirement, round, max_rounds,
-        active_member_id, latest_diff, latest_verdict, created_at, updated_at)
-       VALUES (?, ?, 1, 'running', ?, ?, 0, ?, '', '', '', ?, ?)`,
-    ).run(runId, groupId, mode, effectiveRequirement, MAX_AUTO_ROUNDS, now, now);
+       (id, group_id, control_epoch, state, mode, pipeline_kind, requirement, round, max_rounds,
+        current_step, max_steps, active_member_id, latest_diff, latest_verdict, artifacts_json,
+        created_at, updated_at)
+       VALUES (?, ?, 1, 'running', ?, ?, ?, 0, ?, 0, ?, '', '', '', '[]', ?, ?)`,
+    ).run(runId, groupId, mode, pipelineKind, effectiveRequirement, MAX_AUTO_ROUNDS, maxSteps, now, now);
   });
 
   const ctx: ActiveRunCtx = { controller: new AbortController(), paused: false };
