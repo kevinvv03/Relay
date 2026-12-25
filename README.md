@@ -51,7 +51,9 @@
 - **Codex 式设置中心与多主题** — Agent 连接、角色与提示词、个人资料、手机远程控制、外观与主题（跟随系统 / 浅色 / 深色）与通用说明统一收敛至底部设置入口。
 - **多 Agent 群聊协作与 ACP 标准适配器** — 在同一个群聊内接入多个真实 Agent（含通用 `acp_stdio` 标准协议适配器，通过 `initialize` 握手协商能力、响应 `session/request_permission` 并追踪未知事件漂移，降低宿主升级带来的脆性）。
 - **内置与自定义角色库** — 内置 6 个基础角色（方案设计者、方案评审者、开发者、代码评审者、测试工程师、通用成员），支持自定义角色；提示词支持**默认 / 增量补充 / 覆盖**三种模式，并可按群聊单独覆写。
-- **自主交接与只读越界防护** — `repair_review` 模式下，开发者完成后自动捕获真实 `git diff` 交由独立只读无历史审查线程复核；支持多轮退回返修、暂停、恢复、终止与人工验收。只读回合与 `review_once` 在执行前后校验 `git status --porcelain` 快照，越界写入主动告警（ACP 同时在权限请求中自动拒绝写入）。
+- **自主交接与团队协作（GoalPipeline / TeamPipeline）** — 参考 AgentScope 2.x 协作设计：
+  - **修复并审查（`GoalPipeline`）**：通过统一 `PipelineArtifact` 传递 `git diff`、工作区文件与执行摘要，使用 `[system-reminder]` 包装阻塞项返修，并在 `ephemeral: true` 无历史只读线程中复核；所有步骤与产物持久化至 `run_steps` 表；只读回合前后校验 `git status --porcelain` 快照防越界（ACP 同时自动拒绝写权限请求）。
+  - **团队协作（`TeamPipeline`）**：在模式菜单切换「团队协作」，由 Leader 拆解任务并按白名单派发（上限 6 次）给群成员在隔离上下文执行，最后仅把各成员最终结果与产物（**results-only**）交回 Leader 汇总，适合 PPT/文档/调研等多角色任务。
 - **手机远程控制（默认关闭）** — 可在设置中按需开启本地 Remote Bridge，通过 6 位一次性配对码绑定手机端；严格限制在白名单 RPC（群聊查看、发送与暂停/恢复/终止/验收），桌面端 API Key 永不泄露；`/health` 与 `system.status` 显式透传传输安全元数据（明文 HTTP 建议配合隧道使用）。
 - **轻量、开箱即用** — 桌面端直接复用 Electron 内置 Node.js 24（`node:sqlite` + 私有 `0600` Unix Domain Socket），不捆绑独立 Python 运行时。
 
@@ -94,11 +96,11 @@
 | [Relay-0.1.0-arm64.dmg][dmg] | 127 MB | `927c8adcd73918ce789f832fe6ea8f2a25885ae865662ff6fca3c17fdfb8e557` |
 | [Relay-0.1.0-arm64.dmg.sha256][sha] | — | 校验文件 |
 
-本地源码构建校验参考（需自行执行 `make archive-macos` 生成；当前最新构建包含 PR #66–#67）：
+本地源码构建校验参考（需自行执行 `make archive-macos` 生成；当前最新构建包含 PR #66–#69）：
 
 | 文件 | 大小 | SHA-256 |
 | :--- | :--- | :--- |
-| `Relay-0.1.0-arm64.zip`（本地构建参考） | 116 MB | `17134e35bc102f916341ffb524cf93aeb00b8d055f6c03b4e01a07935f515852` |
+| `Relay-0.1.0-arm64.zip`（本地构建参考） | 116 MB | `5c1891b9f612e0da3d604acc8c8b42b9641d63fd9f47e2e52dc13c11255b9e95` |
 
 [dmg]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg
 [sha]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg.sha256
@@ -133,7 +135,8 @@
 | 会话 / 阶段 | 生命周期 | 传递什么内容 | 什么时候清空 / 隔离 |
 | :--- | :--- | :--- | :--- |
 | **开发者主会话**（`ephemeral: false`） | 保留 `sessionId` | 首轮：`systemPrompt` + 原始需求；返修轮：原始需求 + 上轮 `blocking[]` 阻塞清单（不塞整段审查正文） | 宿主会话失效触发 `session.fallback` 时自动清空并重开；切换工作区或重置成员时清空 |
-| **独立只读审查**（`ephemeral: true`） | 每轮新建无历史线程 | 用户原始需求 + `git status` / `git diff HEAD` 快照（含 ≤16 KiB 未跟踪文件）+ 交付说明（截断前 2000 字符）+ 强制 JSON `verdict` 约束 | **每次 `review_once` 或 `repair_review` 复审强制清空历史**，不读/不写 `member.sessionId`；前后对比 `git status --porcelain` 检测越界修改 |
+| **独立只读审查**（`ephemeral: true`） | 每轮新建无历史线程 | 用户原始需求 + `PipelineArtifact`（`git diff` / 产出文件 / 截断摘要）+ 强制 JSON `verdict` 约束 | **每次 `review_once` 或 `repair_review` 复审强制清空历史**，不读/不写 `member.sessionId`；前后对比 `git status --porcelain` 检测越界修改 |
+| **团队协作**（`TeamPipeline`） | Leader 规划 → 专员隔离执行 → Leader 汇总 | 规划阶段传需求与成员清单；执行阶段传原始需求与子任务；汇总阶段执行 **results-only**（仅传各成员 ≤1500 字最终结果与产物） | 每个子任务与汇总均为 `ephemeral: true` 无历史线程，彻底避免专员过程日志污染 Leader |
 | **1v1 私聊**（`direct.ts`） | 按线程独立持久化 | `systemPrompt` + 最近 `context_limit` 条消息 + 图片多模态内容 | 新建线程时独立隔离，不污染群聊 `sessionId` |
 | **群聊普通对话**（`chat`） | 成员连续会话 | `@` 命中成员的 `roleSpec` + 本条消息 + 可选图片 | 仅在切换工作区 / 重置成员或会话失效时清空 |
 
