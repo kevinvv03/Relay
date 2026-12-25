@@ -1,10 +1,17 @@
 export type ApiProtocol = "openai_chat" | "anthropic_messages";
 
+export interface TunnelConfig {
+  relayUrl: string;
+  roomId: string;
+  roomKey: string;
+}
+
 export interface PairedHostConfig {
   url: string;
   token: string;
   deviceId: string;
   deviceName: string;
+  tunnel?: TunnelConfig;
 }
 
 export interface MobileProviderConfig {
