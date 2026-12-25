@@ -75,6 +75,12 @@ export interface RemoteBridgeStatus {
     attemptsLeft: number;
     qrPayload: string;
   } | null;
+  tunnel?: {
+    status: "disconnected" | "connecting" | "connected";
+    relayUrl: string;
+    pairUri: string;
+  } | null;
+  defaultRelayUrl?: string;
   devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt: string }>;
   allowlist: string[];
 }
@@ -464,6 +470,8 @@ declare global {
       remoteStart(params: {
         allowLan?: boolean;
         allowRemoteWrite?: boolean;
+        useCloudTunnel?: boolean;
+        relayUrl?: string;
         port?: number;
       }): Promise<RemoteBridgeStatus>;
       remoteStop(): Promise<RemoteBridgeStatus>;
