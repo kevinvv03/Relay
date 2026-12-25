@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.1.0-preview"><img src="https://img.shields.io/badge/release-v0.1.0--preview-6549e9" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-1f2937" alt="Platform">
   <img src="https://img.shields.io/badge/runtime-Electron%20%2B%20Node.js%2024%20%7C%20Expo-339933" alt="Runtime">
 </p>
@@ -178,3 +179,14 @@ make archive-macos
 ## 反馈与贡献
 
 提交问题请前往 [Issues](https://github.com/kevinvv03/Relay/issues)，并附上系统版本、芯片/设备类型、复现步骤及脱敏日志。提交 PR 前请确保通过 `make check`，并在描述中说明改动范围与验证结果。
+
+## 许可证与版权
+
+Copyright (C) 2026 kevinvv03
+
+本项目采用 **GNU Affero General Public License v3.0（AGPL-3.0-only）** 开源许可证，完整条款见 [LICENSE](LICENSE)。
+
+- 你可以自由使用、研究、修改和分发本软件，但**必须保留原始版权与许可证声明**。
+- 任何基于本项目的衍生作品，或**通过网络向用户提供服务（包括修改并部署 `services/cloud-relay/`）**，均须在 AGPL-3.0 协议下公开对应的完整源代码。
+- 本软件按“现状”（AS IS）提供，不附带任何明示或暗示的担保。
+- 第三方依赖（Electron、React、Expo 等）与用户接入的外部 Agent / 模型服务仍受其各自许可证与服务条款约束。
