@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.1.0-preview"><img src="https://img.shields.io/badge/release-v0.1.0--preview-6549e9" alt="Release"></a>
+  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-6549e9" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-1f2937" alt="Platform">
   <img src="https://img.shields.io/badge/runtime-Electron%20%2B%20Node.js%2024%20%7C%20Expo-339933" alt="Runtime">
@@ -92,31 +92,43 @@
 
 ## 下载与安装
 
-### macOS（Apple Silicon，M 系列芯片）
+最新正式预构建版本可前往 [Releases（v0.2.0）](https://github.com/kevinvv03/Relay/releases/tag/v0.2.0) 直接下载。
 
-最新已发布预览包（GitHub Release）：
+### macOS（Apple Silicon，M 系列芯片）
 
 | 文件 | 大小 | SHA-256 |
 | :--- | :--- | :--- |
-| [Relay-0.1.0-arm64.dmg][dmg] | 127 MB | `927c8adcd73918ce789f832fe6ea8f2a25885ae865662ff6fca3c17fdfb8e557` |
-| [Relay-0.1.0-arm64.dmg.sha256][sha] | — | 校验文件 |
+| [Relay-0.2.0-arm64.dmg][dmg] | 127 MB | `7d5a164862bea3bf5e02a47d5514f4eae5e027347b40ca5f6ca2506d5a8a1751` |
+| [Relay-0.2.0-arm64.dmg.sha256][dmg-sha] | — | DMG 校验文件 |
+| [Relay-0.2.0-arm64.zip][zip] | 116 MB | `4f9e7deb2ea7185879c1a13ecb793358af594deeec6f80fd11dd97cf6a9360d8` |
+| [Relay-0.2.0-arm64.zip.sha256][zip-sha] | — | ZIP 校验文件 |
 
-[dmg]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg
-[sha]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg.sha256
+[dmg]: https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-0.2.0-arm64.dmg
+[dmg-sha]: https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-0.2.0-arm64.dmg.sha256
+[zip]: https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-0.2.0-arm64.zip
+[zip-sha]: https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-0.2.0-arm64.zip.sha256
 
-> 当前预览包使用临时 ad-hoc 签名，未经 Apple Developer ID 公证。若首次打开提示“无法验证开发者”，请在终端执行：
+> 当前安装包使用临时 ad-hoc 签名，未经 Apple Developer ID 公证。若首次打开提示“无法验证开发者”，请在终端执行：
 > ```sh
 > xattr -dr com.apple.quarantine /Applications/Relay.app
 > ```
 
-### Android（APK）与 Web PWA
+### Android（APK）
 
-- 在 GitHub Actions 运行 **Build Mobile Android APK**（`.github/workflows/mobile-android.yml`），完成后可在工作流产物中下载 `relay-mobile-android-debug-apk`（`app-debug.apk`）与 `relay-mobile-pwa-web`（Web PWA 静态包）。
+| 文件 | 大小 | SHA-256 |
+| :--- | :--- | :--- |
+| [Relay-Mobile-v0.2.0.apk][apk] | 143 MB | `88a08a3453acf7fa2d2df86d9081c5911ad5d5144aaa4c2d81ad238e93dde875` |
+| [Relay-Mobile-v0.2.0.apk.sha256][apk-sha] | — | APK 校验文件 |
+
+[apk]: https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-Mobile-v0.2.0.apk
+[apk-sha]: https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-Mobile-v0.2.0.apk.sha256
+
+> 说明：该 APK 由 GitHub Actions `.github/workflows/mobile-android.yml` 构建（`app-debug.apk` 测试签名包，暂未上架 Google Play）。如需最新开发构建，也可在 Actions 页面下载 `relay-mobile-android-debug-apk` 与 `relay-mobile-pwa-web` 产物。
 
 ### iOS（TestFlight / EAS / PWA）
 
-- 签名 `.ipa` 安装包需要 Apple Developer 账号与 macOS / EAS 构建环境：先在 `apps/mobile/` 下执行 `eas init` 绑定 `projectId`，再运行 `npx eas build --platform ios --profile preview`。
-- 无需签名时，可托管 `relay-mobile-pwa-web` 静态包并通过 iOS Safari「添加到主屏幕」作为 PWA 使用。
+- 签名 `.ipa` 安装包或 TestFlight 分发需要付费 Apple Developer 账号与 macOS / EAS 构建环境：先在 `apps/mobile/` 下执行 `eas init` 绑定 `projectId`，再运行 `npx eas build --platform ios --profile preview`。
+- 无需付费签名时，可将 `relay-mobile-pwa-web` 静态包部署到 Cloudflare Pages 等静态托管服务，再通过 iOS Safari「添加到主屏幕」作为 PWA 使用。
 
 ## 快速上手
 
