@@ -4,6 +4,8 @@ import type {
   RemoteMessage,
   RemoteRun,
 } from "../types";
+import { parseTunnelPairUri } from "./pairUri";
+import { mobileTunnel } from "./tunnelClient";
 
 const REMOTE_TIMEOUT_MS = 10_000;
 
@@ -79,11 +81,32 @@ export async function pairWithDesktop(opts: {
   };
 }
 
+export function pairWithTunnelUri(opts: {
+  uri: string;
+  deviceName: string;
+}): PairedHostConfig {
+  const tunnel = parseTunnelPairUri(opts.uri);
+  return {
+    url: tunnel.relayUrl,
+    token: "",
+    deviceId: `tunnel_${Date.now()}`,
+    deviceName: opts.deviceName.trim() || "Relay Mobile",
+    tunnel,
+  };
+}
+
+export function disconnectRemoteTunnel(): void {
+  mobileTunnel.disconnect();
+}
+
 async function callRemoteRpc<T>(
   host: PairedHostConfig,
   method: string,
   params: Record<string, unknown> = {},
 ): Promise<T> {
+  if (host.tunnel) {
+    return mobileTunnel.call<T>(host.tunnel, method, params);
+  }
   const { status, data, rawText } = await fetchJsonWithTimeout<{
     ok?: boolean;
     result?: T;

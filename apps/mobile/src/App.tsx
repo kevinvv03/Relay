@@ -19,9 +19,11 @@ import {
 } from "./services/providerChat";
 import {
   controlRemoteRun,
+  disconnectRemoteTunnel,
   fetchRemoteChatState,
   fetchRemoteGroups,
   pairWithDesktop,
+  pairWithTunnelUri,
   sendRemoteGroupMessage,
   UnauthorizedError,
 } from "./services/relayBridge";
@@ -63,6 +65,8 @@ export default function App() {
   const pollInFlightRef = useRef(false);
 
   // Pairing form
+  const [pairMode, setPairMode] = useState<"cloud" | "lan">("cloud");
+  const [pairUri, setPairUri] = useState("");
   const [pairUrl, setPairUrl] = useState("");
   const [pairCode, setPairCode] = useState("");
   const [deviceName, setDeviceName] = useState("我的手机");
@@ -107,6 +111,7 @@ export default function App() {
 
   const handleUnpair = useCallback(
     async (reason?: string) => {
+      disconnectRemoteTunnel();
       await clearPairedHost();
       setHost(null);
       setGroups([]);
@@ -179,6 +184,26 @@ export default function App() {
 
   const handlePair = async () => {
     if (pairBusy) return;
+    if (pairMode === "cloud") {
+      if (!pairUri.trim()) {
+        notify("请粘贴桌面端生成的配对链接");
+        return;
+      }
+      setPairBusy(true);
+      try {
+        const paired = pairWithTunnelUri({ uri: pairUri, deviceName });
+        await savePairedHost(paired);
+        setHost(paired);
+        setPairUri("");
+        notify("已建立端到端加密连接");
+        setTab("remote");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "配对链接无效");
+      } finally {
+        setPairBusy(false);
+      }
+      return;
+    }
     if (!pairUrl.trim() || !pairCode.trim()) {
       notify("请填写桌面端地址与 6 位配对码");
       return;
@@ -335,26 +360,62 @@ export default function App() {
           {tab === "remote" &&
             (!host ? (
               <ScrollView contentContainerStyle={styles.panel}>
-                <Text style={styles.cardTitle}>配对桌面端 Relay</Text>
-                <Text style={styles.hint}>
-                  请在桌面端「设置 → 手机远程控制」开启服务并生成 6 位一次性配对码（手动输入配对）。
-                  建议通过 Tailscale / WireGuard / SSH 隧道访问以获得加密传输。
-                </Text>
-                <TextInput
-                  style={styles.input}
-                  value={pairUrl}
-                  onChangeText={setPairUrl}
-                  placeholder="例如 https://your-host 或 http://局域网IP:43817"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-                <TextInput
-                  style={styles.input}
-                  value={pairCode}
-                  onChangeText={setPairCode}
-                  placeholder="6 位配对码"
-                  keyboardType="number-pad"
-                />
+                <Text style={styles.cardTitle}>连接桌面端 Relay</Text>
+                <View style={{ flexDirection: "row", gap: 8, marginBottom: 4 }}>
+                  <Pressable
+                    style={[styles.chip, pairMode === "cloud" && styles.chipActive]}
+                    onPress={() => setPairMode("cloud")}
+                  >
+                    <Text style={[styles.chipText, pairMode === "cloud" && styles.chipTextActive]}>
+                      全球加密连接
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.chip, pairMode === "lan" && styles.chipActive]}
+                    onPress={() => setPairMode("lan")}
+                  >
+                    <Text style={[styles.chipText, pairMode === "lan" && styles.chipTextActive]}>
+                      局域网配对
+                    </Text>
+                  </Pressable>
+                </View>
+                {pairMode === "cloud" ? (
+                  <>
+                    <Text style={styles.hint}>
+                      在桌面端「设置 → 手机远程控制 → 添加」中复制配对链接粘贴到这里，端到端加密连接。
+                    </Text>
+                    <TextInput
+                      style={styles.input}
+                      value={pairUri}
+                      onChangeText={setPairUri}
+                      placeholder="relay://pair?relay=wss://...&room=...&key=..."
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      multiline
+                    />
+                  </>
+                ) : (
+                  <>
+                    <Text style={styles.hint}>
+                      同一 Wi-Fi 下填写桌面端局域网地址与 6 位配对码。
+                    </Text>
+                    <TextInput
+                      style={styles.input}
+                      value={pairUrl}
+                      onChangeText={setPairUrl}
+                      placeholder="例如 http://192.168.1.10:43817"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                    />
+                    <TextInput
+                      style={styles.input}
+                      value={pairCode}
+                      onChangeText={setPairCode}
+                      placeholder="6 位配对码"
+                      keyboardType="number-pad"
+                    />
+                  </>
+                )}
                 <TextInput
                   style={styles.input}
                   value={deviceName}
@@ -369,7 +430,9 @@ export default function App() {
                   {pairBusy ? (
                     <ActivityIndicator color="#fff" />
                   ) : (
-                    <Text style={styles.primaryBtnText}>配对并连接</Text>
+                    <Text style={styles.primaryBtnText}>
+                      {pairMode === "cloud" ? "加密连接" : "配对并连接"}
+                    </Text>
                   )}
                 </Pressable>
               </ScrollView>
