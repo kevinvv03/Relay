@@ -446,7 +446,13 @@ export async function startRemoteBridge(
         const remoteIp = String(req.socket.remoteAddress ?? "unknown");
 
         if (req.method === "GET" && url.pathname === "/health") {
-          return sendJson(res, 200, { ok: true, service: "relay-remote-bridge" });
+          return sendJson(res, 200, {
+            ok: true,
+            service: "relay-remote-bridge",
+            transport: "http",
+            encrypted: false,
+            recommendedTunnel: "Tailscale / WireGuard / SSH",
+          });
         }
 
         if (req.method === "POST" && url.pathname === "/pair") {
@@ -567,6 +573,20 @@ export async function startRemoteBridge(
               return sendJson(res, 200, {
                 ok: true,
                 result: sanitizeRemoteChatState(result, limit),
+              });
+            }
+            if (method === "system.status") {
+              return sendJson(res, 200, {
+                ok: true,
+                result: {
+                  ...result,
+                  remoteSecurity: {
+                    transport: "http",
+                    encrypted: false,
+                    allowRemoteWrite: bridge.allowRemoteWrite,
+                    recommendedTunnel: "Tailscale / WireGuard / SSH",
+                  },
+                },
               });
             }
             return sendJson(res, 200, { ok: true, result });

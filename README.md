@@ -43,15 +43,16 @@
 
 ## 功能特性
 
-- **三栏式团队群聊体验** — 左侧会话列表（放大版 Relay 图标、清晰加粗的「群聊 / 私聊」分组与 `+` 按钮、独立彩色群头像、会话置顶、最新摘要与时间、`⌘ K` 搜索、Codex 式 `⌘ B` 隐藏/展开侧栏）、中间开放式消息流（无外层大卡片、连续发言自动合并头像、引用跳转、`@` 紫标高亮）、右侧可收起群成员列表（小三角折叠按钮）与群文件面板。
+- **三栏式团队群聊体验** — 左侧会话列表（放大版 Relay 图标、清晰加粗的「群聊 / 私聊」分组与 `+` 按钮、独立彩色群头像、会话置顶、最新摘要与时间、`⌘ K` 搜索、Codex 式 `⌘ B` 隐藏/展开侧栏）、中间开放式消息流（无外层大卡片、连续发言自动合并头像、引用跳转、`@` 紫标高亮）、右侧可水平折叠的群成员列表（`⌘ \` 一键收起/展开整栏，成员区支持小三角折叠）与群文件面板。
+- **输入框多模态与模型切换** — 支持选择、粘贴或拖拽图片进入群聊与私聊（缩略图预览、灯箱放大、OpenAI `image_url` 与 Anthropic `base64` 协议透传）；输入框工具栏内置向上弹出的模型选择器（含供应商图标、搜索与深色模式适配）。
 - **服务商图标与本地用户资料** — API 服务商成员自动匹配内置本地 SVG 品牌图标（DeepSeek / OpenAI / Anthropic / Gemini / Kimi / 通义千问 / OpenRouter / Ollama），无外部 CDN 依赖；桌面原生应用自动提取 `.app` 内置图标；支持在「设置 → 个人资料」自定义本地用户昵称与头像（预设或本地上传压缩保存）。
 - **独立私聊与多服务商 API 直连** — 支持创建独立 1v1 私聊，兼容 OpenAI（`/chat/completions`，支持 DeepSeek `reasoning_content` 思考过程展示）和 Anthropic（`/v1/messages`）协议，内置官方与自定义中转预设、一键拉取模型与分层连通性诊断。
 - **交付物抽屉与审查卡片** — 长篇 Markdown 文档与 `git diff` 自动整理为可下载附件卡片并同步至右栏「群文件」，点击在右侧抽屉预览；内部审查 JSON 解析为 `ReviewCard` 并默认折叠原始输出。
 - **Codex 式设置中心与多主题** — Agent 连接、角色与提示词、个人资料、手机远程控制、外观与主题（跟随系统 / 浅色 / 深色）与通用说明统一收敛至底部设置入口。
-- **多 Agent 群聊协作** — 在同一个群聊内接入多个真实 Agent，绑定项目 Git 目录，通过 `@` 补全候选浮层精确指派成员。
+- **多 Agent 群聊协作与 ACP 标准适配器** — 在同一个群聊内接入多个真实 Agent（含通用 `acp_stdio` 标准协议适配器，通过 `initialize` 握手协商能力、响应 `session/request_permission` 并追踪未知事件漂移，降低宿主升级带来的脆性）。
 - **内置与自定义角色库** — 内置 6 个基础角色（方案设计者、方案评审者、开发者、代码评审者、测试工程师、通用成员），支持自定义角色；提示词支持**默认 / 增量补充 / 覆盖**三种模式，并可按群聊单独覆写。
-- **自主交接与只读审查** — `repair_review` 模式下，开发者完成后自动捕获真实 `git diff` 交由独立只读无历史审查线程复核；支持多轮退回返修、暂停、恢复、终止与人工验收。
-- **手机远程控制（默认关闭）** — 可在设置中按需开启本地 Remote Bridge，通过 6 位一次性配对码绑定手机端；严格限制在白名单 RPC（群聊查看、发送与暂停/恢复/终止/验收），桌面端 API Key 永不泄露。
+- **自主交接与只读越界防护** — `repair_review` 模式下，开发者完成后自动捕获真实 `git diff` 交由独立只读无历史审查线程复核；支持多轮退回返修、暂停、恢复、终止与人工验收。只读回合与 `review_once` 在执行前后校验 `git status --porcelain` 快照，越界写入主动告警（ACP 同时在权限请求中自动拒绝写入）。
+- **手机远程控制（默认关闭）** — 可在设置中按需开启本地 Remote Bridge，通过 6 位一次性配对码绑定手机端；严格限制在白名单 RPC（群聊查看、发送与暂停/恢复/终止/验收），桌面端 API Key 永不泄露；`/health` 与 `system.status` 显式透传传输安全元数据（明文 HTTP 建议配合隧道使用）。
 - **轻量、开箱即用** — 桌面端直接复用 Electron 内置 Node.js 24（`node:sqlite` + 私有 `0600` Unix Domain Socket），不捆绑独立 Python 运行时。
 
 ## 支持的 Agent
@@ -66,7 +67,8 @@
 | **ZCode CLI (`zcode`)** | CLI stdio（`-p` / `--cwd`） | ✅ | ✅ | `observed` | 自动扫描 `PATH` 与 `.app` 内置 CLI |
 | **DeepSeek Harness 原生应用** | 内置 `runtime/cli/bin/dsh` | ✅ | ✅ | `observed` | 自动提取 `.app` 图标；经 `dsh headless -` stdin 传递提示词 |
 | **DeepSeek Harness CLI (`dsh`)** | CLI stdio（`headless`） | ✅ | ✅ | `observed` | 自动扫描 `PATH` 与 `.app` 内置 CLI |
-| **OpenAI / Anthropic 兼容 API** | HTTP + SSE（自动回退 JSON） | — | ✅ | — | 内置 DeepSeek、OpenAI、Anthropic、Gemini、Kimi、通义千问、OpenRouter、Ollama 与自定义中转预设，支持拉取模型与加密 API Key |
+| **ACP 标准 Agent (`acp_stdio`)** | ACP JSON-RPC stdio（`initialize` / `session/*`） | 握手协商 | ✅ | `observed` | 支持任意兼容 Agent Client Protocol 的宿主；只读模式自动拒绝写权限请求并追踪未知事件漂移 |
+| **OpenAI / Anthropic 兼容 API** | HTTP + SSE（自动回退 JSON） | — | ✅ | — | 内置 DeepSeek、OpenAI、Anthropic、Gemini、Kimi、通义千问、OpenRouter、Ollama 与自定义中转预设，支持图片多模态、拉取模型与加密 API Key |
 
 > **已知能力缺口：Antigravity 原生应用工作目录限制**  
 > 上游 `agentapi new-conversation` 目前仅支持 `--model`、`--title`、`--profile`，**不支持传入 `--workspace` / `--cwd`**，因此自动新建会话会默认继承启动 Relay 时的 Antigravity 宿主窗口目录。
@@ -92,11 +94,11 @@
 | [Relay-0.1.0-arm64.dmg][dmg] | 127 MB | `927c8adcd73918ce789f832fe6ea8f2a25885ae865662ff6fca3c17fdfb8e557` |
 | [Relay-0.1.0-arm64.dmg.sha256][sha] | — | 校验文件 |
 
-本地源码构建校验参考（需自行执行 `make archive-macos` 生成）：
+本地源码构建校验参考（需自行执行 `make archive-macos` 生成；当前最新构建包含 PR #66–#67）：
 
 | 文件 | 大小 | SHA-256 |
 | :--- | :--- | :--- |
-| `Relay-0.1.0-arm64.zip`（本地构建参考） | 116 MB | `d59e87bf572c99c3836bcac05dff6ea1cbbc19e92deb7719bdd4191978c33fce` |
+| `Relay-0.1.0-arm64.zip`（本地构建参考） | 116 MB | `17134e35bc102f916341ffb524cf93aeb00b8d055f6c03b4e01a07935f515852` |
 
 [dmg]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg
 [sha]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg.sha256
@@ -124,7 +126,20 @@
 
 ## 架构概览
 
-![Relay 架构图](.github/assets/engine.svg)
+### 协同编排与上下文工程
+
+![Relay 协同编排与上下文工程架构图](.github/assets/collaboration-context.svg)
+
+| 会话 / 阶段 | 生命周期 | 传递什么内容 | 什么时候清空 / 隔离 |
+| :--- | :--- | :--- | :--- |
+| **开发者主会话**（`ephemeral: false`） | 保留 `sessionId` | 首轮：`systemPrompt` + 原始需求；返修轮：原始需求 + 上轮 `blocking[]` 阻塞清单（不塞整段审查正文） | 宿主会话失效触发 `session.fallback` 时自动清空并重开；切换工作区或重置成员时清空 |
+| **独立只读审查**（`ephemeral: true`） | 每轮新建无历史线程 | 用户原始需求 + `git status` / `git diff HEAD` 快照（含 ≤16 KiB 未跟踪文件）+ 交付说明（截断前 2000 字符）+ 强制 JSON `verdict` 约束 | **每次 `review_once` 或 `repair_review` 复审强制清空历史**，不读/不写 `member.sessionId`；前后对比 `git status --porcelain` 检测越界修改 |
+| **1v1 私聊**（`direct.ts`） | 按线程独立持久化 | `systemPrompt` + 最近 `context_limit` 条消息 + 图片多模态内容 | 新建线程时独立隔离，不污染群聊 `sessionId` |
+| **群聊普通对话**（`chat`） | 成员连续会话 | `@` 命中成员的 `roleSpec` + 本条消息 + 可选图片 | 仅在切换工作区 / 重置成员或会话失效时清空 |
+
+### 运行时分层
+
+![Relay 基础架构图](.github/assets/engine.svg)
 
 - **桌面端**：Electron + React + TypeScript（`apps/desktop/src/renderer/`），三栏式群聊布局与可收起群成员/群文件面板，统一 CSS Design Tokens（`tokens.css`）。
 - **后台服务 (`relayd`)**：运行在 Electron 内置 Node.js 24（`ELECTRON_RUN_AS_NODE=1`），经私有 Unix Domain Socket 提供 JSON-RPC 2.0 服务，退出时自动终止活跃子进程，重启时自动收敛遗留任务。

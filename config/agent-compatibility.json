@@ -52,6 +52,13 @@
         "note": "已验证 dsh headless 帮助契约，待执行真实对话闭环验证"
       }
     ],
+    "acp_stdio": [
+      {
+        "version": "1",
+        "level": "observed",
+        "note": "标准 ACP JSON-RPC v1 协议适配器，能力由 initialize 握手动态协商"
+      }
+    ],
     "openai_compat": []
   }
 }

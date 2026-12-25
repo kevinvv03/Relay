@@ -49,6 +49,10 @@ describe("Remote Bridge security hardening", () => {
     // Health check requires no auth
     const health = await fetch(`${baseUrl}/health`);
     expect(health.status).toBe(200);
+    const healthJson = (await health.json()) as Record<string, unknown>;
+    expect(healthJson.transport).toBe("http");
+    expect(healthJson.encrypted).toBe(false);
+    expect(typeof healthJson.recommendedTunnel).toBe("string");
 
     // Cross-origin browser request blocked (DNS rebinding / CSRF defense)
     const badOrigin = await fetch(`${baseUrl}/health`, {

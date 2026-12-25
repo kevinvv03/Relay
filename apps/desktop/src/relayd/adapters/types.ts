@@ -7,6 +7,7 @@ export type AgentKind =
   | "zcode_cli"
   | "deepseek_desktop"
   | "deepseek_cli"
+  | "acp_stdio"
   | "openai_compat";
 
 export type CompatibilityLevel = "verified" | "observed" | "unverified" | "blocked";
@@ -60,4 +61,5 @@ export interface AgentRunResult {
   reply: string;
   error: string;
   sessionId?: string;
+  unknownUpdateTypes?: string[];
 }

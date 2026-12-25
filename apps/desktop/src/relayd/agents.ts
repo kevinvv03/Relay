@@ -33,6 +33,7 @@ import {
   fetchProviderModels,
   probeProviderConnection,
 } from "./transports/httpSse.js";
+import { parseAcpCommand, probeAcpEndpoint } from "./transports/acp.js";
 
 const VALID_KINDS = new Set([
   "codex_desktop",
@@ -43,6 +44,7 @@ const VALID_KINDS = new Set([
   "zcode_cli",
   "deepseek_desktop",
   "deepseek_cli",
+  "acp_stdio",
   "openai_compat",
 ]);
 
@@ -476,6 +478,15 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
       status = "unavailable";
       detail = `未找到合法的 DeepSeek Harness CLI（dsh）：${raw}`;
     }
+  } else if (kind === "acp_stdio") {
+    if (!parseAcpCommand(endpoint)) {
+      status = "unavailable";
+      detail = `请填写合法的 ACP 启动命令（如 opencode acp）`;
+    } else {
+      const probe = await probeAcpEndpoint(endpoint);
+      status = probe.status;
+      detail = probe.detail;
+    }
   } else {
     const bin = findBinary(endpoint || "agy");
     if (bin) {
@@ -606,6 +617,10 @@ export async function testAgent(dataDir: string, params: Data): Promise<Data> {
     detail = String(info.detail);
   } else if (row.kind === "deepseek_cli") {
     ({ status, detail } = probeDeepseekCli(row.endpoint || "dsh"));
+  } else if (row.kind === "acp_stdio") {
+    const probe = await probeAcpEndpoint(row.endpoint);
+    status = probe.status;
+    detail = probe.detail;
   } else {
     const probe = await probeProviderConnection({
       endpoint: row.endpoint,

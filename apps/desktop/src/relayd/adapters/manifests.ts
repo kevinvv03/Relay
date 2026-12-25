@@ -129,6 +129,21 @@ export const AGENT_MANIFESTS: Record<AgentKind, AgentAdapterManifest> = {
       acp: false,
     },
   },
+  acp_stdio: {
+    kind: "acp_stdio",
+    label: "ACP 标准 Agent",
+    mode: "cli",
+    protocol: "acp-jsonrpc-stdio",
+    capabilities: {
+      streaming: true,
+      resume: false,
+      cancel: true,
+      readOnlySandbox: true,
+      ephemeralReview: true,
+      mcp: true,
+      acp: true,
+    },
+  },
   openai_compat: {
     kind: "openai_compat",
     label: "OpenAI 兼容 API",
