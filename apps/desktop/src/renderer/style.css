@@ -2313,7 +2313,7 @@ dialog.settings-dialog::backdrop {
 }
 
 .settings-nav-item.active {
-  background: var(--bg-selected);
+  background: var(--tint);
   color: var(--accent);
   font-weight: 600;
 }
@@ -3389,11 +3389,48 @@ select:focus {
   margin-left: auto;
 }
 
+.profile-name-display {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.profile-name-display:hover {
+  background: var(--bg-surface-hover);
+}
+
+.profile-name-pencil {
+  color: var(--text-muted);
+  opacity: 0.7;
+}
+
+.profile-name-display:hover .profile-name-pencil {
+  opacity: 1;
+}
+
+.profile-name-input {
+  width: 240px;
+  max-width: 100%;
+  padding: 4px 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
 .avatar-preset-grid {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   width: 100%;
 }
 
