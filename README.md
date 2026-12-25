@@ -49,13 +49,13 @@
 - **服务商图标与本地用户资料** — API 服务商成员自动匹配内置本地 SVG 品牌图标（DeepSeek / OpenAI / Anthropic / Gemini / Kimi / 通义千问 / OpenRouter / Ollama），无外部 CDN 依赖；桌面原生应用自动提取 `.app` 内置图标；支持在「设置 → 个人资料」自定义本地用户昵称与头像（预设或本地上传压缩保存）。
 - **独立私聊与多服务商 API 直连** — 支持创建独立 1v1 私聊，兼容 OpenAI（`/chat/completions`，支持 DeepSeek `reasoning_content` 思考过程展示）和 Anthropic（`/v1/messages`）协议，内置官方与自定义中转预设、一键拉取模型与分层连通性诊断。
 - **交付物抽屉与审查卡片** — 长篇 Markdown 文档与 `git diff` 自动整理为可下载附件卡片并同步至右栏「群文件」，点击在右侧抽屉预览；内部审查 JSON 解析为 `ReviewCard` 并默认折叠原始输出。
-- **Codex 式设置中心与多主题** — Agent 连接、角色与提示词、个人资料、手机远程控制、外观与主题（跟随系统 / 浅色 / 深色）与通用说明统一收敛至底部设置入口。
+- **Codex 式设置中心与多主题** — 个人资料（置顶）、Agent 连接（本机检测按「已接入 / 可接入 / 未检测到」分组并支持网格对齐）、角色与提示词、手机远程控制、外观与主题（跟随系统 / 浅色 / 深色）与通用说明统一收敛至底部设置入口。
 - **多 Agent 群聊协作与 ACP 标准适配器** — 在同一个群聊内接入多个真实 Agent（含通用 `acp_stdio` 标准协议适配器，通过 `initialize` 握手协商能力、响应 `session/request_permission` 并追踪未知事件漂移，降低宿主升级带来的脆性）。
 - **内置与自定义角色库** — 内置 6 个基础角色（方案设计者、方案评审者、开发者、代码评审者、测试工程师、通用成员），支持自定义角色；提示词支持**默认 / 增量补充 / 覆盖**三种模式，并可按群聊单独覆写。
 - **自主交接与团队协作（GoalPipeline / TeamPipeline）** — 参考 AgentScope 2.x 协作设计：
   - **修复并审查（`GoalPipeline`）**：通过统一 `PipelineArtifact` 传递 `git diff`、工作区文件与执行摘要，使用 `[system-reminder]` 包装阻塞项返修，并在 `ephemeral: true` 无历史只读线程中复核；所有步骤与产物持久化至 `run_steps` 表；只读回合前后校验 `git status --porcelain` 快照防越界（ACP 同时自动拒绝写权限请求）。
   - **团队协作（`TeamPipeline`）**：在模式菜单切换「团队协作」，由 Leader 拆解任务并按白名单派发（上限 6 次）给群成员在隔离上下文执行，最后仅把各成员最终结果与产物（**results-only**）交回 Leader 汇总，适合 PPT/文档/调研等多角色任务。
-- **手机远程控制（默认关闭）** — 可在设置中按需开启本地 Remote Bridge，通过 6 位一次性配对码绑定手机端；严格限制在白名单 RPC（群聊查看、发送与暂停/恢复/终止/验收），桌面端 API Key 永不泄露；`/health` 与 `system.status` 显式透传传输安全元数据（明文 HTTP 建议配合隧道使用）。
+- **手机远程控制（默认关闭）** — 可在设置中按需开启远程控制，支持**云端端到端加密隧道**（默认，经零知识 WebSocket 中继转发 **AES-256-GCM** 密文，并生成 `relay://pair?...` 配对链接；支持自定义中继地址）与**局域网直连**（6 位一次性配对码）两种模式。严格限制在白名单 RPC（群聊查看、发送与暂停/恢复/终止/验收），桌面端 API Key 永不泄露；远程写代码任务（`repair_review` 与 `team` 模式）默认关闭，需桌面端显式开启。
 - **轻量、开箱即用** — 桌面端直接复用 Electron 内置 Node.js 24（`node:sqlite` + 私有 `0600` Unix Domain Socket），不捆绑独立 Python 运行时。
 
 ## 支持的 Agent
@@ -82,9 +82,9 @@
 
 `apps/mobile/` 提供基于 **Expo + React Native + TypeScript** 的独立移动端应用：
 
-- **远程群聊控制**：通过桌面端「设置 → 手机远程控制」生成 5 分钟有效、最多尝试 5 次的 6 位一次性配对码（手动输入配对），查看已脱敏的群聊消息、发送普通对话或 `@` 指令并执行暂停 / 恢复 / 终止 / 验收。默认仅允许只读/对话，写代码任务（`repair_review`）需桌面端显式开启。
+- **远程群聊控制**：当前移动端 UI 支持通过桌面端「局域网直连」生成的 6 位一次性配对码（5 分钟有效、最多尝试 5 次）手动配对，查看已脱敏的群聊消息、发送普通对话或 `@` 指令并执行暂停 / 恢复 / 终止 / 验收；云端 E2EE 配对链接解析与配置契约（`pairUri.ts`）已就绪，端到端 UI 接线正在推进中。默认仅允许只读/对话，`repair_review` 与 `team` 模式需桌面端显式开启。
 - **直连 API Key 私聊**：原生端（iOS / Android）通过 `expo-secure-store` 分条加密保存个人 API Key；Web PWA 版仅保留在当前会话内存中（不写入 `localStorage`），刷新后清除。
-- **传输安全提示**：当前 Remote Bridge 使用明文 HTTP（无 TLS），Android 默认禁用全局明文流量（`usesCleartextTraffic: false`）；建议通过 Tailscale、WireGuard 或 SSH 隧道访问桌面端。
+- **传输安全提示**：局域网直连模式使用明文 HTTP（无 TLS），Android 默认禁用全局明文流量（`usesCleartextTraffic: false`），建议仅在可信 Wi-Fi 或配合 Tailscale、WireGuard、SSH 隧道使用；跨网络访问建议使用桌面端云端端到端加密模式。
 
 ## 下载与安装
 
@@ -96,12 +96,6 @@
 | :--- | :--- | :--- |
 | [Relay-0.1.0-arm64.dmg][dmg] | 127 MB | `927c8adcd73918ce789f832fe6ea8f2a25885ae865662ff6fca3c17fdfb8e557` |
 | [Relay-0.1.0-arm64.dmg.sha256][sha] | — | 校验文件 |
-
-本地源码构建校验参考（需自行执行 `make archive-macos` 生成；当前最新构建包含 PR #66–#69）：
-
-| 文件 | 大小 | SHA-256 |
-| :--- | :--- | :--- |
-| `Relay-0.1.0-arm64.zip`（本地构建参考） | 116 MB | `5c1891b9f612e0da3d604acc8c8b42b9641d63fd9f47e2e52dc13c11255b9e95` |
 
 [dmg]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg
 [sha]: https://github.com/kevinvv03/Relay/releases/download/v0.1.0-preview/Relay-0.1.0-arm64.dmg.sha256
@@ -123,7 +117,7 @@
 ## 快速上手
 
 1. 点击左下角 **设置 → Agent 连接 → 本机检测**，接入本机已安装的 Codex / Antigravity / ZCode / DeepSeek Harness 原生应用与 CLI，或手动添加 API 服务商。
-2. （可选）在 **设置 → 角色与提示词** 中调整角色提示词；在 **个人资料** 中修改昵称与头像；在 **外观与主题** 中切换浅色 / 深色 / 跟随系统；在 **手机远程控制** 中按需开启远程桥接并生成配对码。
+2. （可选）在 **设置 → 个人资料** 中修改昵称与头像；在 **角色与提示词** 中调整角色提示词；在 **外观与主题** 中切换浅色 / 深色 / 跟随系统；在 **手机远程控制** 中按需选择云端加密或局域网直连模式并开启服务。
 3. 点击左侧「群聊」或「私聊」旁的 `+` 按钮创建会话；悬停会话项可置顶，按 `⌘ B` 或点击左上角侧栏图标可收起/展开侧边栏。
 4. 在输入框输入 `@` 选择成员发送消息；通过输入框工具栏的模式下拉菜单切换到 **修复并审查**，即可体验开发 → 自动捕获差异 → 独立只读审查 → 人工验收闭环。
 
@@ -147,7 +141,8 @@
 
 - **桌面端**：Electron + React + TypeScript（`apps/desktop/src/renderer/`），三栏式群聊布局与可收起群成员/群文件面板，统一 CSS Design Tokens（`tokens.css`）。
 - **后台服务 (`relayd`)**：运行在 Electron 内置 Node.js 24（`ELECTRON_RUN_AS_NODE=1`），经私有 Unix Domain Socket 提供 JSON-RPC 2.0 服务，退出时自动终止活跃子进程，重启时自动收敛遗留任务。
-- **远程桥接 (`remoteBridge.ts`)**：默认关闭、按需监听本机或用户授权的 LAN 接口，一次性配对码换取 SHA-256 哈希存储的设备 Bearer Token，并执行严格 RPC 白名单。
+- **远程桥接与端到端加密隧道 (`remoteBridge.ts` / `relayTunnelClient.ts` / `e2ee.ts`)**：默认关闭；局域网模式通过一次性配对码换取 SHA-256 哈希存储的设备 Bearer Token，云端模式由桌面端出站连接 WebSocket 中继并使用 **AES-256-GCM** 端到端加密传输（`relay://pair?...` 配对链接分发房间密钥）；两种模式共用严格的 `REMOTE_RPC_ALLOWLIST` 与 `allowRemoteWrite` 门控。
+- **零知识云中继 (`services/cloud-relay/`)**：基于 Cloudflare Workers + SQLite Durable Objects 的轻量 WebSocket 中继服务，仅在 `host` 与 `client` 间转发不透明密文帧（禁止 `client → client` 广播），强制校验房间 ID、256 KiB 帧上限与单房最大 7 个客户端，不解密、不存储、不记录业务内容；自建部署说明见 [`services/cloud-relay/README.md`](services/cloud-relay/README.md)。
 - **移动端 (`apps/mobile/`)**：独立 Expo + React Native + TypeScript 工程（已从根 `pnpm-workspace.yaml` 隔离），支持 Android / iOS / Web PWA。
 - **存储与安全**：`node:sqlite`（WAL 模式）保存群聊、私聊、消息、角色、执行状态与已配对设备；密钥独立存储于系统安全存储（Electron `safeStorage` / Expo `SecureStore`）。
 - **兼容矩阵**：`config/agent-compatibility.json` 记录各 Agent 版本的验证等级（`verified` / `observed` / `unverified`）。
