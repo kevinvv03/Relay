@@ -3,6 +3,9 @@ import { decryptEnvelope, encryptEnvelope } from "./e2ee.js";
 import { logInfo, logWarn } from "./logger.js";
 import { REMOTE_RPC_ALLOWLIST } from "./remoteBridge.js";
 
+export const DEFAULT_CLOUD_RELAY_URL =
+  "wss://relay-cloud-relay.yb0119yb.workers.dev";
+
 const MIN_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
 const MAX_INCOMING_FRAME_BYTES = 256 * 1024;

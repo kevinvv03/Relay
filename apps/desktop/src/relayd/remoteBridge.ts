@@ -3,7 +3,13 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { networkInterfaces } from "node:os";
 import { basename } from "node:path";
 import { nowIso, withDb, type Data } from "./db.js";
+import { buildTunnelPairUri, generateRoomId, generateRoomKey } from "./e2ee.js";
 import { logInfo, logWarn } from "./logger.js";
+import {
+  DEFAULT_CLOUD_RELAY_URL,
+  RelayTunnelClient,
+  type TunnelStatus,
+} from "./relayTunnelClient.js";
 
 /**
  * Strictly allowlisted RPC methods exposed to paired mobile devices.
@@ -50,6 +56,13 @@ interface ActiveBridge {
   pendingPair: PendingPairCode | null;
   rateBuckets: Map<string, number[]>;
   lastWarnAt: number;
+  tunnel?: {
+    client: RelayTunnelClient;
+    relayUrl: string;
+    roomId: string;
+    roomKey: string;
+    status: TunnelStatus;
+  };
 }
 
 type LocalDispatchFn = (
@@ -370,6 +383,18 @@ export function getRemoteStatus(dataDir: string): Data {
     lanIps,
     url: baseUrl,
     pendingPair: pending,
+    tunnel: active?.tunnel
+      ? {
+          status: active.tunnel.status,
+          relayUrl: active.tunnel.relayUrl,
+          pairUri: buildTunnelPairUri({
+            relayUrl: active.tunnel.relayUrl,
+            roomId: active.tunnel.roomId,
+            key: active.tunnel.roomKey,
+          }),
+        }
+      : null,
+    defaultRelayUrl: DEFAULT_CLOUD_RELAY_URL,
     devices: listRemoteDevices(dataDir),
     allowlist: Array.from(REMOTE_RPC_ALLOWLIST),
   };
@@ -400,6 +425,8 @@ export async function startRemoteBridge(
     allowLan?: boolean;
     allowRemoteWrite?: boolean;
     port?: number;
+    useCloudTunnel?: boolean;
+    relayUrl?: string;
     dispatchFn: LocalDispatchFn;
   },
 ): Promise<Data> {
@@ -618,7 +645,7 @@ export async function startRemoteBridge(
     const addr = server.address();
     const actualPort = typeof addr === "object" && addr ? addr.port : port;
     const lanIps = getAllLanIpv4();
-    bridges.set(dataDir, {
+    const bridgeEntry: ActiveBridge = {
       server,
       host,
       port: actualPort,
@@ -628,8 +655,39 @@ export async function startRemoteBridge(
       pendingPair: null,
       rateBuckets: new Map(),
       lastWarnAt: 0,
-    });
-    logInfo("remote.started", { host, port: actualPort, allowRemoteWrite }, dataDir);
+    };
+    if (opts.useCloudTunnel) {
+      const relayUrl = (opts.relayUrl?.trim() || DEFAULT_CLOUD_RELAY_URL).replace(/\/+$/, "");
+      const roomId = generateRoomId();
+      const roomKey = generateRoomKey();
+      const tunnelState = {
+        client: null as unknown as RelayTunnelClient,
+        relayUrl,
+        roomId,
+        roomKey,
+        status: "connecting" as TunnelStatus,
+      };
+      const client = new RelayTunnelClient({
+        relayUrl,
+        roomId,
+        roomKey,
+        dataDir,
+        allowRemoteWrite,
+        dispatch: opts.dispatchFn,
+        onStatusChange: (next) => {
+          tunnelState.status = next;
+        },
+      });
+      tunnelState.client = client;
+      bridgeEntry.tunnel = tunnelState;
+      client.start();
+    }
+    bridges.set(dataDir, bridgeEntry);
+    logInfo(
+      "remote.started",
+      { host, port: actualPort, allowRemoteWrite, cloudTunnel: Boolean(opts.useCloudTunnel) },
+      dataDir,
+    );
     return getRemoteStatus(dataDir);
   })();
 
@@ -645,6 +703,7 @@ export async function stopRemoteBridge(dataDir: string): Promise<Data> {
   const existing = bridges.get(dataDir);
   if (existing) {
     bridges.delete(dataDir);
+    existing.tunnel?.client.stop();
     existing.server.closeIdleConnections?.();
     existing.server.closeAllConnections?.();
     await new Promise<void>((resolve) => existing.server.close(() => resolve()));
@@ -672,6 +731,8 @@ export async function remoteDispatch(
     return await startRemoteBridge(dataDir, {
       allowLan: Boolean(params.allowLan),
       allowRemoteWrite: Boolean(params.allowRemoteWrite),
+      useCloudTunnel: Boolean(params.useCloudTunnel),
+      relayUrl: typeof params.relayUrl === "string" ? params.relayUrl : undefined,
       port: typeof params.port === "number" ? params.port : DEFAULT_PORT,
       dispatchFn,
     });
