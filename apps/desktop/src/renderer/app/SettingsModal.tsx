@@ -52,9 +52,9 @@ const NAV_ITEMS: {
   label: string;
   icon: typeof Zap;
 }[] = [
+  { id: "profile", label: "个人资料", icon: UserCircle2 },
   { id: "agents", label: "Agent 连接", icon: Zap },
   { id: "roles", label: "角色与提示词", icon: ShieldCheck },
-  { id: "profile", label: "个人资料", icon: UserCircle2 },
   { id: "remote", label: "手机远程控制", icon: Smartphone },
   { id: "appearance", label: "外观与主题", icon: Sun },
   { id: "about", label: "通用与说明", icon: Info },
@@ -153,6 +153,9 @@ export function SettingsModal({
   const currentMeta =
     NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0]!;
 
+  const isNameDirty =
+    sanitizeDisplayName(nameDraft) !== userProfile.displayName;
+
   const commitDisplayName = () => {
     if (!onUpdateUserProfile) return;
     const clean = sanitizeDisplayName(nameDraft);
@@ -164,6 +167,7 @@ export function SettingsModal({
     setNameDraft(clean);
     if (clean !== userProfile.displayName) {
       onUpdateUserProfile({ ...userProfile, displayName: clean });
+      onNotify?.("已保存昵称");
     }
   };
 
@@ -172,6 +176,7 @@ export function SettingsModal({
     try {
       const dataUrl = await compressAvatarFile(file);
       onUpdateUserProfile({ ...userProfile, avatarUrl: dataUrl });
+      onNotify?.("已更新头像");
     } catch (e) {
       onNotify?.(String(e).replace(/^.*Error: /, ""));
     }
@@ -181,7 +186,15 @@ export function SettingsModal({
     <dialog
       ref={dialogRef}
       className="settings-dialog"
-      onCancel={onClose}
+      onCancel={(e) => {
+        // Native <input type="file"> dispatches a bubbling `cancel` event when
+        // the user cancels the OS file picker; ignore it so the modal stays open.
+        if (e.target !== e.currentTarget) {
+          e.stopPropagation();
+          return;
+        }
+        onClose();
+      }}
       aria-label="Relay 设置"
     >
       <div className="settings-shell">
@@ -254,8 +267,26 @@ export function SettingsModal({
                       alt={userProfile.displayName}
                     />
                     <div className="profile-header-meta">
-                      <b>{userProfile.displayName}</b>
-                      <small>本地资料仅保存在当前设备，不会上传至第三方服务</small>
+                      <div className="inline-input">
+                        <input
+                          aria-label="本地用户昵称"
+                          value={nameDraft}
+                          maxLength={32}
+                          placeholder="输入你的昵称"
+                          onChange={(e) => setNameDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") commitDisplayName();
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={!isNameDirty}
+                          onClick={commitDisplayName}
+                        >
+                          保存
+                        </button>
+                      </div>
                       <div className="profile-upload-actions">
                         <input
                           ref={fileInputRef}
@@ -286,27 +317,11 @@ export function SettingsModal({
                           <RotateCcw size={13} />
                           恢复默认
                         </button>
+                        <small className="profile-local-note">
+                          仅保存在本地设备
+                        </small>
                       </div>
                     </div>
-                  </div>
-                </div>
-
-                <div className="settings-card column">
-                  <b>显示昵称</b>
-                  <div className="inline-input">
-                    <input
-                      aria-label="本地用户昵称"
-                      value={nameDraft}
-                      maxLength={32}
-                      placeholder="输入你的昵称"
-                      onChange={(e) => setNameDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") commitDisplayName();
-                      }}
-                    />
-                    <button type="button" className="primary" onClick={commitDisplayName}>
-                      保存
-                    </button>
                   </div>
                 </div>
 

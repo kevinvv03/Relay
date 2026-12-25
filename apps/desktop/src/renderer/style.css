@@ -3371,21 +3371,30 @@ select:focus {
 .profile-header-meta {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
+  flex: 1;
   min-width: 0;
 }
 
 .profile-upload-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  margin-top: 6px;
+}
+
+.profile-local-note {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin-left: auto;
 }
 
 .avatar-preset-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(52px, 1fr));
-  gap: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
 }
 
 .avatar-preset-btn {
