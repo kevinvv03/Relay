@@ -416,6 +416,8 @@ export function SettingsModal({
                     <kbd>⌘ K</kbd>
                     <span>显示 / 隐藏侧边栏</span>
                     <kbd>⌘ B</kbd>
+                    <span>显示 / 隐藏右侧栏</span>
+                    <kbd>⌘ \</kbd>
                     <span>发送消息</span>
                     <kbd>Enter</kbd>
                     <span>消息换行</span>

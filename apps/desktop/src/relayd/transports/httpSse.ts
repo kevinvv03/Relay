@@ -8,6 +8,7 @@ import {
 export interface ChatTurnMessage {
   role: "system" | "user" | "assistant";
   content: string;
+  images?: string[];
 }
 
 export interface HttpSseChatOptions {
@@ -17,6 +18,7 @@ export interface HttpSseChatOptions {
   apiKey: string;
   prompt?: string;
   systemPrompt?: string;
+  images?: string[];
   messages?: ChatTurnMessage[];
   temperature?: number;
   maxTokens?: number;
@@ -100,6 +102,53 @@ async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+const DATA_IMAGE_PARTS_RE = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i;
+
+function serializeOpenAiMessages(
+  messages: ChatTurnMessage[],
+): Array<{ role: string; content: unknown }> {
+  return messages.map((m) => {
+    const imgs = (m.images ?? []).filter((u) => DATA_IMAGE_PARTS_RE.test(u));
+    if (m.role !== "user" || imgs.length === 0) {
+      return { role: m.role, content: m.content };
+    }
+    const parts: Array<Record<string, unknown>> = [];
+    if (m.content) parts.push({ type: "text", text: m.content });
+    for (const url of imgs) {
+      parts.push({ type: "image_url", image_url: { url } });
+    }
+    return { role: m.role, content: parts };
+  });
+}
+
+function serializeAnthropicMessages(
+  messages: ChatTurnMessage[],
+): Array<{ role: string; content: unknown }> {
+  return messages
+    .filter((m) => m.role !== "system")
+    .map((m) => {
+      const imgs = (m.images ?? []).filter((u) => DATA_IMAGE_PARTS_RE.test(u));
+      if (m.role !== "user" || imgs.length === 0) {
+        return { role: m.role, content: m.content };
+      }
+      const parts: Array<Record<string, unknown>> = [];
+      for (const url of imgs) {
+        const match = url.match(DATA_IMAGE_PARTS_RE);
+        if (!match) continue;
+        parts.push({
+          type: "image",
+          source: {
+            type: "base64",
+            media_type: match[1]!.toLowerCase(),
+            data: match[2]!,
+          },
+        });
+      }
+      if (m.content) parts.push({ type: "text", text: m.content });
+      return { role: m.role, content: parts };
+    });
+}
+
 function buildMessages(opts: HttpSseChatOptions): ChatTurnMessage[] {
   if (opts.messages && opts.messages.length > 0) {
     return opts.messages;
@@ -108,7 +157,11 @@ function buildMessages(opts: HttpSseChatOptions): ChatTurnMessage[] {
   if (opts.systemPrompt?.trim()) {
     out.push({ role: "system", content: opts.systemPrompt });
   }
-  out.push({ role: "user", content: opts.prompt ?? "" });
+  out.push({
+    role: "user",
+    content: opts.prompt ?? "",
+    ...(opts.images && opts.images.length > 0 ? { images: opts.images } : {}),
+  });
   return out;
 }
 
@@ -150,7 +203,7 @@ export async function callOpenAiCompatibleStream(
       const payload: Record<string, unknown> = {
         model: opts.model,
         stream: Boolean(opts.onDelta),
-        messages,
+        messages: serializeOpenAiMessages(messages),
       };
       if (typeof opts.temperature === "number") {
         payload.temperature = opts.temperature;
@@ -312,9 +365,7 @@ export async function callAnthropicMessagesStream(
     .map((m) => m.content)
     .join("\n\n")
     .trim();
-  const chatMessages = allMessages
-    .filter((m) => m.role !== "system")
-    .map((m) => ({ role: m.role, content: m.content }));
+  const chatMessages = serializeAnthropicMessages(allMessages);
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",

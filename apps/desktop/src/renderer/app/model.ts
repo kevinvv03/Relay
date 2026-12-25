@@ -224,6 +224,7 @@ export type DirectMessage = {
   status: "sent" | "running" | "succeeded" | "failed" | "cancelled";
   error: string;
   modelUsed: string;
+  images?: string[];
   createdAt: string;
   updatedAt: string;
 };
@@ -278,6 +279,7 @@ export type GroupMessage = {
   verdict: "" | "approved" | "changes_required" | "needs_info";
   diffText: string;
   error: string;
+  images?: string[];
   createdAt: string;
   updatedAt: string;
 };
@@ -418,6 +420,7 @@ declare global {
         groupId: string;
         content: string;
         mode: ChatMode;
+        images?: string[];
       }): Promise<{
         message: GroupMessage;
         run: GroupRun | null;
@@ -453,6 +456,7 @@ declare global {
       directSend(params: {
         threadId: string;
         content: string;
+        images?: string[];
       }): Promise<{ userMessageId: string; messageId: string; threadId: string }>;
       directRegenerate(threadId: string): Promise<{ messageId: string; threadId: string }>;
       directStop(threadId: string): Promise<{ stopped: boolean; threadId: string }>;

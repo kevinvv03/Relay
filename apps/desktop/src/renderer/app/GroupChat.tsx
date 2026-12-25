@@ -36,6 +36,7 @@ import {
 } from "./chatUtils";
 import { ExecutionIndicator } from "./ExecutionIndicator";
 import { GroupMemberPanel } from "./GroupMemberPanel";
+import type { ImageAttachment } from "./imageAttachments";
 import { MarkdownView } from "./MarkdownView";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
 import { MentionText } from "./MentionText";
@@ -93,9 +94,28 @@ export function GroupChat({
   const [mode, setMode] = useState<ChatMode>("repair_review");
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
-  const [showRightPanel, setShowRightPanel] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 1120 : true,
-  );
+  const [showRightPanel, setShowRightPanel] = useState(() => {
+    if (typeof window === "undefined") return true;
+    try {
+      const saved = window.localStorage?.getItem("relay.right_panel_open.v1");
+      if (saved !== null) return saved === "1";
+    } catch {
+      /* ignore */
+    }
+    return window.innerWidth >= 1120;
+  });
+  const toggleRightPanel = useCallback((nextVal?: boolean) => {
+    setShowRightPanel((prev) => {
+      const next = typeof nextVal === "boolean" ? nextVal : !prev;
+      try {
+        window.localStorage?.setItem("relay.right_panel_open.v1", next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
+  const [lightboxUrl, setLightboxUrl] = useState("");
   const [showMenu, setShowMenu] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -188,9 +208,23 @@ export function GroupChat({
         setShowRightPanel(false);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && lightboxUrl) {
+        setLightboxUrl("");
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+        e.preventDefault();
+        toggleRightPanel();
+      }
+    };
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [lightboxUrl, toggleRightPanel]);
 
   useEffect(() => {
     if (!showMenu) return;
@@ -230,7 +264,10 @@ export function GroupChat({
     if (isNear) setShowJumpBottom(false);
   };
 
-  const send = async (attachments: AttachedSnippet[]) => {
+  const send = async (
+    attachments: AttachedSnippet[],
+    images: ImageAttachment[],
+  ) => {
     const parts: string[] = [];
     if (replyTarget) {
       parts.push(formatQuotePrefix(replyTarget.sender, replyTarget.snippet));
@@ -243,13 +280,14 @@ export function GroupChat({
       parts.push(`\n\n附件：\`${att.name}\`\n\`\`\`${ext}\n${att.content}\n\`\`\``);
     }
     const content = parts.join("").trim();
-    if (!content || sending) return;
+    if ((!content && images.length === 0) || sending) return;
     setSending(true);
     try {
       const res = await window.relay.chatSend({
         groupId: group.id,
         content,
         mode,
+        images: images.map((img) => img.dataUrl),
       });
       setInput("");
       setReplyTarget(null);
@@ -410,8 +448,8 @@ export function GroupChat({
               type="button"
               className={`icon-btn-subtle ${showRightPanel ? "active" : ""}`.trim()}
               aria-label={showRightPanel ? "收起群成员面板" : "展开群成员面板"}
-              title={showRightPanel ? "收起群成员面板" : "展开群成员面板"}
-              onClick={() => setShowRightPanel((v) => !v)}
+              title={showRightPanel ? "收起右栏 (⌘ \\)" : "展开右栏 (⌘ \\)"}
+              onClick={() => toggleRightPanel()}
             >
               <PanelRight size={17} />
             </button>
@@ -690,13 +728,30 @@ export function GroupChat({
                                 }
                               />
                             )}
-                            <div className="msg-body-text">
-                              <MentionText
-                                text={displayBody}
-                                knownNames={knownNames}
-                                onMentionClick={handleMentionClick}
-                              />
-                            </div>
+                            {msg.images && msg.images.length > 0 && (
+                              <div className="msg-image-grid">
+                                {msg.images.map((src, i) => (
+                                  <button
+                                    key={`${msg.id}-img-${i}`}
+                                    type="button"
+                                    className="msg-image-thumb"
+                                    aria-label={`预览图片 ${i + 1}`}
+                                    onClick={() => setLightboxUrl(src)}
+                                  >
+                                    <img src={src} alt={`附件图片 ${i + 1}`} />
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                            {displayBody && (
+                              <div className="msg-body-text">
+                                <MentionText
+                                  text={displayBody}
+                                  knownNames={knownNames}
+                                  onMentionClick={handleMentionClick}
+                                />
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -885,7 +940,7 @@ export function GroupChat({
         />
       </div>
 
-      {/* Right Slide-Over Artifact Preview OR Collapsible Members Panel */}
+      {/* Right Slide-Over Artifact Preview OR Horizontally Collapsible Members Panel */}
       {previewArtifact ? (
         <ArtifactPreview
           artifact={previewArtifact}
@@ -893,7 +948,10 @@ export function GroupChat({
           onDownload={(art) => void handleDownloadArtifact(art)}
         />
       ) : (
-        showRightPanel && (
+        <div
+          className={`right-panel-shell ${showRightPanel ? "is-open" : "is-collapsed"}`.trim()}
+          aria-hidden={!showRightPanel}
+        >
           <GroupMemberPanel
             group={group}
             activeRun={activeRun}
@@ -905,9 +963,33 @@ export function GroupChat({
             onEditGroup={onEdit}
             onPreviewArtifact={(art) => setPreviewArtifact(art)}
             onDownloadArtifact={(art) => void handleDownloadArtifact(art)}
-            onCloseMobile={() => setShowRightPanel(false)}
+            onCollapse={() => toggleRightPanel(false)}
           />
-        )
+        </div>
+      )}
+
+      {lightboxUrl && (
+        <div
+          className="image-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label="图片预览"
+          onClick={() => setLightboxUrl("")}
+        >
+          <button
+            type="button"
+            className="lightbox-close"
+            aria-label="关闭图片预览"
+            onClick={() => setLightboxUrl("")}
+          >
+            <X size={20} />
+          </button>
+          <img
+            src={lightboxUrl}
+            alt="预览大图"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
       )}
     </div>
   );
