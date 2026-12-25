@@ -3,17 +3,29 @@ import {
   Check,
   Copy,
   Globe,
-  KeyRound,
   Lock,
-  Power,
-  Shield,
+  RefreshCw,
   Smartphone,
-  Trash2,
   Wifi,
+  X,
 } from "lucide-react";
 import type { RemoteBridgeStatus } from "./model";
+import { QrCodeSvg } from "./QrCodeSvg";
 
 const FALLBACK_RELAY_URL = "wss://relay-cloud-relay.yb0119yb.workers.dev";
+
+function formatLastSeen(iso: string): string {
+  if (!iso) return "尚未连接";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "—";
+  const diffMin = Math.floor((Date.now() - ms) / 60_000);
+  if (diffMin < 1) return "刚刚连接";
+  if (diffMin < 60) return `上次连接时间 ${diffMin} 分钟前`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `上次连接时间 ${diffHr} 小时前`;
+  const diffDay = Math.floor(diffHr / 24);
+  return `上次连接时间 ${diffDay} 天前`;
+}
 
 export function RemoteControlPanel({
   onNotify,
@@ -25,6 +37,7 @@ export function RemoteControlPanel({
   const [relayUrl, setRelayUrl] = useState("");
   const [allowRemoteWrite, setAllowRemoteWrite] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
   const [copiedUri, setCopiedUri] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -46,37 +59,53 @@ export function RemoteControlPanel({
   }, [refresh]);
 
   useEffect(() => {
-    if (!status?.enabled) return;
+    if (!status?.enabled && !qrOpen) return;
     const poll = setInterval(() => {
       void refresh();
       setNowMs(Date.now());
     }, 2500);
     return () => clearInterval(poll);
-  }, [status?.enabled, refresh]);
+  }, [status?.enabled, qrOpen, refresh]);
 
-  const toggleBridge = async () => {
+  const startBridge = async (
+    mode: "cloud" | "lan",
+    writeAllowed: boolean,
+    customRelay = relayUrl,
+  ): Promise<RemoteBridgeStatus> => {
+    const next = await window.relay.remoteStart(
+      mode === "cloud"
+        ? {
+            allowLan: false,
+            allowRemoteWrite: writeAllowed,
+            useCloudTunnel: true,
+            relayUrl:
+              customRelay.trim() ||
+              status?.defaultRelayUrl ||
+              FALLBACK_RELAY_URL,
+          }
+        : {
+            allowLan: true,
+            allowRemoteWrite: writeAllowed,
+            useCloudTunnel: false,
+          },
+    );
+    setStatus(next);
+    return next;
+  };
+
+  const toggleEnabled = async (nextEnabled: boolean) => {
     if (busy || !status) return;
     setBusy(true);
     try {
-      const next = status.enabled
-        ? await window.relay.remoteStop()
-        : await window.relay.remoteStart(
-            connMode === "cloud"
-              ? {
-                  allowLan: false,
-                  allowRemoteWrite,
-                  useCloudTunnel: true,
-                  relayUrl:
-                    relayUrl.trim() || status.defaultRelayUrl || FALLBACK_RELAY_URL,
-                }
-              : {
-                  allowLan: true,
-                  allowRemoteWrite,
-                  useCloudTunnel: false,
-                },
-          );
-      setStatus(next);
-      onNotify?.(next.enabled ? "已开启手机远程控制" : "已关闭手机远程控制");
+      if (nextEnabled) {
+        await startBridge(connMode, allowRemoteWrite);
+        onNotify?.("已开启手机远程控制");
+      } else {
+        setQrOpen(false);
+        const next = await window.relay.remoteStop();
+        setStatus(next);
+        onNotify?.("已关闭手机远程控制");
+      }
     } catch (e) {
       onNotify?.(String(e).replace(/^.*Error: /, ""));
     } finally {
@@ -84,14 +113,14 @@ export function RemoteControlPanel({
     }
   };
 
-  const generatePairCode = async () => {
-    if (busy) return;
+  const toggleRemoteWrite = async (checked: boolean) => {
+    setAllowRemoteWrite(checked);
+    if (!status?.enabled || busy) return;
     setBusy(true);
     try {
-      await window.relay.remoteCreatePairCode();
-      await refresh();
-      setNowMs(Date.now());
-      onNotify?.("已生成配对码（5 分钟有效）");
+      await window.relay.remoteStop();
+      await startBridge(connMode, checked);
+      onNotify?.(checked ? "已允许手机端修改本地代码" : "已切换为仅查看与对话");
     } catch (e) {
       onNotify?.(String(e).replace(/^.*Error: /, ""));
     } finally {
@@ -99,14 +128,70 @@ export function RemoteControlPanel({
     }
   };
 
-  const copyPairUri = async (uri: string) => {
+  const switchMode = async (nextMode: "cloud" | "lan") => {
+    if (nextMode === connMode) return;
+    setConnMode(nextMode);
+    if (!status?.enabled || busy) return;
+    setBusy(true);
     try {
-      await navigator.clipboard.writeText(uri);
+      await window.relay.remoteStop();
+      await startBridge(nextMode, allowRemoteWrite);
+    } catch (e) {
+      onNotify?.(String(e).replace(/^.*Error: /, ""));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openPairModal = async () => {
+    if (busy || !status) return;
+    setBusy(true);
+    try {
+      let current = status;
+      if (!current.enabled) {
+        current = await startBridge(connMode, allowRemoteWrite);
+      }
+      if (!current.tunnel) {
+        await window.relay.remoteCreatePairCode();
+        await refresh();
+        setNowMs(Date.now());
+      }
+      setQrOpen(true);
+    } catch (e) {
+      onNotify?.(String(e).replace(/^.*Error: /, ""));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const regenerateQr = async () => {
+    if (busy || !status) return;
+    setBusy(true);
+    try {
+      if (connMode === "cloud") {
+        await window.relay.remoteStop();
+        await startBridge("cloud", allowRemoteWrite);
+      } else {
+        await window.relay.remoteCreatePairCode();
+        await refresh();
+        setNowMs(Date.now());
+      }
+      onNotify?.("已刷新配对二维码");
+    } catch (e) {
+      onNotify?.(String(e).replace(/^.*Error: /, ""));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyPayload = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
       setCopiedUri(true);
-      onNotify?.("已复制加密配对链接");
+      onNotify?.("已复制配对链接");
       setTimeout(() => setCopiedUri(false), 1800);
     } catch {
-      onNotify?.("复制失败，请手动选择复制");
+      onNotify?.("复制失败，请重试");
     }
   };
 
@@ -116,7 +201,7 @@ export function RemoteControlPanel({
     try {
       await window.relay.remoteRevokeDevice(id);
       await refresh();
-      onNotify?.("已撤销该设备访问权限");
+      onNotify?.("已撤销访问权限");
     } catch (e) {
       onNotify?.(String(e).replace(/^.*Error: /, ""));
     } finally {
@@ -127,203 +212,222 @@ export function RemoteControlPanel({
   const pairRemainingSec = status?.pendingPair
     ? Math.max(0, Math.floor((Date.parse(status.pendingPair.expiresAt) - nowMs) / 1000))
     : 0;
+  const qrValue = status?.tunnel?.pairUri || status?.pendingPair?.qrPayload || "";
   const tunnelStatus = status?.tunnel?.status;
 
   return (
-    <div className="settings-section">
-      <div className="settings-card">
-        <div className="settings-card-copy">
-          <b>手机远程控制</b>
-          <small>
-            {status?.enabled && status.tunnel ? (
-              <span className="remote-status-inline">
-                <Lock size={12} />
+    <div className="remote-panel">
+      <section className="remote-section">
+        <div className="remote-section-head">
+          <h4>可控制这台 Mac 的设备</h4>
+          <div className="remote-section-actions">
+            <button
+              type="button"
+              className="icon-btn-subtle"
+              aria-label="刷新设备状态"
+              title="刷新"
+              disabled={busy}
+              onClick={() => void refresh()}
+            >
+              <RefreshCw size={14} />
+            </button>
+            <button
+              type="button"
+              className="remote-btn-dark"
+              disabled={busy || !status}
+              onClick={() => void openPairModal()}
+            >
+              添加
+            </button>
+          </div>
+        </div>
+
+        <div className="remote-row">
+          <div className="remote-row-copy">
+            <b>允许连接</b>
+            {status?.enabled && status.tunnel && (
+              <small className="remote-inline-status">
+                <Lock size={11} />
                 {tunnelStatus === "connected"
                   ? "端到端加密已连接"
                   : tunnelStatus === "connecting"
-                    ? "正在建立加密通道…"
-                    : "连接已断开，重连中…"}
-              </span>
-            ) : (
-              "在手机上查看并控制当前群聊"
-            )}
-          </small>
-        </div>
-        <button
-          type="button"
-          className={status?.enabled ? "danger" : "primary"}
-          disabled={busy || !status}
-          onClick={() => void toggleBridge()}
-        >
-          <Power size={14} />
-          {status?.enabled ? "停止服务" : "开启服务"}
-        </button>
-      </div>
-
-      {!status?.enabled && (
-        <>
-          <div className="settings-card">
-            <div className="settings-card-copy">
-              <b>连接方式</b>
-              <small>
-                {connMode === "cloud"
-                  ? "全球可用，端到端加密，无需同一 Wi-Fi"
-                  : "未加密连接，仅建议在可信 Wi-Fi 下使用"}
+                    ? "正在连接中继…"
+                    : "重连中…"}
               </small>
-            </div>
-            <div className="theme-segmented" role="radiogroup" aria-label="连接方式">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={connMode === "cloud"}
-                className={connMode === "cloud" ? "active" : ""}
-                onClick={() => setConnMode("cloud")}
-              >
-                <Globe size={13} />
-                全球连接
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={connMode === "lan"}
-                className={connMode === "lan" ? "active" : ""}
-                onClick={() => setConnMode("lan")}
-              >
-                <Wifi size={13} />
-                局域网
-              </button>
-            </div>
-          </div>
-
-          <div className="settings-card">
-            <div className="settings-card-copy">
-              <b>允许修改本地代码</b>
-              <small>开启后手机端可发起修复与团队任务</small>
-            </div>
-            <label className="toggle-switch">
-              <input
-                type="checkbox"
-                aria-label="允许修改本地代码"
-                checked={allowRemoteWrite}
-                onChange={(e) => setAllowRemoteWrite(e.target.checked)}
-              />
-              <span className="toggle-track" />
-            </label>
-          </div>
-
-          {connMode === "cloud" && (
-            <details className="detect-group-collapse">
-              <summary className="detect-group-label">高级 · 自定义中继地址</summary>
-              <div className="settings-card column">
-                <input
-                  aria-label="自定义中继地址"
-                  placeholder={status?.defaultRelayUrl || FALLBACK_RELAY_URL}
-                  value={relayUrl}
-                  onChange={(e) => setRelayUrl(e.target.value)}
-                />
-                <small>留空使用默认官方免费中继，仅转发加密密文。</small>
-              </div>
-            </details>
-          )}
-        </>
-      )}
-
-      {status?.enabled && status.tunnel && (
-        <div className="settings-card column">
-          <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
-            <b>端到端加密配对链接</b>
-            <button
-              type="button"
-              onClick={() => void copyPairUri(status.tunnel!.pairUri)}
-            >
-              {copiedUri ? <Check size={13} /> : <Copy size={13} />}
-              {copiedUri ? "已复制" : "复制链接"}
-            </button>
-          </div>
-          <small style={{ fontFamily: "var(--font-mono)", wordBreak: "break-all" }}>
-            {status.tunnel.pairUri}
-          </small>
-          <small>链接内含本次随机加密密钥，请仅发送给你自己的手机。</small>
-        </div>
-      )}
-
-      {status?.enabled && !status.tunnel && (
-        <>
-          <div className="warning-banner" style={{ width: "100%" }}>
-            当前为局域网未加密连接，仅建议在可信 Wi-Fi 下使用。
-          </div>
-          <div className="settings-card column">
-            <div className="row" style={{ justifyContent: "space-between", width: "100%" }}>
-              <b>连接地址（{status.allowRemoteWrite ? "允许改代码" : "仅查看与对话"}）</b>
-              <small style={{ fontFamily: "var(--font-mono)" }}>{status.url}</small>
-            </div>
-            <div className="row" style={{ justifyContent: "flex-end", width: "100%" }}>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void generatePairCode()}
-              >
-                <KeyRound size={13} />
-                生成配对码
-              </button>
-            </div>
-            {status.pendingPair && pairRemainingSec > 0 && (
-              <div className="warning-banner" style={{ width: "100%" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <Shield size={16} />
-                  <span>
-                    配对码：
-                    <strong style={{ fontSize: 18, letterSpacing: 3 }}>
-                      {status.pendingPair.code}
-                    </strong>
-                    {" · "}剩余 {pairRemainingSec}s
-                  </span>
-                </div>
-              </div>
+            )}
+            {status?.enabled && !status.tunnel && (
+              <small>局域网直连 · {status.url}</small>
             )}
           </div>
-        </>
-      )}
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              aria-label="允许连接"
+              checked={Boolean(status?.enabled)}
+              disabled={busy || !status}
+              onChange={(e) => void toggleEnabled(e.target.checked)}
+            />
+            <span className="toggle-track" />
+          </label>
+        </div>
 
-      {status?.enabled && (
-        <div className="settings-card column">
-          <b>已配对设备（{status.devices.length}）</b>
-          {status.devices.length === 0 ? (
-            <small>暂无已配对手机设备</small>
-          ) : (
-            status.devices.map((d) => (
-              <div
-                key={d.id}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  width: "100%",
-                  gap: 8,
-                  paddingTop: 6,
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <Smartphone size={15} />
-                  <div>
-                    <b style={{ fontSize: 13 }}>{d.name}</b>
-                    <small style={{ display: "block" }}>
-                      最近活跃：{d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString() : "—"}
-                    </small>
+        {status?.devices && status.devices.length > 0 && (
+          <div className="remote-device-list">
+            {status.devices.map((d) => (
+              <div className="remote-row" key={d.id}>
+                <div className="remote-device-main">
+                  <Smartphone size={16} className="remote-device-icon" />
+                  <div className="remote-row-copy">
+                    <b>{d.name}</b>
+                    <small>{formatLastSeen(d.lastSeenAt)}</small>
                   </div>
                 </div>
                 <button
                   type="button"
-                  className="danger"
+                  className="remote-btn-soft"
                   disabled={busy}
                   onClick={() => void revoke(d.id)}
                 >
-                  <Trash2 size={13} />
-                  撤销
+                  撤销访问权限
                 </button>
               </div>
-            ))
-          )}
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="remote-section">
+        <div className="remote-section-head">
+          <h4>其他设置</h4>
+        </div>
+
+        <div className="remote-row">
+          <div className="remote-row-copy">
+            <b>允许修改本地代码</b>
+            <small>开启后手机端可发起修复与团队任务</small>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              aria-label="允许修改本地代码"
+              checked={allowRemoteWrite}
+              disabled={busy}
+              onChange={(e) => void toggleRemoteWrite(e.target.checked)}
+            />
+            <span className="toggle-track" />
+          </label>
+        </div>
+
+        <div className="remote-row">
+          <div className="remote-row-copy">
+            <b>连接方式</b>
+            <small>
+              {connMode === "cloud"
+                ? "全球端到端加密，无需同一 Wi-Fi"
+                : "未加密连接，仅建议在可信 Wi-Fi 下使用"}
+            </small>
+          </div>
+          <div className="theme-segmented" role="radiogroup" aria-label="连接方式">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={connMode === "cloud"}
+              className={connMode === "cloud" ? "active" : ""}
+              onClick={() => void switchMode("cloud")}
+            >
+              <Globe size={13} />
+              全球连接
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={connMode === "lan"}
+              className={connMode === "lan" ? "active" : ""}
+              onClick={() => void switchMode("lan")}
+            >
+              <Wifi size={13} />
+              局域网
+            </button>
+          </div>
+        </div>
+
+        {connMode === "cloud" && (
+          <details className="detect-group-collapse">
+            <summary className="detect-group-label">自定义中继地址</summary>
+            <div className="remote-relay-override">
+              <input
+                aria-label="自定义中继地址"
+                placeholder={status?.defaultRelayUrl || FALLBACK_RELAY_URL}
+                value={relayUrl}
+                onChange={(e) => setRelayUrl(e.target.value)}
+              />
+              <small>留空使用默认官方免费中继，仅转发加密密文。</small>
+            </div>
+          </details>
+        )}
+      </section>
+
+      {qrOpen && (
+        <div
+          className="remote-qr-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="扫码连接这台 Mac"
+          onClick={() => setQrOpen(false)}
+        >
+          <div
+            className="remote-qr-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="remote-qr-close icon-btn-subtle"
+              aria-label="关闭扫码弹窗"
+              onClick={() => setQrOpen(false)}
+            >
+              <X size={16} />
+            </button>
+            <h4>在手机上扫码连接这台 Mac</h4>
+            <small className="remote-qr-sub">
+              {status?.tunnel
+                ? "端到端加密 · 全球可用"
+                : "局域网直连 · 仅限可信 Wi-Fi"}
+            </small>
+            <div className="remote-qr-frame">
+              {qrValue ? (
+                <QrCodeSvg value={qrValue} size={196} />
+              ) : (
+                <div className="remote-qr-loading">正在生成二维码…</div>
+              )}
+            </div>
+            {!status?.tunnel && status?.pendingPair && pairRemainingSec > 0 && (
+              <div className="remote-qr-code">
+                配对码 <strong>{status.pendingPair.code}</strong> · {pairRemainingSec}s
+              </div>
+            )}
+            <div className="remote-qr-actions">
+              <button
+                type="button"
+                className="icon-btn-subtle"
+                aria-label="复制配对链接"
+                title="复制配对链接"
+                disabled={!qrValue}
+                onClick={() => void copyPayload(qrValue)}
+              >
+                {copiedUri ? <Check size={15} /> : <Copy size={15} />}
+              </button>
+              <button
+                type="button"
+                className="icon-btn-subtle"
+                aria-label="刷新二维码"
+                title="刷新二维码"
+                disabled={busy}
+                onClick={() => void regenerateQr()}
+              >
+                <RefreshCw size={15} />
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
