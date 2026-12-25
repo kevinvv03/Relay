@@ -9,12 +9,14 @@
     "test": "vitest run src"
   },
   "dependencies": {
+    "qrcode-generator": "^2.0.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.0",
     "@types/node": "^24.0.0",
+    "@types/qrcode-generator": "^1.0.6",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "electron": "^45.8.2",
