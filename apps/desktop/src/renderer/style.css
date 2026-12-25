@@ -3711,3 +3711,64 @@ select:focus {
     box-shadow: none;
   }
 }
+
+/* Neutral macOS-style toggle switch */
+.toggle-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 36px;
+  height: 20px;
+  flex: none;
+  cursor: pointer;
+}
+
+.toggle-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.toggle-track {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  transition: background 0.16s ease;
+}
+
+.toggle-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+  transition: transform 0.16s ease;
+}
+
+.toggle-switch input:checked + .toggle-track {
+  background: #18181b;
+}
+
+:root[data-theme="dark"] .toggle-switch input:checked + .toggle-track {
+  background: #e4e4e7;
+}
+
+:root[data-theme="dark"] .toggle-switch input:checked + .toggle-track::after {
+  background: #18181b;
+}
+
+.toggle-switch input:checked + .toggle-track::after {
+  transform: translateX(16px);
+}
+
+.toggle-switch input:focus-visible + .toggle-track {
+  outline: 2px solid var(--accent-border);
+  outline-offset: 2px;
+}
