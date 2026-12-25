@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 860" width="1240" height="860" role="img" aria-labelledby="title desc">
   <title id="title">Relay 协同编排与上下文工程架构图</title>
-  <desc id="desc">展示 Relay 如何参照多智能体编排分层设计，在群聊、修复并审查、只审一次、私聊四类模式中控制上下文传递、清空时机与只读隔离边界。</desc>
+  <desc id="desc">展示 Relay 在 GoalPipeline、TeamPipeline、独立只读审查与 1v1 私聊中如何控制上下文传递、清空时机、PipelineArtifact 产物与只读隔离边界。</desc>
   <defs>
     <style>
       text { font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; fill: #18181b; }
@@ -37,15 +37,14 @@
     </filter>
   </defs>
 
-  <!-- Canvas -->
-  <rect width="1200" height="760" rx="18" fill="#fbfbfd" stroke="#e4e4e7"/>
+  <rect width="1240" height="860" rx="18" fill="#fbfbfd" stroke="#e4e4e7"/>
 
   <!-- Header -->
   <text x="36" y="42" class="h1">Relay 协同编排与上下文工程架构</text>
-  <text x="36" y="64" class="sub">核心原则：角色隔离 · 最小上下文传递 · 复审强制清空历史（ephemeral） · 真实 Diff 证据闭环 · 宿主版本解耦（ACP）</text>
+  <text x="36" y="64" class="sub">GoalPipeline（执行-审查闭环）· TeamPipeline（Leader 拆解 + results-only 汇总）· 通用 PipelineArtifact · 零知识 E2EE 远程控制</text>
 
   <!-- Legend -->
-  <g transform="translate(740, 26)">
+  <g transform="translate(780, 26)">
     <rect x="0" y="0" width="424" height="36" rx="10" fill="#ffffff" stroke="#e4e4ef"/>
     <rect x="12" y="10" width="48" height="16" rx="8" fill="#dcfce7"/>
     <text x="36" y="21.5" text-anchor="middle" class="badge-pass">PASS</text>
@@ -65,178 +64,202 @@
   </g>
 
   <!-- Layer 1: Client & Control Plane -->
-  <rect x="28" y="88" width="1144" height="86" rx="14" fill="#ffffff" stroke="#e4e4ef" filter="url(#shadow)"/>
+  <rect x="28" y="88" width="1184" height="86" rx="14" fill="#ffffff" stroke="#e4e4ef" filter="url(#shadow)"/>
   <text x="48" y="110" class="sec">LAYER 1 · 交互入口与控制面</text>
 
   <rect x="48" y="120" width="290" height="42" rx="9" fill="#f4f2ff" stroke="#c4b5fd"/>
   <text x="62" y="138" class="box-t">Desktop 三栏群聊工作台</text>
-  <text x="62" y="153" class="small">群聊 · 私聊 · 图片输入 · 模型切换 · 抽屉预览</text>
+  <text x="62" y="153" class="small">群聊 · 私聊 · 图片输入 · 模型切换 · QR 配对弹窗</text>
 
-  <rect x="358" y="120" width="290" height="42" rx="9" fill="#f7f8fa" stroke="#d4d4d8"/>
-  <text x="372" y="138" class="box-t">Mobile Remote Bridge（默认关闭）</text>
-  <text x="372" y="153" class="small">6 位配对码 · 白名单 RPC · 仅透传脱敏状态</text>
+  <rect x="356" y="120" width="330" height="42" rx="9" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="370" y="138" class="box-t" style="fill:#166534">Mobile App（expo-camera 扫码 · E2EE）</text>
+  <text x="370" y="153" class="small" style="fill:#166534">Cloudflare 云中继 AES-256-GCM（默认）/ 局域网直连</text>
 
-  <line x1="650" y1="141" x2="686" y2="141" stroke="#6549e9" stroke-width="2" marker-end="url(#arr-purple)"/>
+  <line x1="686" y1="141" x2="720" y2="141" stroke="#6549e9" stroke-width="2" marker-end="url(#arr-purple)"/>
 
-  <rect x="692" y="120" width="460" height="42" rx="9" fill="#6549e9" stroke="#5b3fd6"/>
-  <text x="708" y="138" class="box-t" style="fill:#ffffff">relayd 调度内核（Node.js 24 · Unix Socket 0600）</text>
-  <text x="708" y="153" class="small" style="fill:#e9e4ff">@ 路由解析 · control_epoch 控制代次 · 角色提示词注入（default / append / override）</text>
+  <rect x="726" y="120" width="466" height="42" rx="9" fill="#6549e9" stroke="#5b3fd6"/>
+  <text x="742" y="138" class="box-t" style="fill:#ffffff">relayd 调度内核（Node.js 24 · Unix Socket 0600）</text>
+  <text x="742" y="153" class="small" style="fill:#e9e4ff">@ 路由 · control_epoch · 角色提示词注入 · REMOTE_RPC_ALLOWLIST 门控</text>
 
-  <!-- Arrow from Layer 1 to Layer 2 -->
-  <line x1="922" y1="162" x2="922" y2="196" stroke="#6549e9" stroke-width="2" marker-end="url(#arr-purple)"/>
+  <line x1="959" y1="162" x2="959" y2="196" stroke="#6549e9" stroke-width="2" marker-end="url(#arr-purple)"/>
   <line x1="193" y1="162" x2="193" y2="196" stroke="#6549e9" stroke-width="2" marker-end="url(#arr-purple)"/>
 
   <!-- Layer 2: Collaboration & Context Engineering Pipeline -->
-  <rect x="28" y="200" width="1144" height="398" rx="14" fill="#ffffff" stroke="#e4e4ef" filter="url(#shadow)"/>
-  <text x="48" y="222" class="sec">LAYER 2 · 协同编排与上下文工程流水线（chat.ts / direct.ts / roles.ts）</text>
+  <rect x="28" y="200" width="1184" height="504" rx="14" fill="#ffffff" stroke="#e4e4ef" filter="url(#shadow)"/>
+  <text x="48" y="222" class="sec">LAYER 2 · 协同编排与上下文工程流水线（chat.ts / pipelines/artifacts.ts / pipelines/team.ts / direct.ts）</text>
 
-  <!-- Left Column: Input Context Assembler -->
-  <rect x="48" y="242" width="232" height="196" rx="12" fill="#f9f8ff" stroke="#c4b5fd"/>
+  <!-- Left Column: Input Assembler -->
+  <rect x="48" y="242" width="234" height="230" rx="12" fill="#f9f8ff" stroke="#c4b5fd"/>
   <text x="64" y="266" class="box-t">① 上下文装配器</text>
-  <rect x="64" y="278" width="200" height="36" rx="7" fill="#ffffff" stroke="#e4e4ef"/>
+  <rect x="64" y="278" width="202" height="38" rx="7" fill="#ffffff" stroke="#e4e4ef"/>
   <text x="74" y="294" class="box-b" style="font-weight:600">原始需求 requirement</text>
-  <text x="74" y="308" class="small">用户原话（不可改写，全链路透传）</text>
+  <text x="74" y="309" class="small">用户原话（不可改写，全链路透传）</text>
 
-  <rect x="64" y="322" width="200" height="36" rx="7" fill="#ffffff" stroke="#e4e4ef"/>
-  <text x="74" y="338" class="box-b" style="font-weight:600">roleSpec.effectivePrompt</text>
-  <text x="74" y="352" class="small">内置/自定义角色 · 3 种提示词模式</text>
+  <rect x="64" y="324" width="202" height="38" rx="7" fill="#ffffff" stroke="#e4e4ef"/>
+  <text x="74" y="340" class="box-b" style="font-weight:600">roleSpec.effectivePrompt</text>
+  <text x="74" y="355" class="small">6 内置/自定义角色 · 3 种提示词模式</text>
 
-  <rect x="64" y="366" width="200" height="54" rx="7" fill="#fefce8" stroke="#fde047"/>
-  <text x="74" y="383" class="box-b" style="font-weight:600">运行模式分流（mode）</text>
-  <text x="74" y="398" class="small mono">chat · review_once</text>
-  <text x="74" y="412" class="small mono">repair_review (maxRounds = 2)</text>
+  <rect x="64" y="370" width="202" height="84" rx="7" fill="#fefce8" stroke="#fde047"/>
+  <text x="74" y="388" class="box-b" style="font-weight:600">运行模式分流（mode）</text>
+  <text x="74" y="405" class="small mono">chat · review_once</text>
+  <text x="74" y="421" class="small mono">repair_review (GoalPipeline)</text>
+  <text x="74" y="437" class="small mono">team (TeamPipeline, ≤6 次派单)</text>
 
-  <!-- Bottom-left: Direct 1v1 Chat Context -->
-  <rect x="48" y="458" width="232" height="120" rx="12" fill="#f7f8fa" stroke="#d4d4d8"/>
-  <text x="64" y="482" class="box-t">1v1 私聊独立上下文</text>
-  <rect x="206" y="468" width="60" height="18" rx="9" fill="#dbeafe"/>
-  <text x="236" y="480" text-anchor="middle" class="badge-keep">KEEP</text>
-  <text x="64" y="502" class="small">• 传：systemPrompt + 最近 N 条消息</text>
-  <text x="64" y="518" class="small">• 图片按 OpenAI/Anthropic 协议透传</text>
-  <text x="64" y="534" class="small">• 独立 direct_messages 表持久化</text>
-  <text x="64" y="550" class="small" style="fill:#b45309;font-weight:600">• 清空：新建私聊线程时隔离，不串群聊</text>
+  <!-- Bottom-left: Direct 1v1 Chat -->
+  <rect x="48" y="492" width="234" height="190" rx="12" fill="#f7f8fa" stroke="#d4d4d8"/>
+  <text x="64" y="516" class="box-t">1v1 私聊独立上下文</text>
+  <rect x="208" y="502" width="60" height="18" rx="9" fill="#dbeafe"/>
+  <text x="238" y="514" text-anchor="middle" class="badge-keep">KEEP</text>
+  <text x="64" y="540" class="small">• 传：systemPrompt + 最近 N 条消息</text>
+  <text x="64" y="558" class="small">• 图片按 OpenAI / Anthropic 透传</text>
+  <text x="64" y="576" class="small">• 独立 direct_messages 表持久化</text>
+  <text x="64" y="594" class="small" style="fill:#b45309;font-weight:600">• 清空：新线程隔离，不串群聊</text>
+  <rect x="64" y="616" width="202" height="48" rx="8" fill="#ffffff" stroke="#e4e4ef"/>
+  <text x="74" y="635" class="small" style="font-weight:700">PipelineArtifact（通用产物）</text>
+  <text x="74" y="652" class="small mono">git_diff | file | command_check | summary</text>
 
-  <!-- Middle-Top Lane: Developer Persistent Session -->
-  <rect x="330" y="242" width="490" height="150" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
-  <text x="348" y="266" class="box-t" style="fill:#1e3a8a">② 开发者主会话 · Developer（ephemeral: false）</text>
-  <rect x="698" y="252" width="104" height="18" rx="9" fill="#dbeafe"/>
-  <text x="750" y="264" text-anchor="middle" class="badge-keep">KEEP 复用会话</text>
+  <!-- Middle-Top: GoalPipeline Developer -->
+  <rect x="330" y="242" width="500" height="134" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+  <text x="348" y="264" class="box-t" style="fill:#1e3a8a">② GoalPipeline · 开发者（ephemeral: false）</text>
+  <rect x="708" y="250" width="104" height="18" rx="9" fill="#dbeafe"/>
+  <text x="760" y="262" text-anchor="middle" class="badge-keep">KEEP 复用会话</text>
 
-  <rect x="348" y="280" width="218" height="94" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
-  <rect x="358" y="290" width="42" height="16" rx="8" fill="#dcfce7"/>
-  <text x="379" y="301" text-anchor="middle" class="badge-pass">PASS</text>
-  <text x="406" y="302" class="box-b" style="font-weight:600">传递什么内容</text>
-  <text x="358" y="321" class="small">• 第 1 轮：systemPrompt + 原始需求</text>
-  <text x="358" y="337" class="small">• 返修轮：原始需求 + 上轮阻塞项</text>
-  <text x="358" y="352" class="small mono" style="fill:#1d4ed8">  blocking[]（不塞整段旧审查正文）</text>
-  <text x="358" y="366" class="small">• 权限：workspace_write</text>
+  <rect x="348" y="276" width="224" height="86" rx="8" fill="#ffffff" stroke="#bfdbfe"/>
+  <rect x="358" y="285" width="42" height="15" rx="7.5" fill="#dcfce7"/>
+  <text x="379" y="295.5" text-anchor="middle" class="badge-pass">PASS</text>
+  <text x="406" y="296.5" class="box-b" style="font-weight:600">传递什么内容</text>
+  <text x="358" y="314" class="small">• 首轮：systemPrompt + 原始需求</text>
+  <text x="358" y="330" class="small">• 返修：[system-reminder] blocking[]</text>
+  <text x="358" y="346" class="small">• 权限：workspace_write</text>
 
-  <rect x="580" y="280" width="222" height="94" rx="8" fill="#ffffff" stroke="#fed7aa"/>
-  <rect x="590" y="290" width="46" height="16" rx="8" fill="#fef3c7"/>
-  <text x="613" y="301" text-anchor="middle" class="badge-clear">CLEAR</text>
-  <text x="642" y="302" class="box-b" style="font-weight:600">什么时候清空</text>
-  <text x="590" y="321" class="small">• 保留同成员 sessionId 延续记忆</text>
-  <text x="590" y="337" class="small">• 宿主会话失效触发 session.fallback</text>
-  <text x="590" y="352" class="small">  自动清空旧 sessionId 并重开</text>
-  <text x="590" y="366" class="small">• 换工作区 / 人工重置成员时清空</text>
+  <rect x="584" y="276" width="228" height="86" rx="8" fill="#ffffff" stroke="#fed7aa"/>
+  <rect x="594" y="285" width="46" height="15" rx="7.5" fill="#fef3c7"/>
+  <text x="617" y="295.5" text-anchor="middle" class="badge-clear">CLEAR</text>
+  <text x="646" y="296.5" class="box-b" style="font-weight:600">什么时候清空</text>
+  <text x="594" y="314" class="small">• 保留同成员 sessionId 延续记忆</text>
+  <text x="594" y="330" class="small">• 会话失效触发 session.fallback 重开</text>
+  <text x="594" y="346" class="small">• 换工作区 / 人工重置时清空</text>
 
-  <!-- Arrow: Input Assembler -> Developer -->
-  <path d="M280,316 L326,316" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-blue)"/>
-  <text x="303" y="308" text-anchor="middle" class="edge-label" style="fill:#1d4ed8">指派</text>
+  <!-- Artifact Handoff Pill -->
+  <line x1="580" y1="376" x2="580" y2="404" stroke="#16a34a" stroke-width="2" marker-end="url(#arr-green)"/>
+  <rect x="394" y="381" width="372" height="21" rx="10.5" fill="#dcfce7" stroke="#86efac"/>
+  <text x="580" y="395" text-anchor="middle" class="small" style="fill:#166534;font-weight:700">自动交接：PipelineArtifact（git_diff + 安全文件列表 + 摘要）</text>
 
-  <!-- Handoff Artifact Bar between Developer & Reviewer -->
-  <line x1="575" y1="392" x2="575" y2="424" stroke="#16a34a" stroke-width="2" marker-end="url(#arr-green)"/>
-  <rect x="404" y="400" width="342" height="22" rx="11" fill="#dcfce7" stroke="#86efac"/>
-  <text x="575" y="414.5" text-anchor="middle" class="small" style="fill:#166534;font-weight:700">自动交接：git status + git diff HEAD（+ ≤16KB 未跟踪文件）</text>
+  <!-- Middle-Center: GoalPipeline Reviewer -->
+  <rect x="330" y="408" width="500" height="128" rx="12" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.5"/>
+  <text x="348" y="430" class="box-t" style="fill:#92400e">③ GoalPipeline · 独立审查（ephemeral: true）</text>
+  <rect x="678" y="416" width="134" height="18" rx="9" fill="#fef3c7"/>
+  <text x="745" y="428" text-anchor="middle" class="badge-clear">CLEAR 每轮强制新线程</text>
 
-  <!-- Middle-Bottom Lane: Independent Reviewer Ephemeral Thread -->
-  <rect x="330" y="430" width="490" height="148" rx="12" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.5"/>
-  <text x="348" y="454" class="box-t" style="fill:#92400e">③ 独立只读审查 · Reviewer（ephemeral: true）</text>
-  <rect x="668" y="440" width="134" height="18" rx="9" fill="#fef3c7"/>
-  <text x="735" y="452" text-anchor="middle" class="badge-clear">CLEAR 每轮强制新线程</text>
+  <rect x="348" y="442" width="224" height="80" rx="8" fill="#ffffff" stroke="#fde68a"/>
+  <rect x="358" y="451" width="42" height="15" rx="7.5" fill="#dcfce7"/>
+  <text x="379" y="461.5" text-anchor="middle" class="badge-pass">PASS</text>
+  <text x="406" y="462.5" class="box-b" style="font-weight:600">仅传必要证据</text>
+  <text x="358" y="480" class="small">• 原始需求 + PipelineArtifact 快照</text>
+  <text x="358" y="495" class="small">• 交付说明截断前 2000 字符（仅参考）</text>
+  <text x="358" y="510" class="small">• 强制 JSON verdict 约束</text>
 
-  <rect x="348" y="468" width="218" height="94" rx="8" fill="#ffffff" stroke="#fde68a"/>
-  <rect x="358" y="478" width="42" height="16" rx="8" fill="#dcfce7"/>
-  <text x="379" y="489" text-anchor="middle" class="badge-pass">PASS</text>
-  <text x="406" y="490" class="box-b" style="font-weight:600">仅传必要证据</text>
-  <text x="358" y="509" class="small">• 用户原始需求 requirement</text>
-  <text x="358" y="524" class="small">• 真实 git diff 快照（唯一事实来源）</text>
-  <text x="358" y="539" class="small">• 交付说明截断前 2000 字符（仅供参考）</text>
-  <text x="358" y="554" class="small">• 强制 JSON verdict 约束</text>
+  <rect x="584" y="442" width="228" height="80" rx="8" fill="#ffffff" stroke="#fca5a5"/>
+  <rect x="594" y="451" width="48" height="15" rx="7.5" fill="#fee2e2"/>
+  <text x="618" y="461.5" text-anchor="middle" class="badge-deny">GUARD</text>
+  <text x="648" y="462.5" class="box-b" style="font-weight:600">隔离与清空保证</text>
+  <text x="594" y="480" class="small">• 不读/不写 member.sessionId</text>
+  <text x="594" y="495" class="small">• 前后 git status --porcelain 告警</text>
+  <text x="594" y="510" class="small">• ACP 主动拒绝写权限请求</text>
 
-  <rect x="580" y="468" width="222" height="94" rx="8" fill="#ffffff" stroke="#fca5a5"/>
-  <rect x="590" y="478" width="48" height="16" rx="8" fill="#fee2e2"/>
-  <text x="614" y="489" text-anchor="middle" class="badge-deny">GUARD</text>
-  <text x="644" y="490" class="box-b" style="font-weight:600">隔离与清空保证</text>
-  <text x="590" y="509" class="small">• 不读/不写 member.sessionId</text>
-  <text x="590" y="524" class="small">• 前后 git status --porcelain 快照</text>
-  <text x="590" y="539" class="small">  越界修改即告警 readonly_violation</text>
-  <text x="590" y="554" class="small">• ACP 拒绝 write 权限请求</text>
+  <!-- Middle-Bottom: TeamPipeline (NEW) -->
+  <rect x="330" y="552" width="500" height="130" rx="12" fill="#f4f2ff" stroke="#a78bfa" stroke-width="1.5"/>
+  <text x="348" y="574" class="box-t" style="fill:#4c1d95">④ TeamPipeline · 团队协作（ephemeral: true · results-only）</text>
+  <rect x="698" y="560" width="114" height="18" rx="9" fill="#dcfce7"/>
+  <text x="755" y="572" text-anchor="middle" class="badge-pass">MAX 6 次派单</text>
 
-  <!-- Arrow: Input Assembler -> Reviewer (review_once) -->
-  <path d="M280,398 L304,398 L304,504 L326,504" fill="none" stroke="#d97706" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-amber)"/>
-  <text x="304" y="458" text-anchor="middle" class="small" style="fill:#b45309;font-weight:600">只审</text>
+  <rect x="348" y="586" width="142" height="80" rx="8" fill="#ffffff" stroke="#c4b5fd"/>
+  <text x="360" y="606" class="box-b" style="font-weight:700">team_plan</text>
+  <text x="360" y="623" class="small">Leader 拆解需求</text>
+  <text x="360" y="638" class="small">输出 delegations[]</text>
+  <text x="360" y="653" class="small">成员白名单校验</text>
 
-  <!-- Right Column: Verdict Gate & Human Accept -->
-  <rect x="866" y="242" width="286" height="336" rx="12" fill="#f7f8fa" stroke="#d4d4d8"/>
-  <text x="884" y="266" class="box-t">④ 裁决门与状态收敛</text>
+  <line x1="490" y1="626" x2="508" y2="626" stroke="#6549e9" stroke-width="1.8" marker-end="url(#arr-purple)"/>
 
-  <rect x="884" y="286" width="250" height="58" rx="9" fill="#dcfce7" stroke="#86efac"/>
-  <text x="898" y="306" class="box-b" style="font-weight:700;fill:#166534">verdict: approved（无阻塞）</text>
-  <text x="898" y="324" class="small" style="fill:#166534">→ awaiting_accept · 等待用户人工验收</text>
-  <text x="898" y="337" class="small" style="fill:#166534">（Developer 不能自行核销阻塞项）</text>
+  <rect x="512" y="586" width="142" height="80" rx="8" fill="#ffffff" stroke="#fde68a"/>
+  <text x="524" y="606" class="box-b" style="font-weight:700">team_delegate</text>
+  <text x="524" y="623" class="small">专员独立隔离执行</text>
+  <text x="524" y="638" class="small">附带原始需求+子任务</text>
+  <text x="524" y="653" class="small">采集产物 + 越界检测</text>
 
-  <rect x="884" y="362" width="250" height="66" rx="9" fill="#fef3c7" stroke="#fcd34d"/>
-  <text x="898" y="382" class="box-b" style="font-weight:700;fill:#92400e">verdict: changes_required</text>
-  <text x="898" y="400" class="small" style="fill:#92400e">→ 仅提取 blocking[] 回传下一轮</text>
-  <text x="898" y="415" class="small" style="fill:#92400e">round &lt; maxRounds 时自动返修</text>
+  <line x1="654" y1="626" x2="672" y2="626" stroke="#16a34a" stroke-width="1.8" marker-end="url(#arr-green)"/>
 
-  <rect x="884" y="446" width="250" height="54" rx="9" fill="#fee2e2" stroke="#fca5a5"/>
-  <text x="898" y="466" class="box-b" style="font-weight:700;fill:#991b1b">needs_info / JSON 缺失 / 越界</text>
-  <text x="898" y="484" class="small" style="fill:#991b1b">→ 停止自动流转，交由用户确认或接管</text>
+  <rect x="676" y="586" width="136" height="80" rx="8" fill="#ffffff" stroke="#86efac"/>
+  <text x="688" y="606" class="box-b" style="font-weight:700;fill:#166534">team_synthesize</text>
+  <text x="688" y="623" class="small">仅传 ≤1500 字摘要</text>
+  <text x="688" y="638" class="small">不传中间工具/推理日志</text>
+  <text x="688" y="653" class="small">Leader 汇总交付</text>
 
-  <rect x="884" y="514" width="250" height="48" rx="9" fill="#ffffff" stroke="#d4d4d8"/>
-  <text x="898" y="534" class="box-b" style="font-weight:600">异常与中断保护</text>
-  <text x="898" y="550" class="small">暂停 · 取消（进程组强杀）· 重启收敛</text>
+  <!-- Arrows from Assembler -->
+  <path d="M282,308 L326,308" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#arr-blue)"/>
+  <path d="M282,390 L306,390 L306,472 L326,472" fill="none" stroke="#d97706" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-amber)"/>
+  <path d="M282,438 L298,438 L298,622 L326,622" fill="none" stroke="#6549e9" stroke-width="1.8" marker-end="url(#arr-purple)"/>
 
-  <!-- Arrow: Reviewer -> Verdict Gate -->
-  <line x1="820" y1="504" x2="862" y2="504" stroke="#6549e9" stroke-width="2" marker-end="url(#arr-purple)"/>
-  <text x="841" y="495" text-anchor="middle" class="edge-label" style="fill:#5b3fd6">解析</text>
+  <!-- Right Column: Verdict Gate -->
+  <rect x="876" y="242" width="316" height="440" rx="12" fill="#f7f8fa" stroke="#d4d4d8"/>
+  <text x="894" y="266" class="box-t">⑤ 裁决门与状态收敛</text>
 
-  <!-- Loopback Arrow: changes_required -> Developer -->
-  <path d="M884,395 L846,395 L846,326 L824,326" fill="none" stroke="#d97706" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr-amber)"/>
-  <text x="846" y="362" text-anchor="middle" class="small" style="fill:#b45309;font-weight:700">返修</text>
+  <rect x="894" y="286" width="280" height="62" rx="9" fill="#dcfce7" stroke="#86efac"/>
+  <text x="908" y="306" class="box-b" style="font-weight:700;fill:#166534">approved / team_synthesize 完成</text>
+  <text x="908" y="324" class="small" style="fill:#166534">→ awaiting_accept · 等待人工验收</text>
+  <text x="908" y="339" class="small" style="fill:#166534">（Developer 不能自行核销阻塞项）</text>
+
+  <rect x="894" y="366" width="280" height="72" rx="9" fill="#fef3c7" stroke="#fcd34d"/>
+  <text x="908" y="386" class="box-b" style="font-weight:700;fill:#92400e">verdict: changes_required</text>
+  <text x="908" y="404" class="small" style="fill:#92400e">→ 包装 [system-reminder] blocking[]</text>
+  <text x="908" y="420" class="small" style="fill:#92400e">round &lt; maxRounds 时自动返修</text>
+
+  <rect x="894" y="456" width="280" height="60" rx="9" fill="#fee2e2" stroke="#fca5a5"/>
+  <text x="908" y="476" class="box-b" style="font-weight:700;fill:#991b1b">needs_info / JSON 缺失 / 越界</text>
+  <text x="908" y="494" class="small" style="fill:#991b1b">→ 停止自动流转，交由用户确认或接管</text>
+
+  <rect x="894" y="534" width="280" height="60" rx="9" fill="#ffffff" stroke="#d4d4d8"/>
+  <text x="908" y="554" class="box-b" style="font-weight:600">异常与中断保护</text>
+  <text x="908" y="572" class="small">暂停 · 取消（进程组强杀）· 重启收敛</text>
+
+  <rect x="894" y="610" width="280" height="56" rx="9" fill="#eff6ff" stroke="#93c5fd"/>
+  <text x="908" y="630" class="box-b" style="font-weight:700;fill:#1e3a8a">步骤持久化（run_steps）</text>
+  <text x="908" y="648" class="small" style="fill:#1e3a8a">记录输入/输出摘要、产物、状态与耗时</text>
+
+  <!-- Reviewer / Team -> Gate -->
+  <line x1="830" y1="472" x2="872" y2="472" stroke="#6549e9" stroke-width="2" marker-end="url(#arr-purple)"/>
+  <path d="M830,626 L856,626 L856,317 L890,317" fill="none" stroke="#16a34a" stroke-width="1.8" marker-end="url(#arr-green)"/>
+  <path d="M894,402 L854,402 L854,310 L834,310" fill="none" stroke="#d97706" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr-amber)"/>
 
   <!-- Layer 3: Adapters & Persistence -->
-  <rect x="28" y="618" width="1144" height="114" rx="14" fill="#ffffff" stroke="#e4e4ef" filter="url(#shadow)"/>
-  <text x="48" y="640" class="sec">LAYER 3 · 多协议适配器（防版本脆性）与本地持久化</text>
+  <rect x="28" y="724" width="1184" height="112" rx="14" fill="#ffffff" stroke="#e4e4ef" filter="url(#shadow)"/>
+  <text x="48" y="746" class="sec">LAYER 3 · 多协议适配器（防版本脆性）与本地持久化</text>
 
-  <rect x="48" y="652" width="186" height="62" rx="9" fill="#f4f2ff" stroke="#a78bfa" stroke-width="1.5"/>
-  <text x="62" y="672" class="box-t" style="fill:#4c1d95">acp_stdio（推荐标准）</text>
-  <text x="62" y="688" class="small">initialize 握手 · 能力协商</text>
-  <text x="62" y="703" class="small">权限门禁 · 未知事件漂移追踪</text>
+  <rect x="48" y="758" width="194" height="62" rx="9" fill="#f4f2ff" stroke="#a78bfa" stroke-width="1.5"/>
+  <text x="62" y="778" class="box-t" style="fill:#4c1d95">acp_stdio（推荐标准）</text>
+  <text x="62" y="794" class="small">initialize 握手 · 能力协商</text>
+  <text x="62" y="809" class="small">权限门禁 · 未知事件漂移追踪</text>
 
-  <rect x="248" y="652" width="186" height="62" rx="9" fill="#f7f8fa" stroke="#d4d4d8"/>
-  <text x="262" y="672" class="box-t">Codex 原生 / CLI</text>
-  <text x="262" y="688" class="small">App Server JSON-RPC /</text>
-  <text x="262" y="703" class="small">exec --json · 只读沙箱</text>
+  <rect x="256" y="758" width="194" height="62" rx="9" fill="#f7f8fa" stroke="#d4d4d8"/>
+  <text x="270" y="778" class="box-t">Codex 原生 / CLI</text>
+  <text x="270" y="794" class="small">App Server JSON-RPC /</text>
+  <text x="270" y="809" class="small">exec --json · 只读沙箱</text>
 
-  <rect x="448" y="652" width="194" height="62" rx="9" fill="#f7f8fa" stroke="#d4d4d8"/>
-  <text x="462" y="672" class="box-t">Antigravity / ZCode / DSH</text>
-  <text x="462" y="688" class="small">原生 Sidecar / 内置 CLI</text>
-  <text x="462" y="703" class="small">兼容矩阵 + 健康检查脚本</text>
+  <rect x="464" y="758" width="204" height="62" rx="9" fill="#f7f8fa" stroke="#d4d4d8"/>
+  <text x="478" y="778" class="box-t">Antigravity / ZCode / DSH</text>
+  <text x="478" y="794" class="small">原生 Sidecar / 内置 CLI</text>
+  <text x="478" y="809" class="small">兼容矩阵 + 健康检查脚本</text>
 
-  <rect x="656" y="652" width="194" height="62" rx="9" fill="#f7f8fa" stroke="#d4d4d8"/>
-  <text x="670" y="672" class="box-t">OpenAI / Anthropic SSE</text>
-  <text x="670" y="688" class="small">官方与自定义中转 · 图片多模态</text>
-  <text x="670" y="703" class="small">reasoning_content 折叠</text>
+  <rect x="682" y="758" width="200" height="62" rx="9" fill="#f7f8fa" stroke="#d4d4d8"/>
+  <text x="696" y="778" class="box-t">OpenAI / Anthropic SSE</text>
+  <text x="696" y="794" class="small">官方与自定义中转 · 图片多模态</text>
+  <text x="696" y="809" class="small">reasoning_content 折叠</text>
 
-  <rect x="866" y="652" width="286" height="62" rx="9" fill="#f0fdf4" stroke="#86efac"/>
-  <text x="880" y="672" class="box-t" style="fill:#14532d">SQLite（WAL）+ 系统安全存储</text>
-  <text x="880" y="688" class="small">group_messages / runs / direct_messages</text>
-  <text x="880" y="703" class="small">safeStorage / SecureStore（API Key 不出机）</text>
+  <rect x="896" y="758" width="296" height="62" rx="9" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="910" y="778" class="box-t" style="fill:#14532d">SQLite（WAL）+ 系统安全存储</text>
+  <text x="910" y="794" class="small">group_runs · run_steps · direct_messages</text>
+  <text x="910" y="809" class="small">safeStorage / SecureStore（API Key 不出机）</text>
 
-  <!-- Vertical connectors Layer 2 -> Layer 3 -->
-  <line x1="575" y1="598" x2="575" y2="616" stroke="#71717a" stroke-width="1.8" marker-end="url(#arr-gray)"/>
-  <line x1="1009" y1="598" x2="1009" y2="616" stroke="#71717a" stroke-width="1.8" marker-end="url(#arr-gray)"/>
+  <line x1="580" y1="704" x2="580" y2="722" stroke="#71717a" stroke-width="1.8" marker-end="url(#arr-gray)"/>
+  <line x1="1034" y1="704" x2="1034" y2="722" stroke="#71717a" stroke-width="1.8" marker-end="url(#arr-gray)"/>
 </svg>
