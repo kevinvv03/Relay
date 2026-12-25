@@ -4,6 +4,7 @@ import {
   Info,
   Monitor,
   Moon,
+  Pencil,
   RotateCcw,
   ShieldCheck,
   Smartphone,
@@ -137,11 +138,20 @@ export function SettingsModal({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const [nameDraft, setNameDraft] = useState(userProfile.displayName);
+  const [editingName, setEditingName] = useState(false);
 
   useEffect(() => {
     setNameDraft(userProfile.displayName);
   }, [userProfile.displayName]);
+
+  useEffect(() => {
+    if (editingName) {
+      nameInputRef.current?.focus();
+      nameInputRef.current?.select();
+    }
+  }, [editingName]);
 
   useEffect(() => {
     const d = dialogRef.current;
@@ -153,10 +163,8 @@ export function SettingsModal({
   const currentMeta =
     NAV_ITEMS.find((item) => item.id === activeTab) ?? NAV_ITEMS[0]!;
 
-  const isNameDirty =
-    sanitizeDisplayName(nameDraft) !== userProfile.displayName;
-
   const commitDisplayName = () => {
+    setEditingName(false);
     if (!onUpdateUserProfile) return;
     const clean = sanitizeDisplayName(nameDraft);
     if (!clean) {
@@ -169,6 +177,11 @@ export function SettingsModal({
       onUpdateUserProfile({ ...userProfile, displayName: clean });
       onNotify?.("已保存昵称");
     }
+  };
+
+  const cancelEditName = () => {
+    setNameDraft(userProfile.displayName);
+    setEditingName(false);
   };
 
   const handleAvatarUpload = async (file?: File) => {
@@ -267,26 +280,42 @@ export function SettingsModal({
                       alt={userProfile.displayName}
                     />
                     <div className="profile-header-meta">
-                      <div className="inline-input">
+                      {editingName ? (
                         <input
+                          ref={nameInputRef}
+                          className="profile-name-input"
                           aria-label="本地用户昵称"
                           value={nameDraft}
                           maxLength={32}
                           placeholder="输入你的昵称"
                           onChange={(e) => setNameDraft(e.target.value)}
+                          onBlur={commitDisplayName}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter") commitDisplayName();
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitDisplayName();
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              cancelEditName();
+                            }
                           }}
                         />
+                      ) : (
                         <button
                           type="button"
-                          className="primary"
-                          disabled={!isNameDirty}
-                          onClick={commitDisplayName}
+                          className="profile-name-display"
+                          aria-label="点击编辑昵称"
+                          title="点击编辑昵称"
+                          onClick={() => {
+                            setNameDraft(userProfile.displayName);
+                            setEditingName(true);
+                          }}
                         >
-                          保存
+                          <span>{userProfile.displayName}</span>
+                          <Pencil size={13} className="profile-name-pencil" />
                         </button>
-                      </div>
+                      )}
                       <div className="profile-upload-actions">
                         <input
                           ref={fileInputRef}
@@ -311,15 +340,13 @@ export function SettingsModal({
                           onClick={() => {
                             onUpdateUserProfile?.(DEFAULT_USER_PROFILE);
                             setNameDraft(DEFAULT_USER_PROFILE.displayName);
+                            setEditingName(false);
                             onNotify?.("已恢复默认个人资料");
                           }}
                         >
                           <RotateCcw size={13} />
                           恢复默认
                         </button>
-                        <small className="profile-local-note">
-                          仅保存在本地设备
-                        </small>
                       </div>
                     </div>
                   </div>
