@@ -5,7 +5,8 @@ import { App } from "./App";
 
 it("renders the group-chat-focused initial state without a desktop bridge", () => {
   const html = renderToStaticMarkup(<App />);
-  expect(html).toContain("<h1>Relay</h1>");
+  expect(html).toMatch(/<h1><button[^>]*aria-label="返回首页"[^>]*aria-current="page"[^>]*>.*?Relay/);
+  expect(html).toContain('aria-keyshortcuts="Meta+Shift+H Control+Shift+H"');
   expect(html).toContain("新建群聊");
   expect(html).toContain("今天想和谁协作？");
   expect(html).toContain("后台未连接");
