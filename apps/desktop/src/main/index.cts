@@ -54,6 +54,9 @@ const allowed = new Set([
   "chat.accept",
   "chat.preview",
   "chat.reviewControl",
+  "conversation.preview",
+  "conversation.change",
+  "conversation.archived",
   "direct.list",
   "direct.create",
   "direct.update",
@@ -355,6 +358,9 @@ function connect() {
         }
       }
       return callBackend(method, raw, 30000);
+    }
+    if (method.startsWith("conversation.")) {
+      return callBackend(method, {...(params as object), _reviewKey:reviewKey}, 120000);
     }
     if (method === "direct.send" || method === "direct.regenerate") {
       const raw =

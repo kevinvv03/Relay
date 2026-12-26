@@ -200,6 +200,11 @@ export type AgentConnection = {
   iconDataUrl?: string;
 };
 
+export type Conversation = {kind:"group" | "direct"; id:string; title:string; archivedAt?:string};
+export type ConversationAction = "rename" | "archive" | "restore" | "delete" | "clear" | "instructions";
+export type ConversationRequest = Pick<Conversation,"kind"|"id"> & {action:ConversationAction};
+export type ConversationPreview = {version:string; title:string; eligible:string[]; excluded:string[]; instructions?:string};
+
 export type DirectThread = {
   id: string;
   title: string;
@@ -463,6 +468,9 @@ declare global {
       chatPreview(groupId: string): Promise<{diff:string;digest:string;sections:string[]}>;
       chatReviewControl(params: {runId:string;action:string;epoch:number;version?:string;sections?:number[];status?:string;detail?:string}): Promise<{run:GroupRun}>;
       chatAccept(runId: string, version?: string): Promise<{ run: GroupRun }>;
+      archivedConversations(): Promise<{items:Conversation[]}>;
+      conversationPreview(params:ConversationRequest): Promise<ConversationPreview>;
+      changeConversation(params:ConversationRequest & {version:string; value?:string; sync?:boolean}): Promise<{ok:true}>;
       listDirectThreads(): Promise<{ threads: DirectThread[] }>;
       createDirectThread(params: {
         agentId: string;

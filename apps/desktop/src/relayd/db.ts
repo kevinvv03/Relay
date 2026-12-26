@@ -106,6 +106,15 @@ function getTableColumns(db: DatabaseSync, table: string): Set<string> {
 
 export function ensureSchema(db: DatabaseSync): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS conversation_archives (
+      kind TEXT NOT NULL, owner TEXT NOT NULL, archived_at TEXT NOT NULL, PRIMARY KEY (kind, owner)
+    );
+    CREATE TABLE IF NOT EXISTS codex_session_owners (
+      thread TEXT PRIMARY KEY, kind TEXT NOT NULL, owner TEXT NOT NULL, member TEXT NOT NULL,
+      agent TEXT NOT NULL, endpoint TEXT NOT NULL, workspace TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'active'
+    );
+    CREATE INDEX IF NOT EXISTS codex_session_owner ON codex_session_owners(kind, owner);
     CREATE TABLE IF NOT EXISTS direct_bindings (
       id TEXT PRIMARY KEY, session TEXT NOT NULL, endpoint TEXT NOT NULL
     );
@@ -209,6 +218,7 @@ export function ensureSchema(db: DatabaseSync): void {
       model TEXT NOT NULL DEFAULT '',
       system_prompt TEXT NOT NULL DEFAULT '',
       context_limit INTEGER NOT NULL DEFAULT 20,
+      auto_title INTEGER NOT NULL DEFAULT 0,
       pinned INTEGER NOT NULL DEFAULT 0,
       last_message_at TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
@@ -279,6 +289,10 @@ export function ensureSchema(db: DatabaseSync): void {
     db.exec("ALTER TABLE groups ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0");
   }
   const directCols = getTableColumns(db, "direct_threads");
+  if (!directCols.has("auto_title")) {
+    // Preserve legacy titles. Their creation intent is unknown.
+    db.exec("ALTER TABLE direct_threads ADD COLUMN auto_title INTEGER NOT NULL DEFAULT 0");
+  }
   if (!directCols.has("pinned")) {
     db.exec(
       "ALTER TABLE direct_threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",

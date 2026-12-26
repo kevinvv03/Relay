@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { assertBindable, assertIdle, assertOpen, forgetOwner, recordCreatedThread } from "./conversationStore.js";
 import { iconForKind } from "./agents.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import {
@@ -91,6 +92,7 @@ function validateMembers(db: DatabaseSync, rawMembers: unknown): ValidatedMember
     }
     const id =
       String(item.id ?? "").trim() || randomUUID().replaceAll("-", "");
+    assertBindable(String(item.sessionId ?? "").trim());
     validated.push({
       id,
       displayName,
@@ -220,7 +222,7 @@ export function loadGroupFromDb(db: DatabaseSync, groupId: string): Data {
 export function listGroups(dataDir: string): Data[] {
   return withDb(dataDir, (db) => {
     const ids = db
-      .prepare("SELECT id FROM groups ORDER BY pinned DESC, created_at DESC")
+      .prepare("SELECT id FROM groups g WHERE NOT EXISTS (SELECT 1 FROM conversation_archives WHERE kind='group' AND owner=g.id) ORDER BY pinned DESC, created_at DESC")
       .all() as Array<{ id: string }>;
     return ids.map((r) => loadGroupFromDb(db, r.id));
   });
@@ -228,6 +230,7 @@ export function listGroups(dataDir: string): Data[] {
 
 export function setGroupPinned(dataDir: string, params: Data): Data {
   const groupId = validText(params.id, 128).trim();
+  assertOpen(dataDir, "group", groupId);
   if (typeof params.pinned !== "boolean") {
     throw new Error("pinned 参数必须为布尔值");
   }
@@ -243,6 +246,7 @@ export function setGroupPinned(dataDir: string, params: Data): Data {
 
 export function getGroup(dataDir: string, params: Data): Data {
   const groupId = validText(params.id, 128).trim();
+  assertOpen(dataDir, "group", groupId);
   return withDb(dataDir, (db) => loadGroupFromDb(db, groupId));
 }
 
@@ -284,6 +288,7 @@ export function createGroup(dataDir: string, params: Data): Data {
 
 export function updateGroup(dataDir: string, params: Data): Data {
   const groupId = validText(params.id, 128).trim();
+  assertOpen(dataDir, "group", groupId);
   const expectedRev = params.revision;
   const name = validText(params.name, 120).trim();
   const workspacePath = normalizeWorkspacePath(params.workspacePath);
@@ -341,11 +346,10 @@ export function removeGroup(
   params: Data,
 ): { removed: boolean; id: string } {
   const groupId = validText(params.id, 128).trim();
+  assertOpen(dataDir, "group", groupId);
   withTx(dataDir, (db) => {
-    if (db.prepare("SELECT name FROM sqlite_master WHERE name='workspace_writers'").get() &&
-        db.prepare(`SELECT 1 FROM workspace_writers w JOIN group_runs r ON r.id=w.run_id
-          WHERE r.group_id=?`).get(groupId))
-      throw new Error("请先结束或核对该群的写入任务");
+    assertIdle(db, {kind:"group",id:groupId});
+    forgetOwner(db, "group", groupId);
     if (db.prepare("SELECT name FROM sqlite_master WHERE name='run_checkpoints'").get()) {
       db.prepare("DELETE FROM run_checkpoints WHERE run_id IN (SELECT id FROM group_runs WHERE group_id=?)").run(groupId);
       db.prepare("DELETE FROM chat_commands WHERE group_id=?").run(groupId);
@@ -372,14 +376,22 @@ export function updateMemberSession(
   memberId: string,
   sessionId: string,
   revision: number,
+  created?: {workspace: string; endpoint: string; agent: string},
 ): void {
-  withDb(dataDir, (db) => {
-    db.prepare(`UPDATE group_members SET session_id = ? WHERE id = ?
+  withTx(dataDir, (db) => {
+    const change = db.prepare(`UPDATE group_members SET session_id = ? WHERE id = ?
       AND EXISTS (SELECT 1 FROM groups WHERE id = group_members.group_id AND revision = ?)`).run(
       sessionId.trim(),
       memberId,
       revision,
     );
+    if (change.changes && created) {
+      const row = db.prepare(`SELECT group_id FROM group_members m JOIN agent_connections a
+        ON a.id=m.agent_id WHERE m.id=? AND a.id=? AND a.kind='codex_desktop' AND a.endpoint=?`)
+        .get(memberId,created.agent,created.endpoint);
+      if (row) recordCreatedThread(db, {kind:"group",id:String(row.group_id)}, memberId,
+        created.agent,created.endpoint,created.workspace,sessionId.trim());
+    }
   });
 }
 
