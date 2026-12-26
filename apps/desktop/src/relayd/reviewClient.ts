@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { setTimeout as pause } from "node:timers/promises";
 
 const socketPath = process.env.RELAY_SOCKET || join(homedir(),"Library","Application Support","Relay","relayd.sock");
-function rpc(method:string,params:object) {
+function rpc(method:"review.request" | "review.ack", params:object) {
   return new Promise<{id:string;state:string;report:string}>((resolve,reject)=>{
     const socket = createConnection(socketPath);
     socket.setTimeout(10000,()=>socket.destroy(new Error("Relay timeout")));
@@ -29,24 +29,38 @@ function rpc(method:string,params:object) {
   });
 }
 
+export async function collectReview(
+  source: string, command: string, requirement: string,
+  deliver: (text: string, failed: boolean) => Promise<void>,
+  signal?: AbortSignal, call = rpc,
+) {
+  const token = createHash("sha256").update(JSON.stringify([source,command])).digest("hex");
+  const params = {token, workspace:process.cwd(), requirement:requirement.trim(),
+    expectedDigest:process.env.RELAY_REVIEW_DIGEST};
+  for (let i=0;i<600;i++) {
+    signal?.throwIfAborted();
+    const result = await call("review.request",params);
+    signal?.throwIfAborted();
+    if (result.state === "delivered") return deliver("Already delivered", false);
+    if (["done","declined","failed"].includes(result.state)) {
+      await deliver(result.report, result.state !== "done");
+      await call("review.ack",{id:result.id,token});
+      return;
+    }
+    await pause(1000, undefined, {signal});
+  }
+  throw new Error("Reconnect with this session and request id to collect the report");
+}
+
 async function main() {
   const source = process.env.RELAY_SOURCE_SESSION || process.env.CODEX_THREAD_ID;
   const command = process.argv[2];
   if (!source || source.length < 24 || !command)
     throw new Error("Set a unique RELAY_SOURCE_SESSION and pass a stable request id. Read requirements from stdin.");
-  const token = createHash("sha256").update(JSON.stringify([source,command])).digest("hex");
-  const params = {token,workspace:process.cwd(),requirement:readFileSync(0,"utf8").trim()};
-  for (let i=0;i<600;i++) {
-    const result = await rpc("review.request",params);
-    if (result.state === "delivered") { process.stdout.write("Already delivered\n"); return; }
-    if (["done","declined","failed"].includes(result.state)) {
-      await new Promise<void>((resolve,reject)=>process.stdout.write(result.report+"\n",e=>e?reject(e):resolve()));
-      await rpc("review.ack",{id:result.id,token});
-      if (result.state !== "done") process.exitCode=1;
-      return;
-    }
-    await pause(1000);
-  }
-  throw new Error("Reconnect with this session and request id to collect the report");
+  await collectReview(source, command, readFileSync(0,"utf8"), async (text, failed) => {
+    await new Promise<void>((resolve,reject)=>process.stdout.write(text+"\n",e=>e?reject(e):resolve()));
+    if (failed) process.exitCode=1;
+  });
 }
-void main().catch(err=>{ console.error(String(err)); process.exitCode=1; });
+
+if (import.meta.main) void main().catch(err=>{ console.error(String(err)); process.exitCode=1; });
