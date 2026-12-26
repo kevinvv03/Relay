@@ -332,6 +332,9 @@ export function runDeepseekTurn(opts: {
           sessionId: detectedSession || safeSession || undefined,
         });
       }
+      if (stderr.includes("MISSING_CREDENTIAL")) {
+        return finish({ok:false,reply,error:"DeepSeek Harness 缺少模型凭据，请在宿主的模型设置中检查授权。"});
+      }
       const errDetail = stderr.trim().split("\n").slice(-5).join("\n");
       return finish({
         ok: false,

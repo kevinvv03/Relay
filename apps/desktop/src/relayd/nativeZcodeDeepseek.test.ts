@@ -1,7 +1,7 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { vi, afterEach, describe, expect, it } from "vitest";
 import { getAgentManifest } from "./adapters/manifests.js";
 import { checkAgentCompatibility, extractVersionToken } from "./compatibility.js";
 import {
@@ -25,6 +25,7 @@ function makeTmp(): string {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   while (tmpDirs.length > 0) {
     rmSync(tmpDirs.pop()!, { recursive: true, force: true });
   }
@@ -138,4 +139,36 @@ if (input.includes("SLEEP")) {
     expect(killed.ok).toBe(false);
     expect(killed.error).toContain("取消");
   });
+});
+
+it("resolves a packaged provider without overriding the host configuration", () => {
+  const app = join(makeTmp(),"ZCode.app");
+  const resources = join(app,"Contents","Resources");
+  const manifest = join(resources,"config","provider","zcode-builtin.json");
+  mkdirSync(join(resources,"glm"),{recursive:true});
+  mkdirSync(join(resources,"config","provider"),{recursive:true});
+  writeFileSync(join(resources,"glm","zcode.cjs"),"");
+  const key = "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE";
+  vi.stubEnv(key,undefined);
+  expect(resolveZcodeInvocation(app)?.envExtra?.[key]).toBeUndefined();
+  writeFileSync(manifest,"{}");
+  expect(resolveZcodeInvocation(app)?.envExtra?.[key]).toBe(manifest);
+  vi.stubEnv(key,"custom");
+  expect(resolveZcodeInvocation(app)?.envExtra?.[key]).toBeUndefined();
+});
+
+it("distinguishes setup failures from missing executables without echoing diagnostics", async () => {
+  const endpoint = join(makeTmp(),"fixture");
+  const signal = new AbortController().signal;
+  for (const [error,run,reason] of [
+    ["MISSING_CREDENTIAL",runDeepseekTurn,"凭据"],
+    ["Select a model before sending a message",runZcodeTurn,"选择模型"],
+  ] as const) {
+    writeFileSync(endpoint,"#!/bin/sh\necho '"+error+" private-diagnostic' >&2\nexit 1\n");
+    chmodSync(endpoint,0o755);
+    const result = await run({endpoint,signal,prompt:"test"});
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain(reason);
+    expect(result.error).not.toContain("private-diagnostic");
+  }
 });
