@@ -1,15 +1,26 @@
 """Check the unpacked release boundary and exercise the bundled Node.js worker."""
 
 import json
+import plistlib
 import socket
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from bundle_version import build_number
+
 bundle = Path(sys.argv[1]).resolve(strict=True)
 subprocess.run(["codesign", "--verify", "--strict", "--deep", bundle], check=True)
 root = bundle / "Contents/Resources"
+version = json.loads(Path("package.json").read_text())["version"]
+info = plistlib.loads((root.parent / "Info.plist").read_bytes())
+if (
+    info["CFBundleShortVersionString"] != version
+    or info["CFBundleVersion"] != build_number(version)
+    or json.loads((root / "app/package.json").read_text())["version"] != version
+):
+    raise SystemExit(f"Expected Relay.app version {version}")
 for path in root.rglob("*"):
     if path.is_symlink() and not path.resolve().is_relative_to(bundle):
         raise SystemExit(f"Unexpected link: {path}")
