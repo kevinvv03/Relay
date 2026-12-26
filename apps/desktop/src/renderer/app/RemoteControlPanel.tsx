@@ -67,6 +67,15 @@ export function RemoteControlPanel({
     return () => clearInterval(poll);
   }, [status?.enabled, qrOpen, refresh]);
 
+  useEffect(() => {
+    if (!qrOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setQrOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [qrOpen]);
+
   const startBridge = async (
     mode: "cloud" | "lan",
     writeAllowed: boolean,
@@ -114,14 +123,21 @@ export function RemoteControlPanel({
   };
 
   const toggleRemoteWrite = async (checked: boolean) => {
-    setAllowRemoteWrite(checked);
-    if (!status?.enabled || busy) return;
+    if (!status?.enabled) {
+      setAllowRemoteWrite(checked);
+      return;
+    }
+    if (busy) return;
+    const prev = allowRemoteWrite;
     setBusy(true);
     try {
       await window.relay.remoteStop();
       await startBridge(connMode, checked);
+      setAllowRemoteWrite(checked);
       onNotify?.(checked ? "已允许手机端修改本地代码" : "已切换为仅查看与对话");
     } catch (e) {
+      setAllowRemoteWrite(prev);
+      void refresh();
       onNotify?.(String(e).replace(/^.*Error: /, ""));
     } finally {
       setBusy(false);
@@ -130,13 +146,20 @@ export function RemoteControlPanel({
 
   const switchMode = async (nextMode: "cloud" | "lan") => {
     if (nextMode === connMode) return;
-    setConnMode(nextMode);
-    if (!status?.enabled || busy) return;
+    if (!status?.enabled) {
+      setConnMode(nextMode);
+      return;
+    }
+    if (busy) return;
+    const prev = connMode;
     setBusy(true);
     try {
       await window.relay.remoteStop();
       await startBridge(nextMode, allowRemoteWrite);
+      setConnMode(nextMode);
     } catch (e) {
+      setConnMode(prev);
+      void refresh();
       onNotify?.(String(e).replace(/^.*Error: /, ""));
     } finally {
       setBusy(false);

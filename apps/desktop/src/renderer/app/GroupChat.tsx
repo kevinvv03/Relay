@@ -280,7 +280,7 @@ export function GroupChat({
       parts.push(`\n\n附件：\`${att.name}\`\n\`\`\`${ext}\n${att.content}\n\`\`\``);
     }
     const content = parts.join("").trim();
-    if ((!content && images.length === 0) || sending) return;
+    if ((!content && images.length === 0) || sending) return false;
     setSending(true);
     try {
       const res = await window.relay.chatSend({
@@ -300,8 +300,10 @@ export function GroupChat({
         );
       }
       await refresh();
+      return true;
     } catch (e) {
       onNotify(String(e).replace(/^.*Error: /, ""));
+      return false;
     } finally {
       setSending(false);
     }

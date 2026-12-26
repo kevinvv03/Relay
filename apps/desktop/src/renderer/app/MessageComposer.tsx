@@ -43,7 +43,7 @@ export function MessageComposer({
   isRunning: boolean;
   replyTarget: { id: string; sender: string; snippet: string } | null;
   onClearReply: () => void;
-  onSend: (attachments: AttachedSnippet[], images: ImageAttachment[]) => Promise<void>;
+  onSend: (attachments: AttachedSnippet[], images: ImageAttachment[]) => Promise<void | boolean>;
   onStop: () => void;
   onNotify: (msg: string) => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -183,11 +183,13 @@ export function MessageComposer({
     if (!hasContent || sending || isRunning) return;
     const currentAttachments = attachments;
     const currentImages = images;
-    setAttachments([]);
-    setImages([]);
     setShowEmoji(false);
     setMentionRange(null);
-    await onSend(currentAttachments, currentImages);
+    const ok = await onSend(currentAttachments, currentImages);
+    if (ok !== false) {
+      setAttachments([]);
+      setImages([]);
+    }
   };
 
   return (
