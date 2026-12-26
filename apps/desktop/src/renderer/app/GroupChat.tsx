@@ -264,6 +264,7 @@ export function GroupChat({
     if (isNear) setShowJumpBottom(false);
   };
 
+  const pending = useRef<{ key: string; id: string } | null>(null);
   const send = async (
     attachments: AttachedSnippet[],
     images: ImageAttachment[],
@@ -283,12 +284,17 @@ export function GroupChat({
     if ((!content && images.length === 0) || sending) return false;
     setSending(true);
     try {
+      const key = JSON.stringify([group.id, mode, content, images.map(img => img.dataUrl)]);
+      if (pending.current?.key !== key) pending.current = { key, id: crypto.randomUUID() };
       const res = await window.relay.chatSend({
+        commandId: pending.current.id,
+        body: input.trim(),
         groupId: group.id,
         content,
         mode,
         images: images.map((img) => img.dataUrl),
       });
+      pending.current = null;
       setInput("");
       setReplyTarget(null);
       nearBottomRef.current = true;

@@ -76,6 +76,7 @@ export function withDb<T>(dataDir: string, fn: (db: DatabaseSync) => T): T {
 
 export function withTx<T>(dataDir: string, fn: (db: DatabaseSync) => T): T {
   return withDb(dataDir, (db) => {
+    if (db.isTransaction) return fn(db);
     db.exec("BEGIN IMMEDIATE");
     try {
       const result = fn(db);

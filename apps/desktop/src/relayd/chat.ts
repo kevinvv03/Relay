@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -88,6 +88,11 @@ const activeRuns = new Map<string, ActiveRunCtx>();
 
 export function ensureChatTables(db: DatabaseSync): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS chat_commands (
+      group_id TEXT NOT NULL, command_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+      receipt TEXT NOT NULL, PRIMARY KEY (group_id, command_id)
+    );
+    CREATE TABLE IF NOT EXISTS run_checkpoints (run_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS group_messages (
       id TEXT PRIMARY KEY,
       group_id TEXT NOT NULL,
@@ -207,6 +212,16 @@ function escapeRegExp(text: string): string {
 }
 
 export function parseMentions(content: string, members: Data[]): Data[] {
+  let fence = "";
+  content = content.split(/\r?\n/).filter(line => {
+    if (/^\s*>/.test(line)) return false;
+    const marker = line.match(/^\s*(\x60{3,}|~{3,})/)?.[1];
+    if (marker && !fence) fence = marker;
+    else if (marker?.startsWith(fence) && line.trim() === marker) fence = "";
+    else return !fence;
+    return false;
+  }).join("\n").replace(/\x60[^\x60\n]*\x60/g, " ");
+  const positions = new Map<Data, number>();
   const ordered = [...members].sort(
     (a, b) => String(b.displayName ?? "").length - String(a.displayName ?? "").length,
   );
@@ -225,11 +240,12 @@ export function parseMentions(content: string, members: Data[]): Data[] {
       const id = String(member.id ?? "");
       if (!seen.has(id)) {
         seen.add(id);
+        positions.set(member, start);
         matched.push(member);
       }
     }
   }
-  return matched;
+  return matched.sort((a, b) => positions.get(a)! - positions.get(b)!);
 }
 
 export function parseReviewVerdict(output: string): {
@@ -563,7 +579,7 @@ function finishRunStep(
     db.prepare(
       `UPDATE run_steps
        SET status = ?, output_summary = ?, artifacts_json = ?, error = ?, duration_ms = ?, updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND status = 'running'`,
     ).run(
       opts.status,
       (opts.outputSummary ?? "").slice(0, 500),
@@ -685,7 +701,7 @@ function updateMessage(
   values.push(msgId);
   withTx(dataDir, (db) => {
     ensureChatTables(db);
-    db.prepare(`UPDATE group_messages SET ${sets.join(", ")} WHERE id = ?`).run(
+    db.prepare(`UPDATE group_messages SET ${sets.join(", ")} WHERE id = ? AND status != 'cancelled'`).run(
       ...values,
     );
   });
@@ -727,7 +743,7 @@ function updateRun(
   values.push(runId);
   withTx(dataDir, (db) => {
     ensureChatTables(db);
-    db.prepare(`UPDATE group_runs SET ${sets.join(", ")} WHERE id = ?`).run(
+    db.prepare(`UPDATE group_runs SET ${sets.join(", ")} WHERE id = ? AND state NOT IN ('stopped','accepted','failed')`).run(
       ...values,
     );
   });
@@ -759,9 +775,13 @@ export function recoverStaleRuns(dataDir: string): {
       .prepare(
         `UPDATE group_runs
          SET state = 'stopped', active_member_id = '', updated_at = ?
-         WHERE state = 'running'`,
+         WHERE state = 'running' OR (state = 'paused' AND (
+           EXISTS (SELECT 1 FROM run_steps WHERE run_id = group_runs.id AND status = 'running') OR
+           EXISTS (SELECT 1 FROM group_messages WHERE run_id = group_runs.id AND status = 'running')
+         ))`,
       )
       .run(now);
+    db.prepare("UPDATE run_steps SET status='cancelled', error='应用重启，需核对执行结果', updated_at=? WHERE status='running'").run(now);
     const msgInfo = db
       .prepare(
         `UPDATE group_messages
@@ -1362,7 +1382,32 @@ function isReviewerMember(member: Data): boolean {
   );
 }
 
+interface Checkpoint {
+  revision: number;
+  targets: string[];
+  images: string[];
+  round: number;
+  delivered?: { diff: string; artifacts: PipelineArtifact[] };
+  feedback?: string[];
+  plan?: ReturnType<typeof parseLeaderPlan>;
+  results?: TeamMemberResult[];
+  completed?: number;
+}
+
+function persistCheckpoint(dir: string, id: string, point: Checkpoint) {
+  withTx(dir, db => {
+    db.prepare("INSERT OR REPLACE INTO run_checkpoints VALUES (?, ?)").run(id, JSON.stringify(point));
+  });
+}
+
+function readCheckpoint(dir: string, id: string): Checkpoint {
+  const row = withDb(dir, db => db.prepare("SELECT payload FROM run_checkpoints WHERE run_id=?").get(id)) as {payload:string} | undefined;
+  if (!row) throw new Error("缺少安全恢复记录，请先核对工作区");
+  return JSON.parse(row.payload);
+}
+
 async function runPipeline(opts: {
+  point: Checkpoint;
   dataDir: string;
   groupId: string;
   runId: string;
@@ -1373,11 +1418,12 @@ async function runPipeline(opts: {
   workspacePath: string;
   secrets: Record<string, string>;
   ctx: ActiveRunCtx;
-  startRound?: number;
 }): Promise<void> {
   const { dataDir, groupId, runId, mode, requirement, images, workspacePath, secrets, ctx } =
     opts;
-  const startRound = opts.startRound ?? 1;
+  const { point } = opts;
+  const startRound = point.round;
+  const checkpoint = () => persistCheckpoint(dataDir, runId, point);
   try {
     const group = getGroup(dataDir, { id: groupId });
     const members = group.members as Data[];
@@ -1387,7 +1433,8 @@ async function runPipeline(opts: {
       null;
 
     if (mode === "chat") {
-      for (const member of opts.targets) {
+      for (const member of opts.targets.slice(point.completed ?? 0)) {
+        if (ctx.paused) return;
         if (ctx.controller.signal.aborted) {
           updateRun(dataDir, runId, { state: "stopped", activeMemberId: "" });
           return;
@@ -1467,6 +1514,8 @@ async function runPipeline(opts: {
           });
           return;
         }
+        point.completed = (point.completed ?? 0) + 1;
+        checkpoint();
       }
       updateRun(dataDir, runId, { state: "accepted", activeMemberId: "" });
   logInfo("chat.completed", { groupId, runId }, dataDir);
@@ -1580,123 +1629,112 @@ async function runPipeline(opts: {
         roleName: String(m.roleName ?? m.role ?? "通用成员"),
       }));
 
-      updateRun(dataDir, runId, {
-        round: 1,
-        currentStep: 1,
-        maxSteps: MAX_TEAM_DELEGATIONS + 2,
-        activeMemberId: String(leader.id),
-      });
-      const planMsg = insertMessage(dataDir, {
-        groupId,
-        senderKind: "agent",
-        memberId: String(leader.id),
-        memberName: String(leader.displayName),
-        role: String(leader.role),
-        content: "正在拆解任务并规划团队分工…",
-        status: "running",
-        runId,
-        mode,
-      });
-      const planStepStarted = Date.now();
-      const planStepId = startRunStep(dataDir, {
-        runId,
-        groupId,
-        stepIndex: 1,
-        kind: "team_plan",
-        memberId: String(leader.id),
-        memberName: String(leader.displayName),
-        role: String(leader.role),
-        title: "Leader 拆解任务",
-        inputSummary: requirement,
-      });
-      const planFlusher = makeDeltaFlusher(dataDir, String(planMsg.id));
-      const planRes = await executeMember({
-        dataDir,
-        runId,
-        ctx,
-        member: leader,
-        workspacePath,
-        prompt: buildLeaderPlanPrompt({
-          requirement,
-          leaderId: String(leader.id),
-          members: roster,
-          maxDelegations: MAX_TEAM_DELEGATIONS,
-        }),
-        systemPrompt: leaderRoleSpec.effectivePrompt,
-        readOnly: true,
-        images,
-        ephemeral: true,
-        secrets,
-        onDelta: planFlusher.onDelta,
-      });
-      planFlusher.flush();
-      if (!planRes.ok) {
-        const cancelled = ctx.controller.signal.aborted;
-        finishRunStep(dataDir, planStepId, {
-          status: cancelled ? "cancelled" : "failed",
-          error: planRes.error,
-          startedAtMs: planStepStarted,
-        });
-        updateMessage(dataDir, String(planMsg.id), {
-          content: cancelled ? "已终止" : "任务拆解失败",
-          status: cancelled ? "cancelled" : "failed",
-          error: planRes.error,
-        });
+      if (!point.plan) {
         updateRun(dataDir, runId, {
-          state: cancelled ? "stopped" : "failed",
-          activeMemberId: "",
+          round: 1,
+          currentStep: 1,
+          maxSteps: MAX_TEAM_DELEGATIONS + 2,
+          activeMemberId: String(leader.id),
         });
-        return;
-      }
-      const plan = parseLeaderPlan(planRes.reply, roster, MAX_TEAM_DELEGATIONS);
-      updateMessage(dataDir, String(planMsg.id), {
-        content: planRes.reply,
-        status: "succeeded",
-      });
-      finishRunStep(dataDir, planStepId, {
-        status: "succeeded",
-        outputSummary: plan.summary || planRes.reply,
-        startedAtMs: planStepStarted,
-      });
-
-      if (plan.delegations.length === 0) {
-        updateRun(dataDir, runId, {
-          state: "awaiting_accept",
-          activeMemberId: "",
+        const planMsg = insertMessage(dataDir, {
+          groupId,
+          senderKind: "agent",
+          memberId: String(leader.id),
+          memberName: String(leader.displayName),
+          role: String(leader.role),
+          content: "正在拆解任务并规划团队分工…",
+          status: "running",
+          runId,
+          mode,
         });
-        return;
-      }
-
-      insertMessage(dataDir, {
-        groupId,
-        senderKind: "system",
-        content: `团队协作派单：@${String(leader.displayName)} 已拆解 ${plan.delegations.length} 个子任务，将依次隔离执行后 results-only 汇总`,
-        runId,
-        mode,
-      });
-
-      const results: TeamMemberResult[] = [];
-      const allArtifacts: PipelineArtifact[] = [];
-      let stepIndex = 1;
-      for (const item of plan.delegations) {
-        if (ctx.controller.signal.aborted) {
-          updateRun(dataDir, runId, { state: "stopped", activeMemberId: "" });
-          return;
-        }
-        if (ctx.paused) {
-          updateRun(dataDir, runId, { state: "paused", activeMemberId: "" });
-          insertMessage(dataDir, {
-            groupId,
-            senderKind: "system",
-            content: `已暂停团队协作（已完成 ${results.length}/${plan.delegations.length} 个子任务）`,
-            runId,
-            mode,
+        const planStepStarted = Date.now();
+        const planStepId = startRunStep(dataDir, {
+          runId,
+          groupId,
+          stepIndex: 1,
+          kind: "team_plan",
+          memberId: String(leader.id),
+          memberName: String(leader.displayName),
+          role: String(leader.role),
+          title: "Leader 拆解任务",
+          inputSummary: requirement,
+        });
+        const planFlusher = makeDeltaFlusher(dataDir, String(planMsg.id));
+        const planRes = await executeMember({
+          dataDir,
+          runId,
+          ctx,
+          member: leader,
+          workspacePath,
+          prompt: buildLeaderPlanPrompt({
+            requirement,
+            leaderId: String(leader.id),
+            members: roster,
+            maxDelegations: MAX_TEAM_DELEGATIONS,
+          }),
+          systemPrompt: leaderRoleSpec.effectivePrompt,
+          readOnly: true,
+          images,
+          ephemeral: true,
+          secrets,
+          onDelta: planFlusher.onDelta,
+        });
+        planFlusher.flush();
+        if (!planRes.ok) {
+          const cancelled = ctx.controller.signal.aborted;
+          finishRunStep(dataDir, planStepId, {
+            status: cancelled ? "cancelled" : "failed",
+            error: planRes.error,
+            startedAtMs: planStepStarted,
+          });
+          updateMessage(dataDir, String(planMsg.id), {
+            content: cancelled ? "已终止" : "任务拆解失败",
+            status: cancelled ? "cancelled" : "failed",
+            error: planRes.error,
+          });
+          updateRun(dataDir, runId, {
+            state: cancelled ? "stopped" : "failed",
+            activeMemberId: "",
           });
           return;
         }
-        const member = members.find((m) => String(m.id) === item.memberId);
-        if (!member) continue;
-        stepIndex += 1;
+        const plan = parseLeaderPlan(planRes.reply, roster, MAX_TEAM_DELEGATIONS);
+        point.plan = plan;
+        checkpoint();
+        updateMessage(dataDir, String(planMsg.id), {
+          content: planRes.reply,
+          status: "succeeded",
+        });
+        finishRunStep(dataDir, planStepId, {
+          status: "succeeded",
+          outputSummary: plan.summary || planRes.reply,
+          startedAtMs: planStepStarted,
+        });
+
+        if (plan.delegations.length === 0) {
+          updateRun(dataDir, runId, {
+            state: "awaiting_accept",
+            activeMemberId: "",
+          });
+          return;
+        }
+
+        insertMessage(dataDir, {
+          groupId,
+          senderKind: "system",
+          content: `团队协作派单：@${String(leader.displayName)} 已拆解 ${plan.delegations.length} 个子任务，将按权限分批执行并汇总结果`,
+          runId,
+          mode,
+        });
+
+      }
+      const plan = point.plan;
+      const results = point.results ??= [];
+      const executeTask = async (index: number) => {
+        const item = plan.delegations[index];
+        const member = members.find(m => m.id === item.memberId);
+        if (!member) throw new Error("原成员已移除");
+        const stepIndex = index + 2;
         const roleSpec = memberRoleSpec(dataDir, member);
         const readOnly = roleSpec.accessMode !== "workspace_write";
         updateRun(dataDir, runId, {
@@ -1770,7 +1808,6 @@ async function runPipeline(opts: {
           replyText: subRes.reply,
         });
         if (subRes.ok) {
-          allArtifacts.push(...subArtifacts.filter((a) => a.kind !== "summary"));
           const warning =
             violations.length > 0
               ? `只读越界告警：检测到工作区文件变更（${violations.slice(0, 5).join("、")}）。`
@@ -1787,7 +1824,7 @@ async function runPipeline(opts: {
             artifacts: subArtifacts,
             startedAtMs: subStepStarted,
           });
-          results.push({
+          results[index] = {
             memberId: String(member.id),
             memberName: String(member.displayName),
             role: String(member.role),
@@ -1795,7 +1832,7 @@ async function runPipeline(opts: {
             status: "succeeded",
             reply: subRes.reply,
             artifacts: subArtifacts,
-          });
+          };
         } else {
           const cancelled = ctx.controller.signal.aborted;
           updateMessage(dataDir, String(subMsg.id), {
@@ -1808,7 +1845,7 @@ async function runPipeline(opts: {
             error: subRes.error,
             startedAtMs: subStepStarted,
           });
-          results.push({
+          results[index] = {
             memberId: String(member.id),
             memberName: String(member.displayName),
             role: String(member.role),
@@ -1817,16 +1854,27 @@ async function runPipeline(opts: {
             reply: subRes.reply,
             error: subRes.error,
             artifacts: subArtifacts,
-          });
+          };
         }
-      }
+        checkpoint();
+      };
 
-      if (ctx.controller.signal.aborted) {
-        updateRun(dataDir, runId, { state: "stopped", activeMemberId: "" });
-        return;
+      const canBatch = (index: number) => {
+        const member = members.find(m => m.id === plan.delegations[index]?.memberId);
+        return member && memberRoleSpec(dataDir, member).accessMode !== "workspace_write"
+          && ["openai_compat", "codex_desktop"].includes(String(loadAgentForMember(dataDir, String(member.agentId)).kind));
+      };
+      for (let i = 0; i < plan.delegations.length;) {
+        if (ctx.controller.signal.aborted || ctx.paused) return;
+        if (results[i]) { i++; continue; }
+        const batch = [i++];
+        while (batch.length < 3 && canBatch(batch[0]) && canBatch(i) && !results[i]) batch.push(i++);
+        const settled = await Promise.allSettled(batch.map(executeTask));
+        for (const item of settled) if (item.status === "rejected") throw item.reason;
       }
-
-      stepIndex += 1;
+      if (ctx.controller.signal.aborted || ctx.paused) return;
+      const allArtifacts = results.flatMap(r => r.artifacts.filter(a => a.kind !== "summary"));
+      const stepIndex = plan.delegations.length + 2;
       updateRun(dataDir, runId, {
         currentStep: stepIndex,
         activeMemberId: String(leader.id),
@@ -1911,7 +1959,7 @@ async function runPipeline(opts: {
       opts.targets.find((m) => m.role === "developer" || m.role === "tester") ??
       members.find((m) => m.role === "developer") ??
       opts.targets[0];
-    let blockingFeedback: string[] = [];
+    let blockingFeedback = point.feedback ?? [];
 
     for (let roundNum = startRound; roundNum <= MAX_AUTO_ROUNDS; roundNum++) {
       if (ctx.controller.signal.aborted) {
@@ -1929,82 +1977,104 @@ async function runPipeline(opts: {
         });
         return;
       }
-      updateRun(dataDir, runId, {
-        round: roundNum,
-        activeMemberId: String(dev.id),
-      });
-      const devMsg = insertMessage(dataDir, {
-        groupId,
-        senderKind: "agent",
-        memberId: String(dev.id),
-        memberName: String(dev.displayName),
-        role: String(dev.role),
-        content: `第 ${roundNum} 轮 · 正在开发与自测…`,
-        status: "running",
-        runId,
-        mode,
-      });
-      const devPrompt = buildFeedbackReminder({
-        requirement,
-        round: roundNum,
-        blocking: blockingFeedback,
-      });
-      const devStepStarted = Date.now();
-      const devStepId = startRunStep(dataDir, {
-        runId,
-        groupId,
-        stepIndex: (roundNum - 1) * 2 + 1,
-        kind: "goal_execute",
-        memberId: String(dev.id),
-        memberName: String(dev.displayName),
-        role: String(dev.role),
-        title: `第 ${roundNum} 轮执行`,
-        inputSummary: devPrompt,
-      });
-      const devRoleSpec = memberRoleSpec(dataDir, dev);
-      const devFlusher = makeDeltaFlusher(dataDir, String(devMsg.id));
-      const devRes = await executeMember({
-        dataDir,
-        runId,
-        ctx,
-        member: dev,
-        workspacePath,
-        prompt: devPrompt,
-        systemPrompt: buildExecutionPrompt(devRoleSpec),
-        readOnly: devRoleSpec.accessMode !== "workspace_write",
-        ephemeral: false,
-        images,
-        secrets,
-        onDelta: devFlusher.onDelta,
-      });
-      devFlusher.flush();
-      const diff = captureWorkspaceDiff(workspacePath);
-      if (!devRes.ok) {
-        const cancelled = ctx.controller.signal.aborted;
-        finishRunStep(dataDir, devStepId, {
-          status: cancelled ? "cancelled" : "failed",
-          error: devRes.error,
-          startedAtMs: devStepStarted,
+      let diff = point.delivered?.diff ?? "";
+      let devArtifacts = point.delivered?.artifacts ?? [];
+      if (!point.delivered) {
+        updateRun(dataDir, runId, {
+          round: roundNum,
+          activeMemberId: String(dev.id),
         });
+        const devMsg = insertMessage(dataDir, {
+          groupId,
+          senderKind: "agent",
+          memberId: String(dev.id),
+          memberName: String(dev.displayName),
+          role: String(dev.role),
+          content: `第 ${roundNum} 轮 · 正在开发与自测…`,
+          status: "running",
+          runId,
+          mode,
+        });
+        const devPrompt = buildFeedbackReminder({
+          requirement,
+          round: roundNum,
+          blocking: blockingFeedback,
+        });
+        const devStepStarted = Date.now();
+        const devStepId = startRunStep(dataDir, {
+          runId,
+          groupId,
+          stepIndex: (roundNum - 1) * 2 + 1,
+          kind: "goal_execute",
+          memberId: String(dev.id),
+          memberName: String(dev.displayName),
+          role: String(dev.role),
+          title: `第 ${roundNum} 轮执行`,
+          inputSummary: devPrompt,
+        });
+        const devRoleSpec = memberRoleSpec(dataDir, dev);
+        const devFlusher = makeDeltaFlusher(dataDir, String(devMsg.id));
+        const devRes = await executeMember({
+          dataDir,
+          runId,
+          ctx,
+          member: dev,
+          workspacePath,
+          prompt: devPrompt,
+          systemPrompt: buildExecutionPrompt(devRoleSpec),
+          readOnly: devRoleSpec.accessMode !== "workspace_write",
+          ephemeral: false,
+          images,
+          secrets,
+          onDelta: devFlusher.onDelta,
+        });
+        devFlusher.flush();
+        diff = captureWorkspaceDiff(workspacePath);
+        if (!devRes.ok) {
+          const cancelled = ctx.controller.signal.aborted;
+          finishRunStep(dataDir, devStepId, {
+            status: cancelled ? "cancelled" : "failed",
+            error: devRes.error,
+            startedAtMs: devStepStarted,
+          });
+          updateMessage(dataDir, String(devMsg.id), {
+            content: cancelled ? "已终止" : "开发执行失败",
+            status: cancelled ? "cancelled" : "failed",
+            error: devRes.error,
+            diffText: diff,
+          });
+          updateRun(dataDir, runId, {
+            state: cancelled ? "stopped" : "failed",
+            activeMemberId: "",
+            latestDiff: diff,
+          });
+          return;
+        }
         updateMessage(dataDir, String(devMsg.id), {
-          content: cancelled ? "已终止" : "开发执行失败",
-          status: cancelled ? "cancelled" : "failed",
-          error: devRes.error,
+          content: devRes.reply,
+          status: "succeeded",
           diffText: diff,
         });
-        updateRun(dataDir, runId, {
-          state: cancelled ? "stopped" : "failed",
-          activeMemberId: "",
-          latestDiff: diff,
+        updateRun(dataDir, runId, { latestDiff: diff });
+
+        devArtifacts = collectWorkspaceArtifacts({
+          workspacePath,
+          diffText: diff,
+          replyText: devRes.reply,
         });
-        return;
+        finishRunStep(dataDir, devStepId, {
+          status: "succeeded",
+          outputSummary: devRes.reply,
+          artifacts: devArtifacts,
+          startedAtMs: devStepStarted,
+        });
+        updateRun(dataDir, runId, {
+          currentStep: (roundNum - 1) * 2 + 1,
+          artifactsJson: serializeArtifacts(devArtifacts),
+        });
+        point.delivered = { diff, artifacts: devArtifacts };
+        checkpoint();
       }
-      updateMessage(dataDir, String(devMsg.id), {
-        content: devRes.reply,
-        status: "succeeded",
-        diffText: diff,
-      });
-      updateRun(dataDir, runId, { latestDiff: diff });
 
       if (!reviewer || reviewer.id === dev.id) {
         insertMessage(dataDir, {
@@ -2066,21 +2136,6 @@ async function runPipeline(opts: {
         status: "running",
         runId,
         mode,
-      });
-      const devArtifacts = collectWorkspaceArtifacts({
-        workspacePath,
-        diffText: diff,
-        replyText: devRes.reply,
-      });
-      finishRunStep(dataDir, devStepId, {
-        status: "succeeded",
-        outputSummary: devRes.reply,
-        artifacts: devArtifacts,
-        startedAtMs: devStepStarted,
-      });
-      updateRun(dataDir, runId, {
-        currentStep: (roundNum - 1) * 2 + 1,
-        artifactsJson: serializeArtifacts(devArtifacts),
       });
       const revPrompt =
         `用户原始需求：\n${requirement}\n\n` +
@@ -2213,6 +2268,10 @@ async function runPipeline(opts: {
       blockingFeedback =
         blocking.length > 0 ? blocking : [summary || "审查提出需要修改"];
       if (roundNum < MAX_AUTO_ROUNDS) {
+        point.round = roundNum + 1;
+        point.feedback = blockingFeedback;
+        delete point.delivered;
+        checkpoint();
         insertMessage(dataDir, {
           groupId,
           senderKind: "system",
@@ -2237,6 +2296,13 @@ async function runPipeline(opts: {
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    if (ctx.controller.signal.aborted) return;
+    withTx(dataDir, db => {
+      for (const table of ["run_steps", "group_messages"]) {
+        db.prepare(`UPDATE ${table} SET status='failed', error=?, updated_at=? WHERE run_id=? AND status='running'`)
+          .run(message, nowIso(), runId);
+      }
+    });
     logError("run.exception", { groupId, runId, mode, error: message }, dataDir);
     updateRun(dataDir, runId, { state: "failed", activeMemberId: "" });
     insertMessage(dataDir, {
@@ -2293,6 +2359,33 @@ export function getChatState(dataDir: string, params: Data): Data {
 }
 
 export function sendChat(dataDir: string, params: Data): Data {
+  let launch: (() => void) | undefined;
+  const receipt = withTx(dataDir, db => {
+    ensureChatTables(db);
+    const groupId = validText(params.groupId, 128).trim();
+    const command = params.commandId ? validText(params.commandId, 128).trim() : "";
+    const fingerprint = createHash("sha256").update(JSON.stringify([
+      params.content, params.body, params.mode, params.images,
+    ])).digest("hex");
+    if (command) {
+      const prior = db.prepare("SELECT * FROM chat_commands WHERE group_id=? AND command_id=?")
+        .get(groupId, command) as {fingerprint:string;receipt:string} | undefined;
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) throw new Error("请求标识已用于其他消息");
+        return JSON.parse(prior.receipt);
+      }
+    }
+    const result = prepareChat(dataDir, params, start => { launch = start; });
+    if (command) db.prepare("INSERT INTO chat_commands VALUES (?, ?, ?, ?)").run(
+      groupId, command, fingerprint, JSON.stringify(result),
+    );
+    return result;
+  });
+  launch?.();
+  return receipt;
+}
+
+function prepareChat(dataDir: string, params: Data, schedule: (start: () => void) => void): Data {
   const groupId = validText(params.groupId, 128).trim();
   const images = sanitizeImages(params.images);
   const rawContent = typeof params.content === "string" ? params.content.trim() : "";
@@ -2318,7 +2411,8 @@ export function sendChat(dataDir: string, params: Data): Data {
   }
   const group = getGroup(dataDir, { id: groupId });
   const members = group.members as Data[];
-  let targets = parseMentions(content, members);
+  if (!members.length) throw new Error("请先配置群成员");
+  let targets = parseMentions(typeof params.body === "string" ? params.body : content, members);
 
   const userMsg = insertMessage(dataDir, {
     groupId,
@@ -2370,7 +2464,7 @@ export function sendChat(dataDir: string, params: Data): Data {
     ensureChatTables(db);
     const busy = db
       .prepare(
-        "SELECT id FROM group_runs WHERE group_id = ? AND state = 'running' LIMIT 1",
+        "SELECT id FROM group_runs WHERE group_id = ? AND state IN ('running', 'paused') LIMIT 1",
       )
       .get(groupId) as { id?: string } | undefined;
     if (busy?.id) {
@@ -2385,37 +2479,44 @@ export function sendChat(dataDir: string, params: Data): Data {
     ).run(runId, groupId, mode, pipelineKind, effectiveRequirement, MAX_AUTO_ROUNDS, maxSteps, now, now);
   });
 
-  const ctx: ActiveRunCtx = { controller: new AbortController(), paused: false };
-  activeRuns.set(runId, ctx);
-  logInfo(
-    "chat.send",
-    {
+  const point: Checkpoint = {
+    revision: Number(group.revision), targets: targets.map(t => String(t.id)), images, round: 1,
+  };
+  persistCheckpoint(dataDir, runId, point);
+  schedule(() => {
+    const ctx: ActiveRunCtx = { controller: new AbortController(), paused: false };
+    activeRuns.set(runId, ctx);
+    logInfo(
+      "chat.send",
+      {
+        groupId,
+        runId,
+        mode,
+        imageCount: images.length,
+        targets: targets.map((m) => ({
+          id: m.id,
+          displayName: m.displayName,
+          role: m.role,
+        })),
+        requirement: summarizeText(effectiveRequirement),
+      },
+      dataDir,
+    );
+    void runPipeline({
+      point,
+      dataDir,
       groupId,
       runId,
       mode,
-      imageCount: images.length,
-      targets: targets.map((m) => ({
-        id: m.id,
-        displayName: m.displayName,
-        role: m.role,
-      })),
-      requirement: summarizeText(effectiveRequirement),
-    },
-    dataDir,
-  );
-  void runPipeline({
-    dataDir,
-    groupId,
-    runId,
-    mode,
-    requirement: effectiveRequirement,
-    images,
-    targets,
-    workspacePath: String(group.workspacePath ?? ""),
-    secrets,
-    ctx,
-  });
+      requirement: effectiveRequirement,
+      images,
+      targets,
+      workspacePath: String(group.workspacePath ?? ""),
+      secrets,
+      ctx,
+    });
 
+  });
   return {
     message: userMsg,
     run: getRun(dataDir, runId),
@@ -2427,6 +2528,7 @@ export function stopRun(dataDir: string, params: Data): Data {
   const runId = validText(params.runId, 128).trim();
   const run = getRun(dataDir, runId);
   if (!run) throw new Error("找不到该执行记录");
+  if (!["running", "paused", "awaiting_accept"].includes(String(run.state))) throw new Error("任务已结束");
   const ctx = activeRuns.get(runId);
   if (ctx) {
     ctx.controller.abort();
@@ -2445,6 +2547,11 @@ export function stopRun(dataDir: string, params: Data): Data {
     state: "stopped",
     activeMemberId: "",
     controlEpoch: Number(run.controlEpoch) + 1,
+  });
+  withTx(dataDir, db => {
+    for (const table of ["run_steps", "group_messages"]) {
+      db.prepare(`UPDATE ${table} SET status='cancelled', updated_at=? WHERE run_id=? AND status='running'`).run(nowIso(), runId);
+    }
   });
   logInfo("chat.stop", { groupId: run.groupId, runId }, dataDir);
   insertMessage(dataDir, {
@@ -2481,6 +2588,9 @@ export function resumeRun(dataDir: string, params: Data): Data {
   if (run.state !== "paused") {
     throw new Error("当前状态不可恢复");
   }
+  const point = readCheckpoint(dataDir, runId);
+  const group = getGroup(dataDir, { id: String(run.groupId) });
+  if (point.revision !== group.revision) throw new Error("群组配置已变化，请重新发起任务");
   const active = activeRuns.get(runId);
   if (active) {
     active.paused = false;
@@ -2505,9 +2615,13 @@ export function resumeRun(dataDir: string, params: Data): Data {
       secrets[k] = String(v ?? "");
     }
   }
-  const group = getGroup(dataDir, { id: String(run.groupId) });
   const members = group.members as Data[];
-  const nextRound = Math.min(Math.max(Number(run.round) + 1, 1), MAX_AUTO_ROUNDS);
+  const targets = point.targets.map(id => {
+    const member = members.find(m => m.id === id);
+    if (!member) throw new Error("原成员已移除");
+    return member;
+  });
+  const nextRound = point.round;
   updateRun(dataDir, runId, {
     state: "running",
     controlEpoch: Number(run.controlEpoch) + 1,
@@ -2521,18 +2635,18 @@ export function resumeRun(dataDir: string, params: Data): Data {
   });
   const ctx: ActiveRunCtx = { controller: new AbortController(), paused: false };
   activeRuns.set(runId, ctx);
-  const dev = members.find((m) => m.role === "developer") ?? members[0];
   void runPipeline({
+    point,
+    images: point.images,
     dataDir,
     groupId: String(run.groupId),
     runId,
     mode: String(run.mode),
     requirement: String(run.requirement),
-    targets: [dev],
+    targets,
     workspacePath: String(group.workspacePath ?? ""),
     secrets,
     ctx,
-    startRound: nextRound,
   });
   return { run: getRun(dataDir, runId) };
 }
@@ -2564,6 +2678,7 @@ export function acceptRun(dataDir: string, params: Data): Data {
 }
 
 export function chatDispatch(dataDir: string, method: string, params: Data): Data {
+  if (method === "chat.owner") return { groupId: getRun(dataDir, validText(params.runId, 128))?.groupId };
   if (method === "chat.state") return getChatState(dataDir, params);
   if (method === "chat.send") return sendChat(dataDir, params);
   if (method === "chat.stop") return stopRun(dataDir, params);

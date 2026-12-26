@@ -423,6 +423,8 @@ declare global {
         activeRun: GroupRun | null;
       }>;
       chatSend(params: {
+        commandId?: string;
+        body?: string;
         groupId: string;
         content: string;
         mode: ChatMode;
