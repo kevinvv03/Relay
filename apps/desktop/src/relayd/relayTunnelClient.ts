@@ -1,5 +1,6 @@
+import { randomBytes } from "node:crypto";
 import type { Data } from "./db.js";
-import { decryptEnvelope, encryptEnvelope } from "./e2ee.js";
+import { decryptEnvelope, decryptEnvelopeV2, encryptEnvelope, encryptEnvelopeV2, ReplayGuard } from "./e2ee.js";
 import { logInfo, logWarn } from "./logger.js";
 import {
   REMOTE_RPC_ALLOWLIST,
@@ -70,6 +71,9 @@ export class RelayTunnelClient {
   private backoffMs = MIN_BACKOFF_MS;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private status: TunnelStatus = "disconnected";
+  private readonly hostToken = randomBytes(24).toString("base64url");
+  private readonly replayGuard = new ReplayGuard();
+  private outSeq = 1;
 
   constructor(private readonly opts: RelayTunnelOptions) {}
 
@@ -109,7 +113,7 @@ export class RelayTunnelClient {
     if (this.stopped) return;
     this.setStatus("connecting");
     const targetUrl = toWebSocketUrl(this.opts.relayUrl, this.opts.roomId);
-    const ws = new WebSocket(targetUrl);
+    const ws = new WebSocket(targetUrl, ["relay-v1", `auth.${this.hostToken}`]);
     this.ws = ws;
 
     ws.addEventListener("open", () => {
@@ -150,17 +154,38 @@ export class RelayTunnelClient {
     this.reconnectTimer.unref();
   }
 
-  private sendEncrypted(ws: WebSocket, payload: Record<string, unknown>): void {
+  private sendEncrypted(
+    ws: WebSocket,
+    payload: Record<string, unknown>,
+    useV2 = true,
+  ): void {
     if (ws.readyState !== WebSocket.OPEN) return;
-    const envelope = encryptEnvelope(this.opts.roomKey, JSON.stringify(payload));
+    const envelope = useV2
+      ? encryptEnvelopeV2(this.opts.roomKey, JSON.stringify(payload), {
+          roomId: this.opts.roomId,
+          dir: "h2c",
+          seq: this.outSeq++,
+        })
+      : encryptEnvelope(this.opts.roomKey, JSON.stringify(payload));
     ws.send(JSON.stringify(envelope));
   }
 
   private async handleCiphertext(ws: WebSocket, raw: string): Promise<void> {
     let req: TunnelRpcRequest;
+    let isV2 = false;
     try {
-      const env = JSON.parse(raw) as unknown;
-      const plaintext = decryptEnvelope(this.opts.roomKey, env);
+      const env = JSON.parse(raw) as Record<string, unknown>;
+      let plaintext: string;
+      if (env && env.v === 2) {
+        isV2 = true;
+        plaintext = decryptEnvelopeV2(this.opts.roomKey, env, {
+          roomId: this.opts.roomId,
+          dir: "c2h",
+          replayGuard: this.replayGuard,
+        }).plaintext;
+      } else {
+        plaintext = decryptEnvelope(this.opts.roomKey, env);
+      }
       const parsed = JSON.parse(plaintext) as Record<string, unknown>;
       if (typeof parsed.id !== "string" || typeof parsed.method !== "string") return;
       req = {
@@ -172,19 +197,19 @@ export class RelayTunnelClient {
             : {},
       };
     } catch {
-      // Silently drop invalid/tampered ciphertext frames without leaking oracle details.
+      // Silently drop invalid/tampered/replayed ciphertext frames without leaking oracle details.
       return;
     }
 
     if (!REMOTE_RPC_ALLOWLIST.has(req.method)) {
-      this.sendEncrypted(ws, { id: req.id, ok: false, error: "方法不在远程白名单内" });
+      this.sendEncrypted(ws, { id: req.id, ok: false, error: "方法不在远程白名单内" }, isV2);
       return;
     }
     const cleanParams = stripInternalParams(req.params ?? {});
     if (req.method === "chat.send") {
       const check = validateRemoteChatSendMode(cleanParams, this.opts.allowRemoteWrite);
       if (!check.ok) {
-        this.sendEncrypted(ws, { id: req.id, ok: false, error: check.error });
+        this.sendEncrypted(ws, { id: req.id, ok: false, error: check.error }, isV2);
         return;
       }
       cleanParams.mode = check.mode;
@@ -196,13 +221,17 @@ export class RelayTunnelClient {
         encrypted: true,
         allowRemoteWrite: this.opts.allowRemoteWrite,
       });
-      this.sendEncrypted(ws, { id: req.id, ok: true, result });
+      this.sendEncrypted(ws, { id: req.id, ok: true, result }, isV2);
     } catch (err) {
-      this.sendEncrypted(ws, {
-        id: req.id,
-        ok: false,
-        error: err instanceof Error ? err.message : "远程调用失败",
-      });
+      this.sendEncrypted(
+        ws,
+        {
+          id: req.id,
+          ok: false,
+          error: err instanceof Error ? err.message : "远程调用失败",
+        },
+        isV2,
+      );
     }
   }
 }

@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   buildTunnelPairUri,
   decryptEnvelope,
+  decryptEnvelopeV2,
+  deriveDeviceKey,
   encryptEnvelope,
+  encryptEnvelopeV2,
   generateRoomId,
   generateRoomKey,
+  ReplayGuard,
 } from "./e2ee.js";
 import {
   forwardCiphertextFrame,
@@ -77,5 +81,58 @@ describe("E2EE envelope & zero-knowledge cloud relay routing", () => {
     expect(
       forwardCiphertextFrame(peers, c1, "client", "x".repeat(MAX_FRAME_BYTES + 1)),
     ).toBe(-1);
+  });
+
+  it("enforces AAD, direction binding, replay protection, and HKDF device keys in v2", () => {
+    const master = generateRoomKey();
+    const roomId = generateRoomId();
+    const otherRoom = generateRoomId();
+    const devA = deriveDeviceKey(master, "device_a");
+    const devB = deriveDeviceKey(master, "device_b");
+    expect(devA).not.toBe(devB);
+    expect(devA).toBe(deriveDeviceKey(master, "device_a"));
+
+    const guard = new ReplayGuard(60_000, 16);
+    const now = Date.now();
+    const env = encryptEnvelopeV2(devA, '{"id":"1","method":"group.list"}', {
+      roomId,
+      dir: "c2h",
+      seq: 1,
+      ts: now,
+    });
+
+    // Reject wrong room, wrong direction, wrong device key, and stale timestamp
+    expect(() =>
+      decryptEnvelopeV2(devA, env, { roomId: otherRoom, dir: "c2h" }),
+    ).toThrow();
+    expect(() =>
+      decryptEnvelopeV2(devA, env, { roomId, dir: "h2c" }),
+    ).toThrow();
+    expect(() =>
+      decryptEnvelopeV2(devB, env, { roomId, dir: "c2h" }),
+    ).toThrow();
+
+    const first = decryptEnvelopeV2(devA, env, {
+      roomId,
+      dir: "c2h",
+      replayGuard: guard,
+    });
+    expect(first.plaintext).toBe('{"id":"1","method":"group.list"}');
+
+    // Replay of identical envelope is rejected
+    expect(() =>
+      decryptEnvelopeV2(devA, env, { roomId, dir: "c2h", replayGuard: guard }),
+    ).toThrow(/重放/);
+
+    // Expired timestamp is rejected
+    const expired = encryptEnvelopeV2(devA, "old", {
+      roomId,
+      dir: "c2h",
+      seq: 2,
+      ts: now - 300_000,
+    });
+    expect(() =>
+      decryptEnvelopeV2(devA, expired, { roomId, dir: "c2h", replayGuard: guard }),
+    ).toThrow(/过期/);
   });
 });

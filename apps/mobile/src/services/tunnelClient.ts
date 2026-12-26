@@ -1,7 +1,8 @@
 import type { TunnelConfig } from "../types";
-import { decryptEnvelope, encryptEnvelope } from "./e2ee";
+import { decryptEnvelopeV2, encryptEnvelopeV2, ReplayGuard } from "./e2ee";
 
 const RPC_TIMEOUT_MS = 12_000;
+const MAX_INCOMING_FRAME_BYTES = 256 * 1024;
 
 interface PendingCall {
   resolve: (value: unknown) => void;
@@ -10,20 +11,32 @@ interface PendingCall {
 }
 
 function toClientWsUrl(relayUrl: string, roomId: string): string {
-  const base = relayUrl.trim().replace(/\/+$/, "");
-  const wsBase = base
-    .replace(/^https:\/\//i, "wss://")
-    .replace(/^http:\/\//i, "ws://");
-  return `${wsBase}/ws/${encodeURIComponent(roomId)}?role=client`;
+  const parsed = new URL(relayUrl.trim());
+  if (parsed.protocol === "https:" || parsed.protocol === "wss:") {
+    parsed.protocol = "wss:";
+  } else if (parsed.protocol === "http:" || parsed.protocol === "ws:") {
+    parsed.protocol = "ws:";
+  } else {
+    throw new Error("不支持的云中继协议");
+  }
+  parsed.search = "";
+  parsed.hash = "";
+  const pathname = parsed.pathname.replace(/\/+$/, "");
+  parsed.pathname = `${pathname}/ws/${encodeURIComponent(roomId)}`;
+  parsed.searchParams.set("role", "client");
+  return parsed.toString();
 }
 
 class MobileTunnelManager {
   private ws: WebSocket | null = null;
   private activeKey = "";
+  private activeRoomId = "";
   private activeRoomKey = "";
   private openPromise: Promise<WebSocket> | null = null;
   private readonly pending = new Map<string, PendingCall>();
+  private replayGuard = new ReplayGuard();
   private reqSeq = 1;
+  private outSeq = 1;
 
   private ensureSocket(tunnel: TunnelConfig): Promise<WebSocket> {
     const key = `${tunnel.relayUrl}|${tunnel.roomId}`;
@@ -35,13 +48,16 @@ class MobileTunnelManager {
     }
     this.disconnect();
     this.activeKey = key;
+    this.activeRoomId = tunnel.roomId;
     this.activeRoomKey = tunnel.roomKey;
+    this.replayGuard = new ReplayGuard();
 
     const url = toClientWsUrl(tunnel.relayUrl, tunnel.roomId);
     const promise = new Promise<WebSocket>((resolve, reject) => {
-      const ws = new WebSocket(url);
+      const ws = new WebSocket(url, ["relay-v1"]);
       this.ws = ws;
       const connectTimer = setTimeout(() => {
+        this.openPromise = null;
         try {
           ws.close();
         } catch {
@@ -57,7 +73,7 @@ class MobileTunnelManager {
       };
       ws.onmessage = (event) => {
         const raw = typeof event.data === "string" ? event.data : "";
-        if (!raw) return;
+        if (!raw || raw.length > MAX_INCOMING_FRAME_BYTES) return;
         this.handleMessage(raw);
       };
       ws.onerror = () => {
@@ -79,7 +95,11 @@ class MobileTunnelManager {
   private handleMessage(raw: string): void {
     try {
       const env = JSON.parse(raw) as unknown;
-      const plaintext = decryptEnvelope(this.activeRoomKey, env);
+      const { plaintext } = decryptEnvelopeV2(this.activeRoomKey, env, {
+        roomId: this.activeRoomId,
+        dir: "h2c",
+        replayGuard: this.replayGuard,
+      });
       const msg = JSON.parse(plaintext) as {
         id?: string;
         ok?: boolean;
@@ -93,7 +113,7 @@ class MobileTunnelManager {
       if (msg.ok) entry.resolve(msg.result);
       else entry.reject(new Error(msg.error || "桌面端执行失败"));
     } catch {
-      /* ignore invalid or tampered frames */
+      /* ignore invalid, tampered, or replayed frames */
     }
   }
 
@@ -108,6 +128,8 @@ class MobileTunnelManager {
   disconnect(): void {
     this.openPromise = null;
     this.activeKey = "";
+    this.activeRoomId = "";
+    this.activeRoomKey = "";
     if (this.ws) {
       try {
         this.ws.close(1000, "Disconnected");
@@ -136,9 +158,14 @@ class MobileTunnelManager {
         reject,
         timer,
       });
-      const env = encryptEnvelope(
+      const env = encryptEnvelopeV2(
         tunnel.roomKey,
         JSON.stringify({ id, method, params }),
+        {
+          roomId: tunnel.roomId,
+          dir: "c2h",
+          seq: this.outSeq++,
+        },
       );
       ws.send(JSON.stringify(env));
     });
