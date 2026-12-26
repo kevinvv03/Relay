@@ -244,9 +244,14 @@ function connect() {
       pending.set(id, (data) => {
         clearTimeout(timer);
         pending.delete(id);
-        const reply = data as { error?: string; result?: unknown };
-        if (reply.error) reject(new Error(reply.error));
-        else resolve(reply.result);
+        const reply = data as { error?: string | { message?: string }; result?: unknown };
+        if (reply.error) {
+          const msg =
+            typeof reply.error === "string"
+              ? reply.error
+              : reply.error.message || "后台处理失败";
+          reject(new Error(msg));
+        } else resolve(reply.result);
       });
       client.write(message + "\n");
     });

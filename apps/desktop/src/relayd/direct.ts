@@ -556,7 +556,9 @@ function startAssistantGeneration(
         error: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      activeDirectControllers.delete(threadId);
+      if (activeDirectControllers.get(threadId) === controller) {
+        activeDirectControllers.delete(threadId);
+      }
     }
   })();
 

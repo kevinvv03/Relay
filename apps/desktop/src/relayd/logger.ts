@@ -21,7 +21,8 @@ export interface LogEntry {
 
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const MAX_ROTATED_FILES = 3;
-const SECRET_KEYS = /api[-_]?key|_secret|_secrets|authorization|token|password|cookie/i;
+const SECRET_KEYS =
+  /api[-_]?key|x-api-key|secret|credential|access[-_]?key|client[-_]?secret|authorization|token|password|cookie/i;
 
 let defaultDataDir = "";
 
@@ -43,10 +44,17 @@ export function logFilePath(dataDir = defaultDataDir): string {
 export function redactString(input: string): string {
   return input
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
-    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "sk-[REDACTED]");
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "sk-[REDACTED]")
+    .replace(/\bAIza[0-9A-Za-z_-]{16,}\b/g, "AIza[REDACTED]")
+    .replace(/(x-api-key\s*[:=]\s*)\S+/gi, "$1[REDACTED]")
+    .replace(/([?&](?:api_key|key|token)=)[^&\s]+/gi, "$1[REDACTED]");
 }
 
-export function redactValue(value: unknown, depth = 0): unknown {
+export function redactValue(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
   if (depth > 6) return "[MAX_DEPTH]";
   if (typeof value === "string") {
     const clean = redactString(value);
@@ -55,16 +63,18 @@ export function redactValue(value: unknown, depth = 0): unknown {
   if (value === null || typeof value === "number" || typeof value === "boolean") {
     return value;
   }
-  if (Array.isArray(value)) {
-    return value.slice(0, 40).map((item) => redactValue(item, depth + 1));
-  }
   if (typeof value === "object") {
+    if (seen.has(value)) return "[CIRCULAR]";
+    seen.add(value);
+    if (Array.isArray(value)) {
+      return value.slice(0, 40).map((item) => redactValue(item, depth + 1, seen));
+    }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (SECRET_KEYS.test(k)) {
         out[k] = "[REDACTED]";
       } else {
-        out[k] = redactValue(v, depth + 1);
+        out[k] = redactValue(v, depth + 1, seen);
       }
     }
     return out;

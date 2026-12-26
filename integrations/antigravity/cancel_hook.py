@@ -39,7 +39,7 @@ def evaluate_hook(registry_path: Path, event: object) -> dict[str, object]:
     prompt_guard = str(entry.get("prompt", "")).strip()
     if prompt_guard:
         last_input = str(event.get("lastUserInput", "")).strip()
-        if last_input and last_input != prompt_guard:
+        if not last_input or last_input != prompt_guard:
             return {}
     reason = str(entry.get("reason", "Relay 已终止本轮任务")).strip()
     return {

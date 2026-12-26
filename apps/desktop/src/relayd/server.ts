@@ -67,6 +67,17 @@ export function defaultSocketPath(dataDir: string): string {
   return join(ensureDataDir(dataDir), "relayd.sock");
 }
 
+const MAX_SOCKET_BUFFER_BYTES = 16 * 1024 * 1024;
+
+function safeWriteJson(socket: Socket, payload: Record<string, unknown>): void {
+  if (socket.destroyed || !socket.writable) return;
+  try {
+    socket.write(JSON.stringify(payload) + "\n");
+  } catch {
+    /* ignore broken pipe on disconnected client */
+  }
+}
+
 function handleConnection(
   socket: Socket,
   dataDir: string,
@@ -74,8 +85,21 @@ function handleConnection(
 ): void {
   let buffer = "";
   socket.setEncoding("utf8");
+  socket.on("error", () => {
+    /* prevent unhandled EPIPE/ECONNRESET from crashing relayd */
+  });
   socket.on("data", (chunk: string) => {
     buffer += chunk;
+    if (Buffer.byteLength(buffer, "utf8") > MAX_SOCKET_BUFFER_BYTES) {
+      safeWriteJson(socket, {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: "请求消息体超出大小上限" },
+      });
+      socket.destroy();
+      buffer = "";
+      return;
+    }
     let newlineIndex = buffer.indexOf("\n");
     while (newlineIndex >= 0) {
       const line = buffer.slice(0, newlineIndex).trim();
@@ -96,16 +120,15 @@ function handleConnection(
             String(req.method ?? ""),
             req.params ?? {},
           );
-          socket.write(
-            JSON.stringify({ jsonrpc: "2.0", id: requestId, result }) + "\n",
-          );
+          safeWriteJson(socket, { jsonrpc: "2.0", id: requestId, result });
         } catch (err) {
           const message =
             err instanceof Error ? err.message : "后台处理失败，请重试";
-          socket.write(
-            JSON.stringify({ jsonrpc: "2.0", id: requestId, error: message }) +
-              "\n",
-          );
+          safeWriteJson(socket, {
+            jsonrpc: "2.0",
+            id: requestId,
+            error: { code: -32603, message },
+          });
         }
       })();
     }

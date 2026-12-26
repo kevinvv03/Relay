@@ -336,6 +336,12 @@ export function removeGroup(
 ): { removed: boolean; id: string } {
   const groupId = validText(params.id, 128).trim();
   withTx(dataDir, (db) => {
+    const hasRunSteps = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='run_steps'")
+      .get();
+    if (hasRunSteps) {
+      db.prepare("DELETE FROM run_steps WHERE group_id = ?").run(groupId);
+    }
     db.prepare("DELETE FROM group_messages WHERE group_id = ?").run(groupId);
     db.prepare("DELETE FROM group_runs WHERE group_id = ?").run(groupId);
     db.prepare("DELETE FROM group_members WHERE group_id = ?").run(groupId);

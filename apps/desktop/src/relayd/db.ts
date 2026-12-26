@@ -218,6 +218,12 @@ export function ensureSchema(db: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_direct_messages_thread
       ON direct_messages (thread_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_group_messages_group_created
+      ON group_messages (group_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_group_runs_group_created
+      ON group_runs (group_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_group_members_group
+      ON group_members (group_id);
     CREATE TABLE IF NOT EXISTS remote_devices (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
