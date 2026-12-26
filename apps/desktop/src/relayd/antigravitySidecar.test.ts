@@ -1,0 +1,402 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  chmodSync,
+  realpathSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  statSync,
+  symlinkSync,
+  rmSync,
+  existsSync,
+} from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  prepareSidecar,
+  sidecarPath,
+  connectSidecar,
+  serveSidecar,
+} from "./antigravitySidecar.js";
+import {
+  inspectAntigravityDesktop,
+  runAntigravityDesktopTurn,
+  transcriptPath,
+  bindConversation,
+} from "./nativeAntigravity.js";
+import { dispatch } from "./server.js";
+
+const sid = "01234567-1234-4321-abcd-123456789abc";
+const dirs: string[] = [];
+const clean: Array<() => void> = [];
+function fixture() {
+  const home = realpathSync(mkdtempSync(join("/tmp", "rag-")));
+  dirs.push(home);
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("ANTIGRAVITY_LS_ADDRESS", "");
+  const project = join(home, "项目 测试");
+  mkdirSync(project);
+  const bin = join(home, ".gemini/antigravity/bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "agentapi"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  return { home, project };
+}
+afterEach(() => {
+  for (const close of clean.splice(0)) close();
+  vi.unstubAllEnvs();
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { recursive: true, force: true });
+});
+
+describe("Antigravity managed Sidecar", () => {
+  it("does not infer logout from the independent desktop environment", async () => {
+    const { home } = fixture();
+    expect(await inspectAntigravityDesktop(home)).toMatchObject({
+      status: "unverified",
+      diagnostics: { handshakeOk: false },
+    });
+    await expect(
+      dispatch(home, "agent.prepareAntigravity", {}),
+    ).rejects.toThrow(/桌面/);
+  });
+  it("keeps detection usable if the host sidecars path is invalid", async () => {
+    const { home } = fixture();
+    mkdirSync(join(home, ".gemini/config"));
+    writeFileSync(join(home, ".gemini/config/sidecars"), "not a directory");
+    expect((await inspectAntigravityDesktop(home)).status).toBe("unverified");
+  });
+  it("prepares only the canonical workspace, leaving global activation to the host", () => {
+    const { home, project } = fixture();
+    const alias = join(home, "alias");
+    symlinkSync(project, alias);
+    expect(prepareSidecar(home, alias)).toEqual(prepareSidecar(home, project));
+    const dir = sidecarPath(home, project);
+    const spec = JSON.parse(readFileSync(join(dir, "sidecar.json"), "utf8"));
+    expect(spec.agent_permissions.workspace_uris).toEqual([
+      pathToFileURL(project).href,
+    ]);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(existsSync(join(home, ".gemini/config/config.json"))).toBe(false);
+    expect(sidecarPath(home, "")).not.toBe(dir);
+    expect(sidecarPath(join(home, "other"), project)).not.toBe(dir);
+    writeFileSync(join(dir, "sidecar.json"), "{}");
+    expect(() => prepareSidecar(home, project)).toThrow();
+  });
+});
+
+function metadata(
+  workspaceUris: string[] | undefined,
+  rootConversationId = sid,
+) {
+  return JSON.stringify({
+    response: {
+      conversationMetadata: { metadata: { workspaceUris, rootConversationId } },
+    },
+  });
+}
+function transcript(input: string, reply: string, status = "DONE") {
+  return [
+    {
+      type: "USER_INPUT",
+      status: "DONE",
+      content: "<USER_REQUEST>\n" + input + "\n</USER_REQUEST>",
+    },
+    { type: "PLANNER_RESPONSE", status, content: reply },
+  ]
+    .map((s) => JSON.stringify(s) + "\n")
+    .join("");
+}
+function writeSteps(text: string) {
+  const path = transcriptPath(sid);
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, text, { flag: "a" });
+}
+async function startWorker(
+  home: string,
+  project: string,
+  api: (argv: string[]) => string,
+) {
+  prepareSidecar(home, project);
+  const dir = sidecarPath(home, project);
+  const close = await serveSidecar(
+    dir,
+    project ? pathToFileURL(project).href : "",
+    api,
+  );
+  clean.push(close);
+  return dir;
+}
+function options(home: string, project: string) {
+  return {
+    dataDir: home,
+    runId: "test",
+    conversationId: sid,
+    workspacePath: project,
+    title: "test",
+    prompt: "actual instruction",
+    signal: new AbortController().signal,
+    idleTimeoutMs: 800,
+    maxTimeoutMs: 2000,
+  };
+}
+
+describe("Scoped native conversation", () => {
+  it("handshakes only with a live worker for this Relay profile", async () => {
+    const { home, project } = fixture();
+    const api = vi.fn(() => {
+      throw new Error("probe must not start a model");
+    });
+    const dir = await startWorker(home, project, api);
+    expect((await inspectAntigravityDesktop(home)).status).toBe("available");
+    expect((await inspectAntigravityDesktop(home + "-other")).status).toBe(
+      "unverified",
+    );
+    await expect(connectSidecar(dir, "")({ op: "probe" })).rejects.toThrow();
+    await expect(
+      connectSidecar(dir, pathToFileURL(project).href)({ op: "exec" } as never),
+    ).rejects.toThrow(/不支持/);
+    expect(api).not.toHaveBeenCalled();
+    clean.pop()?.();
+    expect((await inspectAntigravityDesktop(home)).status).toBe("unverified");
+  });
+  it.each(["missing", "empty", "different", "multiple", "wrong id"])(
+    "denies %s metadata before sending",
+    async (invalid) => {
+      const { home, project } = fixture(),
+        uri = pathToFileURL(project).href;
+      const api = vi.fn(() =>
+        metadata(
+          invalid === "missing"
+            ? undefined
+            : invalid === "empty"
+              ? []
+              : invalid === "different"
+                ? [uri + "-other"]
+                : invalid === "multiple"
+                  ? [uri, uri + "-other"]
+                  : [uri],
+          invalid === "wrong id" ? sid.replace("0", "9") : sid,
+        ),
+      );
+      await startWorker(home, project, api);
+      const result = await runAntigravityDesktopTurn(options(home, project));
+      expect(result).toMatchObject({ ok: false, unconfirmed: false });
+      expect(api.mock.calls).toEqual([[["get-conversation-metadata", sid]]]);
+    },
+  );
+  it("rejects a shared socket before transmitting any requests", async () => {
+    const { home, project } = fixture();
+    const api = vi.fn(() => "");
+    const dir = await startWorker(home, project, api);
+    chmodSync(join(dir, "relay.sock"), 0o666);
+    await expect(
+      connectSidecar(
+        dir,
+        pathToFileURL(project).href,
+      )({ op: "metadata", id: sid }),
+    ).rejects.toThrow(/权限/);
+    expect(api).not.toHaveBeenCalled();
+  });
+  it("checks new session scope before disclosing the task or persisting the binding", async () => {
+    const { home, project } = fixture();
+    const api = vi.fn((args: string[]) =>
+      args[0] === "new-conversation" ? sid : metadata([]),
+    );
+    await startWorker(home, project, api);
+    const created = vi.fn(),
+      opts = options(home, project);
+    expect(
+      await runAntigravityDesktopTurn({
+        ...opts,
+        conversationId: "",
+        onConversationCreated: created,
+      }),
+    ).toMatchObject({ ok: false, conversationId: "" });
+    expect(JSON.stringify(api.mock.calls)).not.toContain(opts.prompt);
+    expect(created).not.toHaveBeenCalled();
+  });
+  it("sends once, ignores the bootstrap and old transcript, and returns a completed reply", async () => {
+    const { home, project } = fixture();
+    const api = vi.fn((args: string[]) => {
+      if (args[0] === "new-conversation") {
+        const marker = args.at(-1)!.match(/[0-9a-f]{24}/)![0];
+        writeSteps(transcript(args.at(-1)!, marker));
+        return sid;
+      }
+      if (args[0] === "send-message") {
+        writeSteps(transcript(args.at(-1)!, "current"));
+        return "";
+      }
+      return metadata([pathToFileURL(project).href]);
+    });
+    await startWorker(home, project, api);
+    const opts = options(home, project),
+      created = vi.fn();
+    expect(
+      await runAntigravityDesktopTurn({
+        ...opts,
+        conversationId: "",
+        onConversationCreated: created,
+      }),
+    ).toMatchObject({ ok: true, reply: "current" });
+    expect(created).toHaveBeenCalledWith(sid);
+    expect(
+      api.mock.calls.filter(([args]) => args[0] === "send-message"),
+    ).toEqual([[["send-message", "--as-user", sid, opts.prompt]]]);
+    expect((await bindConversation(home, sid, project)).conversationId).toBe(
+      sid,
+    );
+  });
+  it("rejects changes to the role binding while waiting for the host", async () => {
+    const { home, project } = fixture();
+    const api = vi.fn(() => metadata([pathToFileURL(project).href]));
+    await startWorker(home, project, api);
+    const result = await runAntigravityDesktopTurn({
+      ...options(home, project),
+      beforeSend() {
+        throw Error("changed");
+      },
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      unconfirmed: false,
+      error: "changed",
+    });
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+  it("does not accept a foreign input or retry an uncertain write", async () => {
+    const { home, project } = fixture();
+    const api = vi.fn((args: string[]) => {
+      if (args[0] === "send-message")
+        writeSteps(transcript("someone else", "wrong answer"));
+      return metadata([pathToFileURL(project).href]);
+    });
+    await startWorker(home, project, api);
+    expect(
+      await runAntigravityDesktopTurn(options(home, project)),
+    ).toMatchObject({ ok: false, reply: "", unconfirmed: true });
+    expect(
+      api.mock.calls.filter(([a]) => a[0] === "send-message"),
+    ).toHaveLength(1);
+  });
+  it("keeps the turn unsettled on cancellation instead of accepting in-progress text", async () => {
+    const { home, project } = fixture(),
+      controller = new AbortController();
+    const opts = options(home, project);
+    await startWorker(home, project, (args) => {
+      if (args[0] === "send-message") {
+        writeSteps(transcript(opts.prompt, "partial", "RUNNING"));
+        setTimeout(() => controller.abort(), 100);
+      }
+      return metadata([pathToFileURL(project).href]);
+    });
+    const result = await runAntigravityDesktopTurn({
+      ...opts,
+      signal: controller.signal,
+    });
+    expect(result).toMatchObject({ ok: false, reply: "", unconfirmed: true });
+    expect(existsSync(join(home, "antigravity_cancel.json"))).toBe(true);
+  });
+});
+
+describe("Project and private desktop entry points", () => {
+  it("keeps a private native id across sends and drops it when conversation history is cleared", async () => {
+    const { home } = fixture();
+    const { saveAgent } = await import("./agents.js");
+    const {
+      createDirectThread,
+      sendDirectMessage,
+      getDirectState,
+      clearDirectThread,
+    } = await import("./direct.js");
+    const { closeDatabase, withDb } = await import("./db.js");
+    const api = vi.fn((args: string[]) => {
+      if (args[0] === "new-conversation") {
+        const marker = args.at(-1)!.match(/[0-9a-f]{24}/)![0];
+        writeSteps(transcript(args.at(-1)!, marker));
+        return sid;
+      }
+      if (args[0] === "send-message")
+        writeSteps(transcript(args.at(-1)!, "ok"));
+      return metadata([]);
+    });
+    await startWorker(home, "", api);
+    try {
+      const agent = await saveAgent(home, {
+        kind: "antigravity_desktop",
+        name: "Desktop",
+      });
+      expect(agent.status).toBe("available");
+      const thread = createDirectThread(home, {
+        agentId: agent.id,
+        title: "fixture",
+      });
+      const id = String(thread.id);
+      for (const content of ["one", "two"]) {
+        sendDirectMessage(home, { threadId: id, content });
+        await vi.waitFor(() =>
+          expect(getDirectState(home, id).streaming).toBe(false),
+        );
+      }
+      const sends = api.mock.calls.filter(
+        ([args]) => args[0] === "send-message",
+      );
+      expect(sends).toHaveLength(2);
+      expect(sends[1][0]).toEqual(["send-message", "--as-user", sid, "two"]);
+      expect(
+        api.mock.calls.filter(([args]) => args[0] === "new-conversation"),
+      ).toHaveLength(1);
+      clearDirectThread(home, { id });
+      expect(
+        withDb(home, (db) =>
+          db.prepare("SELECT session FROM direct_bindings WHERE id=?").get(id),
+        ),
+      ).toBeUndefined();
+    } finally {
+      closeDatabase(home);
+    }
+  });
+
+  it("waits for a separate repair workspace grant without sending through the project worker", async () => {
+    const { home, project } = fixture();
+    const tree = join(home, "worktrees", "test");
+    mkdirSync(tree, { recursive: true });
+    const api = vi.fn(() => {
+      throw Error("wrong scope");
+    });
+    await startWorker(home, project, api);
+    const controller = new AbortController();
+    const result = await runAntigravityDesktopTurn({
+      ...options(home, tree),
+      conversationId: "",
+      sourceProject: project,
+      signal: controller.signal,
+      onDelta: (text) => {
+        if (text.includes("Automations")) controller.abort();
+      },
+    });
+    expect(result).toMatchObject({ ok: false, unconfirmed: false });
+    expect(api).not.toHaveBeenCalled();
+    const path = join(sidecarPath(home, tree), "sidecar.json");
+    expect(
+      JSON.parse(readFileSync(path, "utf8")).agent_permissions.workspace_uris,
+    ).toEqual([pathToFileURL(tree).href]);
+  });
+
+  it("refuses a late permission change on the worker before invoking send-message", async () => {
+    const { home, project } = fixture();
+    let checks = 0;
+    const api = vi.fn(() =>
+      metadata(++checks === 1 ? [pathToFileURL(project).href] : []),
+    );
+    await startWorker(home, project, api);
+    expect(
+      await runAntigravityDesktopTurn(options(home, project)),
+    ).toMatchObject({ ok: false });
+    expect(api.mock.calls).toEqual([
+      [["get-conversation-metadata", sid]],
+      [["get-conversation-metadata", sid]],
+    ]);
+  });
+});

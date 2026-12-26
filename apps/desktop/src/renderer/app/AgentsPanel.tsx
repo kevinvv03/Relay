@@ -196,9 +196,7 @@ function formatDetectDetail(detail: string): string {
   if (/未验证登录状态/.test(raw)) {
     return version ? `${version} · 未验证登录` : "未验证登录";
   }
-  if (/Sidecar agentapi 就绪/.test(raw)) {
-    return version || "就绪";
-  }
+  if (raw.includes("Sidecar")) return raw;
   return version || raw.replace(/[()（）]/g, " ").replace(/\s+/g, " ").trim();
 }
 
@@ -319,6 +317,18 @@ export function AgentsPanel({
     setModelInput("");
     setAdding(false);
     setTab("connected");
+  };
+
+  const [sidecarHint, setSidecarHint] = useState("");
+  const prepareAntigravity = async (project: boolean) => {
+    try {
+      const workspace = project ? await window.relay.pickWorkspace() : "";
+      if (project && !workspace) return;
+      const setup = await window.relay.prepareAntigravity(workspace);
+      setSidecarHint(setup.detail);
+    } catch (err) {
+      setSidecarHint(String(err).replace(/^.*Error: /, ""));
+    }
   };
 
   const openDetect = () => {
@@ -622,6 +632,7 @@ export function AgentsPanel({
                     <div className="detect-info">
                       <b>{displayName}</b>
                       {summary && <small>{summary}</small>}
+                      {agent.kind === "antigravity_desktop" && <small>{agent.detail}</small>}
                     </div>
                   </div>
                   <div className="detect-col-status">
@@ -653,15 +664,17 @@ export function AgentsPanel({
         const joinedItems = detected.filter((item) =>
           agents.some((a) => a.kind === item.kind),
         );
+        const canConfigure = (item: DetectedAgent) =>
+          item.kind === "antigravity_desktop" && item.found;
         const readyItems = detected.filter(
           (item) =>
             !agents.some((a) => a.kind === item.kind) &&
-            item.status === "available",
+            (item.status === "available" || canConfigure(item)),
         );
         const missingItems = detected.filter(
           (item) =>
             !agents.some((a) => a.kind === item.kind) &&
-            item.status !== "available",
+            item.status !== "available" && !canConfigure(item),
         );
 
         const renderDetectRow = (item: DetectedAgent) => {
@@ -688,7 +701,7 @@ export function AgentsPanel({
               </div>
               <div className="detect-col-status">
                 <span className={`detect-dot ${isAvailable ? "ok" : "off"}`} />
-                <span>{isAvailable ? "可用" : "未安装"}</span>
+                <span>{isAvailable ? "可用" : canConfigure(item) ? "待启用" : "未安装"}</span>
               </div>
               <div className="detect-col-action">
                 {item.kind === "codex_desktop" &&
@@ -729,6 +742,16 @@ export function AgentsPanel({
 
         return (
           <div className="detected-list">
+            {detected.some(canConfigure) && (
+              <div className="detect-group">
+                <div className="detect-group-label">Antigravity 桌面连接</div>
+                <div className="actions">
+                  <button disabled={busy} onClick={() => void prepareAntigravity(true)}>配置项目</button>
+                  <button disabled={busy} onClick={() => void prepareAntigravity(false)}>配置私聊</button>
+                </div>
+                <small role="status">{sidecarHint || "为每个项目或私聊单独准备 Sidecar。仅在 Antigravity 中启用后生效。"}</small>
+              </div>
+            )}
             {detected.length === 0 ? (
               <div className="empty-box">
                 <small>点击「重新检测」扫描本机</small>
@@ -743,7 +766,7 @@ export function AgentsPanel({
                 )}
                 {readyItems.length > 0 && (
                   <div className="detect-group">
-                    <div className="detect-group-label">可接入 · {readyItems.length}</div>
+                    <div className="detect-group-label">{readyItems.some((item) => item.status !== "available") ? "本机已安装" : "可接入"} · {readyItems.length}</div>
                     {readyItems.map(renderDetectRow)}
                   </div>
                 )}

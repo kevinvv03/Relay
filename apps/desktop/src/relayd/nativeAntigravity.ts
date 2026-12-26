@@ -1,19 +1,29 @@
-import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  agentApi,
+  conversationIdPattern,
+  connectSidecar,
+  hasSidecar,
+  perform,
+  prepareSidecar,
+  sidecarPath,
+  workspaceUri,
+  type Channel,
+} from "./antigravitySidecar.js";
 import {
   chmodSync,
   existsSync,
   readFileSync,
   renameSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+
 import { ensureDataDir, type Data } from "./db.js";
 import { findBinary, readPlistVersion } from "./nativeCodex.js";
 
-const UUID_RE = /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i;
 const CANCEL_REGISTRY_NAME = "antigravity_cancel.json";
 
 export function findAntigravityApp(): { path: string | null; version: string } {
@@ -99,158 +109,78 @@ export function clearCancelMarker(
   }
 }
 
-export function inspectAntigravityDesktop(): Data {
-  const { path: appPath, version: appVersion } = findAntigravityApp();
-  const agentapi = resolveAgentApi();
-  const lsAddress = Boolean((process.env.ANTIGRAVITY_LS_ADDRESS ?? "").trim());
-  const diagnostics: Data = {
-    appInstalled: appPath !== null,
-    appPath: appPath ?? "",
-    appVersion,
-    appRunning: lsAddress,
-    socketState: agentapi && lsAddress ? "present" : "missing",
-    handshakeOk: Boolean(agentapi && lsAddress),
-    agentapiFound: Boolean(agentapi),
-    agentapiPath: agentapi ?? "",
-    lsAddressPresent: lsAddress,
-  };
-  if (!appPath && !agentapi) {
-    return {
-      status: "unavailable",
-      detail: "未检测到 Antigravity.app 或 agentapi",
-      endpoint: "/Applications/Antigravity.app",
-      diagnostics,
-    };
-  }
-  const label = appVersion ? `Antigravity ${appVersion}` : "Antigravity.app";
-  if (!agentapi) {
-    return {
-      status: "unavailable",
-      detail: `${label} 已安装，未找到 agentapi`,
-      endpoint: appPath ?? "/Applications/Antigravity.app",
-      diagnostics,
-    };
-  }
-  if (!lsAddress) {
-    return {
-      status: "needs_login",
-      detail: `${label} · 需在 Sidecar 环境中提供 ANTIGRAVITY_LS_ADDRESS`,
-      endpoint: appPath ?? agentapi,
-      diagnostics,
-    };
-  }
+export async function inspectAntigravityDesktop(
+  dataDir: string,
+): Promise<Data> {
+  const { path, version } = findAntigravityApp();
+  const api = resolveAgentApi();
+  const managed = Boolean(api && process.env.ANTIGRAVITY_LS_ADDRESS?.trim());
+  const connected = await hasSidecar(dataDir);
+  const label = version ? "Antigravity " + version : "Antigravity";
   return {
-    status: "available",
-    detail: `${label} · Sidecar agentapi 就绪`,
-    endpoint: appPath ?? agentapi,
-    diagnostics,
+    status: connected
+      ? "available"
+      : path || api
+        ? "unverified"
+        : "unavailable",
+    detail: connected
+      ? label + " · Sidecar 已连接"
+      : path || api
+        ? label + " · 请配置 Sidecar 并在 Antigravity 的 Automations 中启用"
+        : "未检测到 Antigravity.app",
+    endpoint: path ?? api ?? "/Applications/Antigravity.app",
+    diagnostics: {
+      appInstalled: Boolean(path),
+      appPath: path ?? "",
+      appVersion: version,
+      appRunning: connected,
+      socketState: connected ? "present" : "missing",
+      handshakeOk: connected,
+      agentapiFound: Boolean(api),
+      agentapiPath: api ?? "",
+      lsAddressPresent: managed,
+    },
   };
 }
 
-function runAgentApi(
-  agentapi: string,
-  args: string[],
-  timeoutMs = 40000,
-  cwd?: string,
-): { ok: boolean; stdout: string; error: string } {
-  // Pass cwd when available in case future Antigravity versions honor it
-  // for default workspace selection (no-op on current agentapi).
-  const spawnCwd = cwd && existsSync(cwd) ? cwd : undefined;
-  const res = spawnSync(agentapi, args, {
-    cwd: spawnCwd,
-    stdio: ["ignore", "pipe", "pipe"],
-    encoding: "utf8",
-    timeout: timeoutMs,
-  });
-  if (res.error) {
-    return { ok: false, stdout: "", error: res.error.message };
-  }
-  if (res.status !== 0) {
-    return {
-      ok: false,
-      stdout: res.stdout ?? "",
-      error: (res.stderr || res.stdout || `exit ${res.status}`).trim().slice(-500),
+async function channel(dataDir: string, workspace: string): Promise<Channel> {
+  const uri = workspaceUri(workspace);
+  if (process.env.ANTIGRAVITY_LS_ADDRESS?.trim()) {
+    const binary = resolveAgentApi();
+    if (!binary) throw new Error("未找到 agentapi");
+    return async (req, beforeWrite) => {
+      beforeWrite?.();
+      return perform(agentApi(binary), uri, req);
     };
   }
-  return { ok: true, stdout: res.stdout ?? "", error: "" };
+  const call = connectSidecar(sidecarPath(dataDir, workspace), uri);
+  try {
+    await call({ op: "probe" });
+  } catch {
+    throw new Error(
+      "请在管理连接中配置" +
+        (workspace ? "该项目" : "私聊") +
+        "的 Sidecar，并在 Antigravity → Automations 中启用",
+    );
+  }
+  return call;
 }
 
-export function formatWorkspaceMismatchError(
-  sessionWorkspace: string,
-  groupWorkspace: string,
-): string {
-  return [
-    `Antigravity 会话目录与群聊目录不一致，已阻止写入以防止误改其他仓库。`,
-    `会话目录：${sessionWorkspace}`,
-    `群聊目录：${groupWorkspace}`,
-    `原因：当前 Antigravity agentapi new-conversation 不支持 --workspace 参数，新建会话会默认继承宿主窗口目录。`,
-    `可选方案：① 在目标项目窗口打开 Antigravity 会话并将 UUID 填入成员 Session ID；② 将该写代码角色切换为 Codex 原生应用 / Codex CLI；③ 仅在只读评审或普通对话模式下使用。`,
-  ].join("\n");
-}
-
-/**
- * Bind and validate an existing Antigravity Sidecar conversation ID.
- *
- * Upstream limitation: `agentapi new-conversation` only accepts --model,
- * --title, and --profile (no --workspace / --cwd flag), so auto-created
- * sessions inherit the host Antigravity window's workspace URI.
- *
- * Safety policy:
- * - For write turns (`requireWorkspaceMatch: true`, default), strictly reject
- *   mismatched workspace URIs so code edits cannot land in the wrong repository.
- * - For read-only / chat turns (`requireWorkspaceMatch: false`), allow session
- *   reuse and report `workspaceMismatch: true` so the caller can guide the model
- *   with the explicit target directory path.
- */
-export function bindConversation(
+export async function bindConversation(
+  dataDir: string,
   conversationId: string,
   workspacePath = "",
-  opts: { requireWorkspaceMatch?: boolean } = {},
-): Data {
-  const requireWorkspaceMatch = opts.requireWorkspaceMatch ?? true;
-  const match = UUID_RE.exec(conversationId.trim());
-  if (!match || match[0].toLowerCase() !== conversationId.trim().toLowerCase()) {
-    throw new Error("Antigravity 会话 ID 格式无效（需为 UUID）");
-  }
-  const sid = match[0].toLowerCase();
-  const agentapi = resolveAgentApi();
-  if (!agentapi) throw new Error("未找到 agentapi 可执行文件");
-  if (!(process.env.ANTIGRAVITY_LS_ADDRESS ?? "").trim()) {
-    throw new Error("缺少 ANTIGRAVITY_LS_ADDRESS");
-  }
-  const api = runAgentApi(agentapi, ["get-conversation-metadata", sid]);
-  if (!api.ok) throw new Error(`无法读取会话元数据：${api.error}`);
-  const parsed = JSON.parse(api.stdout) as {
-    response?: {
-      conversationMetadata?: {
-        metadata?: { rootConversationId?: string; workspaceUris?: string[] };
-      };
-    };
-  };
-  const meta = parsed.response?.conversationMetadata?.metadata;
-  if (!meta) throw new Error("会话元数据格式异常");
-  if (String(meta.rootConversationId ?? "").toLowerCase() !== sid) {
-    throw new Error("会话 ID 不匹配");
-  }
-  const workspaceUris = Array.isArray(meta.workspaceUris)
-    ? meta.workspaceUris.map(String)
-    : [];
-  let workspaceMismatch = false;
-  if (workspacePath.trim()) {
-    const uri = pathToFileURL(resolve(workspacePath.trim())).href;
-    if (workspaceUris.length > 0 && !workspaceUris.includes(uri)) {
-      workspaceMismatch = true;
-      if (requireWorkspaceMatch) {
-        throw new Error(
-          formatWorkspaceMismatchError(workspaceUris[0] ?? "", uri),
-        );
-      }
-    }
-  }
+): Promise<Data> {
+  const sid = conversationId.trim().toLowerCase();
+  if (!conversationIdPattern.test(sid))
+    throw new Error("Antigravity 会话 ID 格式无效");
+  const call = await channel(dataDir, workspacePath);
+  await call({ op: "metadata", id: sid });
+  const uri = workspaceUri(workspacePath);
   return {
     conversationId: sid,
-    workspaceUris,
-    workspaceMismatch,
+    workspaceUris: uri ? [uri] : [],
+    workspaceMismatch: false,
     transcriptPath: transcriptPath(sid),
   };
 }
@@ -279,7 +209,7 @@ export function countCompleteLines(path: string): number {
   const raw = readFileSync(path, "utf8");
   const lines = raw.split(/\r?\n/);
   if (raw && !raw.endsWith("\n")) lines.pop();
-  return lines.filter(Boolean).length;
+  return lines.length - (lines.at(-1) === "" ? 1 : 0);
 }
 
 function formatAntigravityEvent(step: Data): string {
@@ -292,7 +222,9 @@ function formatAntigravityEvent(step: Data): string {
   }
   if (type.includes("THINK")) return "正在深度思考…";
   if (type.includes("RUN_COMMAND") || type.includes("COMMAND")) {
-    const cmd = String(step.command ?? step.commandLine ?? "").trim().slice(0, 80);
+    const cmd = String(step.command ?? step.commandLine ?? "")
+      .trim()
+      .slice(0, 80);
     return cmd ? `正在执行命令：\`${cmd}\`` : "正在执行命令…";
   }
   if (type.includes("TOOL") || type.includes("MCP")) {
@@ -308,7 +240,7 @@ function formatAntigravityEvent(step: Data): string {
   return "";
 }
 
-export async function runAntigravityDesktopTurn(opts: {
+type Turn = {
   dataDir: string;
   runId: string;
   conversationId: string;
@@ -316,173 +248,167 @@ export async function runAntigravityDesktopTurn(opts: {
   title: string;
   prompt: string;
   signal: AbortSignal;
-  requireWorkspaceMatch?: boolean;
+  sourceProject?: string;
+  beforeSend?: () => void;
   onConversationCreated?: (sid: string) => void;
   onDelta?: (text: string) => void;
-  timeoutMs?: number;
   idleTimeoutMs?: number;
   maxTimeoutMs?: number;
-}): Promise<{ ok: boolean; reply: string; error: string; conversationId: string }> {
-  const requireWorkspaceMatch = opts.requireWorkspaceMatch ?? true;
-  const agentapi = resolveAgentApi();
-  if (!agentapi) {
-    return { ok: false, reply: "", error: "未找到 agentapi", conversationId: opts.conversationId };
+};
+
+async function openForTurn(opts: Turn) {
+  const { dataDir, workspacePath, runId } = opts;
+  try {
+    return await channel(dataDir, workspacePath);
+  } catch (error) {
+    // A repair tree is created only after the task starts. Never borrow the source project's grant.
+    if (
+      !opts.sourceProject ||
+      !/^[a-zA-Z0-9_-]+$/.test(runId) ||
+      resolve(dataDir, "worktrees", runId) !== resolve(workspacePath)
+    )
+      throw error;
+    await channel(dataDir, opts.sourceProject);
+    opts.signal.throwIfAborted();
+    const setup = prepareSidecar(dataDir, workspacePath);
+    opts.onDelta?.("独立工作树需要单独授权。" + setup.detail);
+    const end = Date.now() + 120000;
+    while (Date.now() < end) {
+      await delay(1000, undefined, { signal: opts.signal });
+      try {
+        return await channel(dataDir, workspacePath);
+      } catch {
+        /* Await activation of this exact workspace. */
+      }
+    }
+    throw new Error("等待工作树授权超时。" + setup.detail, { cause: error });
   }
-  if (!(process.env.ANTIGRAVITY_LS_ADDRESS ?? "").trim()) {
+}
+
+async function waitForReply(
+  opts: Turn,
+  sid: string,
+  offset: number,
+  input: string,
+  marker = "",
+) {
+  const path = transcriptPath(sid);
+  const idle = opts.idleTimeoutMs ?? 180000;
+  const started = Date.now();
+  let activity = started,
+    count = 0,
+    previous = "";
+  const events: string[] = [];
+  while (Date.now() - started < (opts.maxTimeoutMs ?? 1800000)) {
+    opts.signal.throwIfAborted();
+    const steps = readTranscriptSteps(path, offset);
+    const tail = steps.at(-1);
+    const signature = [
+      steps.length,
+      tail?.type,
+      tail?.status,
+      tail?.content,
+    ].join("|");
+    if (signature !== previous) {
+      previous = signature;
+      activity = Date.now();
+      for (const step of steps.slice(count)) {
+        if (step.type === "PLANNER_RESPONSE" || step.type === "USER_INPUT")
+          continue;
+        const text = formatAntigravityEvent(step);
+        if (text && text !== events.at(-1)) events.push(text);
+      }
+      count = steps.length;
+      if (!marker && events.length)
+        opts.onDelta?.("正在思考与执行中…\n\n" + events.slice(-6).join("\n"));
+    }
+    const inputs = steps.filter((s) => s.type === "USER_INPUT");
+    if (inputs.length > 1) throw new Error("会话有其他输入，请核对执行结果");
+    if (inputs.length) {
+      const text = String(inputs[0].content ?? "");
+      if (
+        !(marker
+          ? text.includes(marker)
+          : text === input ||
+            text.includes("<USER_REQUEST>\n" + input + "\n</USER_REQUEST>"))
+      )
+        throw new Error("会话输入与本次任务不一致，请核对执行结果");
+      const last = tail;
+      if (last?.type === "PLANNER_RESPONSE" && last.status === "DONE") {
+        const reply = String(last.content ?? "").trim();
+        if (marker && reply !== marker)
+          throw new Error("Antigravity 会话初始化未确认");
+        if (reply) return reply;
+      }
+    }
+    if (Date.now() - activity >= idle)
+      throw new Error("Antigravity 执行空闲超时");
+    await delay(500, undefined, { signal: opts.signal });
+  }
+  throw new Error("Antigravity 执行超过总时长上限");
+}
+
+export async function runAntigravityDesktopTurn(opts: Turn) {
+  let sid = opts.conversationId.trim().toLowerCase();
+  let attempted = false;
+  try {
+    opts.signal.throwIfAborted();
+    const call = await openForTurn(opts);
+    opts.signal.throwIfAborted();
+    if (sid) {
+      if (!conversationIdPattern.test(sid))
+        throw new Error("Antigravity 会话 ID 格式无效");
+      await call({ op: "metadata", id: sid });
+    } else {
+      const marker = randomBytes(12).toString("hex");
+      opts.onDelta?.("正在核对 Antigravity 会话和工作区…");
+      sid = await call({ op: "create", title: opts.title, marker }, () =>
+        opts.signal.throwIfAborted(),
+      );
+      if (!conversationIdPattern.test(sid))
+        throw new Error("Antigravity 会话 ID 格式无效");
+      await call({ op: "metadata", id: sid });
+      await waitForReply(opts, sid, 0, "", marker);
+    }
+    opts.signal.throwIfAborted();
+    let start = 0;
+    await call({ op: "send", id: sid, prompt: opts.prompt }, () => {
+      opts.signal.throwIfAborted();
+      opts.beforeSend?.();
+      if (!opts.conversationId) opts.onConversationCreated?.(sid);
+      start = countCompleteLines(transcriptPath(sid));
+      clearCancelMarker(opts.dataDir, sid);
+      attempted = true;
+    });
+    const reply = await waitForReply(opts, sid, start, opts.prompt);
+    await call({ op: "metadata", id: sid });
+    opts.signal.throwIfAborted();
+    return {
+      ok: true,
+      reply,
+      error: "",
+      conversationId: sid,
+      unconfirmed: false,
+    };
+  } catch (error) {
+    if (attempted && opts.signal.aborted)
+      setCancelMarker(
+        opts.dataDir,
+        sid,
+        opts.runId,
+        "Relay 已终止本轮任务",
+        opts.prompt,
+      );
     return {
       ok: false,
       reply: "",
-      error: "缺少 ANTIGRAVITY_LS_ADDRESS（请在 Sidecar 环境中运行）",
-      conversationId: opts.conversationId,
+      conversationId: attempted ? sid : "",
+      unconfirmed: attempted,
+      error: opts.signal.aborted
+        ? "任务已被用户终止"
+        : error instanceof Error
+          ? error.message
+          : "Antigravity 连接中断",
     };
   }
-  let sid = opts.conversationId.trim();
-  let startLine = 0;
-  if (sid) {
-    try {
-      const bound = bindConversation(sid, opts.workspacePath, {
-        requireWorkspaceMatch,
-      });
-      sid = String(bound.conversationId);
-    } catch (err) {
-      return {
-        ok: false,
-        reply: "",
-        error: err instanceof Error ? err.message : String(err),
-        conversationId: sid,
-      };
-    }
-    startLine = countCompleteLines(transcriptPath(sid));
-    clearCancelMarker(opts.dataDir, sid);
-    const sent = runAgentApi(
-      agentapi,
-      ["send-message", `--title=${opts.title}`, sid, opts.prompt],
-      40000,
-      opts.workspacePath,
-    );
-    if (!sent.ok) {
-      return { ok: false, reply: "", error: `send-message 失败：${sent.error}`, conversationId: sid };
-    }
-  } else {
-    const created = runAgentApi(
-      agentapi,
-      ["new-conversation", `--title=${opts.title}`, opts.prompt],
-      40000,
-      opts.workspacePath,
-    );
-    if (!created.ok) {
-      return { ok: false, reply: "", error: `new-conversation 失败：${created.error}`, conversationId: "" };
-    }
-    const match = UUID_RE.exec(created.stdout);
-    if (!match) {
-      return { ok: false, reply: "", error: "未返回有效会话 UUID", conversationId: "" };
-    }
-    sid = match[0].toLowerCase();
-    // Immediately verify workspace before persisting the new session_id so
-    // write turns never poison group_members with a mismatched session.
-    try {
-      bindConversation(sid, opts.workspacePath, { requireWorkspaceMatch });
-    } catch (err) {
-      setCancelMarker(opts.dataDir, sid, opts.runId, "会话目录不匹配，已终止", opts.prompt);
-      return {
-        ok: false,
-        reply: "",
-        error: err instanceof Error ? err.message : String(err),
-        conversationId: "",
-      };
-    }
-    opts.onConversationCreated?.(sid);
-  }
-
-  const tpath = transcriptPath(sid);
-  const idleTimeoutMs = opts.idleTimeoutMs ?? opts.timeoutMs ?? 180_000;
-  const maxTimeoutMs = opts.maxTimeoutMs ?? Math.max(idleTimeoutMs * 10, 1_800_000);
-  const startedAt = Date.now();
-  let lastActivityAt = startedAt;
-  let lastProbeAt = startedAt;
-  let lastFileSig = "";
-  let lastStepCount = 0;
-  let lastProgressText = "";
-  const events: string[] = [];
-
-  while (Date.now() - startedAt < maxTimeoutMs) {
-    if (opts.signal.aborted) {
-      setCancelMarker(opts.dataDir, sid, opts.runId, "Relay 已终止本轮任务", opts.prompt);
-      return { ok: false, reply: "", error: "任务已被用户终止", conversationId: sid };
-    }
-
-    // 1. Check transcript file mtime/size changes for liveness.
-    if (existsSync(tpath)) {
-      try {
-        const st = statSync(tpath);
-        const sig = `${st.size}:${st.mtimeMs}`;
-        if (sig !== lastFileSig) {
-          lastFileSig = sig;
-          lastActivityAt = Date.now();
-        }
-      } catch {
-        /* ignore transient stat errors */
-      }
-    }
-
-    // 2. Read new transcript steps and stream progress events into Relay.
-    const steps = readTranscriptSteps(tpath, startLine);
-    if (steps.length > lastStepCount) {
-      lastActivityAt = Date.now();
-      for (const step of steps.slice(lastStepCount)) {
-        const label = formatAntigravityEvent(step);
-        if (label && label !== lastProgressText) {
-          lastProgressText = label;
-          if (String(step?.type ?? "").toUpperCase() !== "PLANNER_RESPONSE") {
-            events.push(`- ${label}`);
-            if (events.length > 6) events.shift();
-          }
-        }
-      }
-      lastStepCount = steps.length;
-      if (opts.onDelta && events.length > 0) {
-        opts.onDelta(`正在思考与执行中…\n\n${events.join("\n")}`);
-      }
-    }
-
-    // 3. Check for final planner response.
-    for (let i = steps.length - 1; i >= 0; i--) {
-      const step = steps[i];
-      if (String(step?.type ?? "").toUpperCase() === "PLANNER_RESPONSE") {
-        const content = String(step?.content ?? "").trim();
-        if (content) return { ok: true, reply: content, error: "", conversationId: sid };
-      }
-    }
-
-    // 4. Official liveness probe via agentapi get-conversation-metadata when idle > 45s.
-    const now = Date.now();
-    if (now - lastActivityAt > 45_000 && now - lastProbeAt > 30_000) {
-      lastProbeAt = now;
-      const probe = runAgentApi(agentapi, ["get-conversation-metadata", sid], 10_000);
-      if (probe.ok) {
-        lastActivityAt = Date.now();
-        if (opts.onDelta && events.length === 0) {
-          opts.onDelta("Antigravity 仍在思考中（会话检活正常）…");
-        }
-      }
-    }
-
-    // 5. Only fail on true inactivity past idleTimeoutMs.
-    if (Date.now() - lastActivityAt >= idleTimeoutMs) {
-      return {
-        ok: false,
-        reply: "",
-        error: `Antigravity 执行空闲超时（连续 ${Math.round(idleTimeoutMs / 1000)} 秒无新事件且检活无响应）`,
-        conversationId: sid,
-      };
-    }
-
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  return {
-    ok: false,
-    reply: "",
-    error: `Antigravity 执行超过总时长上限（${Math.round(maxTimeoutMs / 60000)} 分钟）`,
-    conversationId: sid,
-  };
 }

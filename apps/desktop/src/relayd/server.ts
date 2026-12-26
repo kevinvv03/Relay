@@ -1,3 +1,4 @@
+import { prepareSidecar } from "./antigravitySidecar.js";
 import { hostReview } from "./hostReview.js";
 import { randomUUID } from "node:crypto";
 import { getGroup } from "./groups.js";
@@ -59,7 +60,11 @@ export async function dispatch(
   const startedAt = Date.now();
   try {
     let result: Data;
-    if (method.startsWith("review.")) {
+    if (method === "agent.prepareAntigravity") {
+      if (!reviewKey || params._reviewKey !== reviewKey)
+        throw new Error("只允许桌面端准备 Sidecar");
+      result = prepareSidecar(dataDir, String(params.workspacePath ?? ""));
+    } else if (method.startsWith("review.")) {
       if (!["review.request","review.ack"].includes(method) && (!reviewKey || params._reviewKey !== reviewKey))
         throw new Error("只允许桌面端确认审查");
       result = hostReview(dataDir, method, params);

@@ -464,17 +464,29 @@ function startAssistantGeneration(
         reply = res.reply;
         error = res.error;
       } else if (kind === "antigravity_desktop") {
-        const latestUser = [thread.system_prompt,history].filter(Boolean).join("\n");
+        const endpoint = thread.agent_endpoint || "";
+        const bound = withDb(dataDir, (db) =>
+          db.prepare("SELECT session FROM direct_bindings WHERE id=? AND endpoint=?")
+            .get(threadId, endpoint),
+        ) as { session: string } | undefined;
+        const latestUser = bound
+          ? last?.content ?? ""
+          : [thread.system_prompt, history].filter(Boolean).join("\n");
         const res = await runAntigravityDesktopTurn({
           dataDir,
           runId: assistantId,
-          conversationId: "",
+          conversationId: bound?.session ?? "",
           workspacePath: "",
-          title: thread.title,
+          title: "Relay · 私聊",
           prompt: latestUser,
           signal: controller.signal,
           onDelta: (t) => flushDelta(t, ""),
         });
+        if (res.ok && res.conversationId && !controller.signal.aborted)
+          withDb(dataDir, (db) =>
+            db.prepare("INSERT OR REPLACE INTO direct_bindings VALUES (?,?,?)")
+              .run(threadId, res.conversationId, endpoint),
+          );
         ok = res.ok;
         reply = res.reply;
         error = res.error;

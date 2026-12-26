@@ -1159,14 +1159,8 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
     const sessionId = opts.ephemeral
       ? ""
       : String(opts.member.sessionId ?? "").trim();
-    // Upstream agentapi new-conversation cannot pass --workspace; allow
-    // read-only/chat turns to reuse the host session with explicit path guidance,
-    // while strictly enforcing workspace match for write turns.
-    const workspaceHint =
-      opts.readOnly && opts.workspacePath.trim()
-        ? `目标项目目录（仅阅读与分析，请勿修改宿主默认仓库）：${opts.workspacePath.trim()}\n\n`
-        : "";
-    const fullPrompt = `${opts.systemPrompt}\n\n${workspaceHint}${opts.prompt}`;
+    const groupId = getRun(opts.dataDir, opts.runId)?.groupId;
+    const fullPrompt = opts.systemPrompt + "\n\n" + opts.prompt;
     if (sessionId) {
       opts.ctx.agSession = { sessionId, promptText: fullPrompt };
     }
@@ -1179,7 +1173,14 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
         title: `Relay · ${String(opts.member.displayName ?? "成员")}`,
         prompt: fullPrompt,
         signal: opts.ctx.controller.signal,
-        requireWorkspaceMatch: !opts.readOnly,
+        sourceProject: point.workspace
+          ? String(getGroup(opts.dataDir, { id: groupId }).workspacePath)
+          : undefined,
+        beforeSend: () => {
+          if (opts.ctx.paused || getRun(opts.dataDir, opts.runId)?.state !== "running")
+            throw new Error("任务已暂停或失效");
+          assertBinding(opts.dataDir, getGroup(opts.dataDir, { id: groupId }), point);
+        },
         idleTimeoutMs: DEFAULT_TIMEOUT_MS,
         maxTimeoutMs: DEFAULT_MAX_TIMEOUT_MS,
         onDelta: opts.onDelta,
@@ -1191,7 +1192,7 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
         },
       });
       return { ...recordFinish({ ok: res.ok, reply: res.reply, error: res.error }),
-        unconfirmed: !res.ok && Boolean(opts.ctx.agSession) };
+        unconfirmed: res.unconfirmed };
     } finally {
       opts.ctx.agSession = undefined;
     }

@@ -192,13 +192,13 @@ function probeAgyCli(binary: string): { status: string; detail: string } {
   return { status: "available", detail: `${verLine} · 已检测到 agy` };
 }
 
-export async function detectLocalAgents(): Promise<Data[]> {
+export async function detectLocalAgents(dataDir: string): Promise<Data[]> {
   const cxInfo = await inspectCodexDesktop();
   const codexBin = findBinary("codex");
   const cxCli = codexBin
     ? probeCodexCli(codexBin)
     : { status: "unavailable", detail: "未在 PATH 找到 codex" };
-  const agInfo = inspectAntigravityDesktop();
+  const agInfo = await inspectAntigravityDesktop(dataDir);
   const agyBin = findBinary("agy");
   const agyCli = agyBin
     ? probeAgyCli(agyBin)
@@ -435,7 +435,7 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
     status = String(info.status);
     detail = String(info.detail);
   } else if (kind === "antigravity_desktop") {
-    const info = inspectAntigravityDesktop();
+    const info = await inspectAntigravityDesktop(dataDir);
     endpoint = endpoint || String(info.endpoint);
     status = String(info.status);
     detail = String(info.detail);
@@ -598,7 +598,7 @@ export async function testAgent(dataDir: string, params: Data): Promise<Data> {
     status = String(info.status);
     detail = String(info.detail);
   } else if (row.kind === "antigravity_desktop") {
-    const info = inspectAntigravityDesktop();
+    const info = await inspectAntigravityDesktop(dataDir);
     status = String(info.status);
     detail = String(info.detail);
   } else if (row.kind === "codex_cli") {
@@ -681,7 +681,7 @@ export async function agentDispatch(
     return await fetchProviderModels({ endpoint, protocol, apiKey });
   }
   if (method === "agent.detect") {
-    const detected = await detectLocalAgents();
+    const detected = await detectLocalAgents(dataDir);
     logInfo(
       "agent.detect",
       {
@@ -710,7 +710,8 @@ export async function agentDispatch(
   if (method === "agent.startCodexDaemon") return { probe: await startCodexDaemon() };
   if (method === "agent.bindAntigravitySession") {
     return {
-      binding: bindConversation(
+      binding: await bindConversation(
+        dataDir,
         String(params.conversationId ?? ""),
         String(params.workspacePath ?? ""),
       ),
