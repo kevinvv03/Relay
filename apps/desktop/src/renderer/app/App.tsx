@@ -1,5 +1,6 @@
+import { ReviewInbox } from "./ReviewInbox";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Menu, MessageSquare, PanelLeft, Plus, Settings, X } from "lucide-react";
+import { Menu, MessageSquare, PanelLeft, Plus, Settings, X, UsersRound, ArrowUpRight } from "lucide-react";
 import {
   applyAppearance,
   loadAppearance,
@@ -437,7 +438,7 @@ export function App() {
       else if (loadedDirects[0]) setActiveDirect(loadedDirects[0]);
       for (const g of loadedGroups) {
         try {
-          const state = await window.relay.chatState(g.id);
+          const state = await window.relay.chatState(g.id,{limit:1,preview:true});
           handleMessagesChange(g.id, state.messages);
         } catch {
           /* ignore per-group preview errors */
@@ -488,6 +489,7 @@ export function App() {
     >
       <div className="veil" onClick={() => slide("")} />
 
+      <ReviewInbox />
       <AppSidebar
         groups={groups}
         filteredGroups={filteredGroups}
@@ -593,21 +595,17 @@ export function App() {
             </div>
             <div className="welcome-card">
               <div className="welcome-icon">
-                <MessageSquare size={26} />
+                <UsersRound size={28} />
               </div>
-              <span className="eyebrow">AI COLLABORATION</span>
-              <h2>创建你的第一个协作群聊</h2>
-              <p className="welcome-desc">
-                接入本机 Codex、Antigravity 或 DeepSeek / OpenAI / Anthropic /
-                自定义中转 API，开启独立私聊或群聊协作。
-              </p>
+              <h2>今天想和谁协作？</h2>
+              <p className="welcome-desc">在群聊里分工和审查代码，或与一个 Agent 单独对话。</p>
               <div className="welcome-actions">
                 <button
                   className="primary"
                   disabled={busy}
                   onClick={() => open("group-create")}
                 >
-                  <Plus size={16} />
+                  <Plus size={17} />
                   新建群聊
                 </button>
                 <button
@@ -622,7 +620,7 @@ export function App() {
                   onClick={() => openSettings("agents")}
                 >
                   <Settings size={15} />
-                  打开设置
+                  管理连接 <ArrowUpRight size={13} />
                   {availableAgentsCount > 0 ? ` (${availableAgentsCount})` : ""}
                 </button>
               </div>

@@ -398,10 +398,8 @@ export function DirectChat({
                   presence={mapAgentStatusToPresence(thread.agentStatus)}
                   showPresence
                 />
-                <p>
-                  开始与 {thread.agentName}
-                  {thread.model ? `（${thread.model}）` : ""} 对话
-                </p>
+                <h3>{thread.agentName || "私聊"}</h3>
+                <p>{thread.model ? thread.model + " · " : ""}输入问题，开始独立对话</p>
               </div>
             ) : (
               messages.map((msg, idx) => {

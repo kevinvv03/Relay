@@ -76,13 +76,21 @@ export function withDb<T>(dataDir: string, fn: (db: DatabaseSync) => T): T {
 
 export function withTx<T>(dataDir: string, fn: (db: DatabaseSync) => T): T {
   return withDb(dataDir, (db) => {
+    if (db.isTransaction) return fn(db);
     db.exec("BEGIN IMMEDIATE");
     try {
       const result = fn(db);
       db.exec("COMMIT");
       return result;
     } catch (err) {
-      db.exec("ROLLBACK");
+      // SQLite may already have rolled back the transaction (e.g. SQLITE_FULL).
+      if (db.isTransaction) {
+        try {
+          db.exec("ROLLBACK");
+        } catch (rollbackError) {
+          throw new AggregateError([err, rollbackError], String(err), { cause: rollbackError });
+        }
+      }
       throw err;
     }
   });
@@ -98,6 +106,9 @@ function getTableColumns(db: DatabaseSync, table: string): Set<string> {
 
 export function ensureSchema(db: DatabaseSync): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS direct_bindings (
+      id TEXT PRIMARY KEY, session TEXT NOT NULL, endpoint TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS tasks (
       id TEXT PRIMARY KEY,
       body TEXT NOT NULL,

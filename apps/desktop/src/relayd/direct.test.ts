@@ -151,6 +151,7 @@ describe("multi-provider transport & direct chat", () => {
         res.write(
           `data: ${JSON.stringify({ type: "content_block_delta", delta: { text: "Claude OK" } })}\n\n`,
         );
+        res.write('data: {"type":"message_stop"}\n\n');
         res.end();
         return;
       }

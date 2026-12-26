@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AtSign, FileText, ImagePlus, Paperclip, Send, Smile, Square, X } from "lucide-react";
 import { applyMention, findMentionQuery, type MentionRange } from "./chatUtils";
-import { CollaborationModeSelector } from "./CollaborationModeSelector";
+import { CollaborationModeSelector, MODE_OPTIONS } from "./CollaborationModeSelector";
 import {
   extractImageFilesFromClipboard,
   processImageFile,
@@ -307,7 +307,8 @@ export function MessageComposer({
             ref={textareaRef}
             rows={2}
             aria-label="群聊消息"
-            placeholder="发送消息，输入 @ 提及成员，支持粘贴或拖入图片…"
+            placeholder={mode === "chat" ? "输入 @ 选择成员，或拖入图片…" :
+              MODE_OPTIONS.find(m=>m.id === mode)?.desc}
             value={input}
             onPaste={handlePaste}
             onChange={(e) => {

@@ -272,6 +272,7 @@ export type GroupMember = {
 export type ChatMode = "chat" | "repair_review" | "review_once" | "team";
 
 export type GroupMessage = {
+  cursor?: number;
   id: string;
   groupId: string;
   senderKind: "user" | "agent" | "system";
@@ -291,6 +292,13 @@ export type GroupMessage = {
 };
 
 export type GroupRun = {
+  partial?: boolean;
+  takeover?: boolean;
+  version?: string;
+  workspace?: string;
+  canExtend?: boolean;
+  test?: {status:"passed"|"waived"|"failed"|"error"|"not_run";detail:string};
+  blocking?: string[];
   id: string;
   groupId: string;
   controlEpoch: number;
@@ -326,6 +334,10 @@ export type Group = {
 declare global {
   interface Window {
     relay: {
+      nextReview(): Promise<{item:null|{id:string;workspace:string;requirement:string;state:string;report:string}}>;
+      reviewScope(id:string):Promise<{sections:string[]}>;
+      approveReview(id:string,sections:number[]):Promise<unknown>;
+      closeReview(id:string):Promise<unknown>;
       status(): Promise<{ runtime?: string; python?: string; mode?: string; transport?: string }>;
       getLogs(limit?: number): Promise<{ path: string; entries: Array<{ ts: string; level: string; event: string; data?: Record<string, unknown> }> }>;
       openLogsDir(): Promise<{ path: string; ok: boolean; error: string }>;
@@ -417,12 +429,18 @@ declare global {
       }): Promise<{ group: Group }>;
       pinGroup(id: string, pinned: boolean): Promise<{ group: Group }>;
       removeGroup(id: string): Promise<{ removed: boolean; id: string }>;
-      chatState(groupId: string): Promise<{
+      chatState(groupId: string, page?:{limit?:number;after?:number;before?:number;refresh?:string[];preview?:boolean}): Promise<{
+        hasOlder?:boolean;
         group: Group;
         messages: GroupMessage[];
         activeRun: GroupRun | null;
+        pendingWriter?: {runId: string; root: string; settling: boolean} | null;
       }>;
       chatSend(params: {
+        sections?: number[];
+        version?: string;
+        commandId?: string;
+        body?: string;
         groupId: string;
         content: string;
         mode: ChatMode;
@@ -433,9 +451,12 @@ declare global {
         targets: string[];
       }>;
       chatStop(runId: string): Promise<{ run: GroupRun }>;
+      chatReconcile(groupId: string, runId: string): Promise<{ok: boolean}>;
       chatPause(runId: string): Promise<{ run: GroupRun }>;
       chatResume(runId: string): Promise<{ run: GroupRun }>;
-      chatAccept(runId: string): Promise<{ run: GroupRun }>;
+      chatPreview(groupId: string): Promise<{diff:string;digest:string;sections:string[]}>;
+      chatReviewControl(params: {runId:string;action:string;epoch:number;version?:string;sections?:number[];status?:string;detail?:string}): Promise<{run:GroupRun}>;
+      chatAccept(runId: string, version?: string): Promise<{ run: GroupRun }>;
       listDirectThreads(): Promise<{ threads: DirectThread[] }>;
       createDirectThread(params: {
         agentId: string;

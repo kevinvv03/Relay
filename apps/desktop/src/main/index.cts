@@ -6,6 +6,10 @@ import { writeFile } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { credentialAccess, guardDiagnosticPipe } from "./processIO.cjs";
+
+guardDiagnosticPipe(process.stderr);
+guardDiagnosticPipe(process.stdout);
 
 const allowed = new Set([
   "system.status",
@@ -42,9 +46,13 @@ const allowed = new Set([
   "chat.state",
   "chat.send",
   "chat.stop",
+  "chat.reconcile",
   "chat.pause",
   "chat.resume",
+  "review.next", "review.scope", "review.approve", "review.close",
   "chat.accept",
+  "chat.preview",
+  "chat.reviewControl",
   "direct.list",
   "direct.create",
   "direct.update",
@@ -82,26 +90,7 @@ function writeSecrets(map: Record<string, string>) {
   writeFileSync(secretsPath(), JSON.stringify(map), { mode: 0o600 });
 }
 
-function saveSecret(id: string, secret: string) {
-  if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error("当前系统安全存储不可用，无法安全保存 API Key");
-  }
-  const map = readSecrets();
-  map[id] = safeStorage.encryptString(secret).toString("base64");
-  writeSecrets(map);
-}
-
-function loadSecret(id: string): string {
-  const map = readSecrets();
-  const encoded = map[id];
-  if (!encoded) return "";
-  if (!safeStorage.isEncryptionAvailable()) return "";
-  try {
-    return safeStorage.decryptString(Buffer.from(encoded, "base64"));
-  } catch {
-    return "";
-  }
-}
+const credentials = credentialAccess(safeStorage, readSecrets);
 
 function deleteSecret(id: string) {
   const map = readSecrets();
@@ -119,7 +108,7 @@ function connect() {
     process.execPath,
     [join(root, "relayd/main.js"), userData, socketPath],
     {
-      stdio: ["ignore", "pipe", "inherit"],
+      stdio: ["ignore", "pipe", "inherit", "ipc"],
       env: {
         ELECTRON_RUN_AS_NODE: "1",
         LANG: "en_US.UTF-8",
@@ -166,11 +155,23 @@ function connect() {
       },
     },
   );
+  // Private parent/child channel. The renderer and paired devices cannot invoke this resolver.
+  child.on("message", (msg: {request?:string; ids?:unknown}) => {
+    if (!msg.request || !Array.isArray(msg.ids) || !child.connected) return;
+    const reply = (result: object) => {
+      if (child.connected) child.send({request:msg.request, ...result}, () => {});
+    };
+    void credentials.load(msg.ids.filter((id): id is string => typeof id === "string"))
+      .then(secrets => reply({secrets}), () => reply({unavailable:true}));
+  });
+  const reviewKey = randomUUID();
+  child.send({reviewKey});
   let next = 0;
   let offline = false;
   let socket: Socket | null = null;
   const pending = new Map<number, (response: unknown) => void>();
   const readyPromise = new Promise<Socket>((resolve, reject) => {
+    if (!child.stdout) return reject(new Error("无法读取后台启动信号"));
     const rl = createInterface({ input: child.stdout });
     const timer = setTimeout(() => {
       reject(new Error("后台启动超时"));
@@ -234,7 +235,7 @@ function connect() {
     if (offline) throw new Error("后台不可用，请重新打开 Relay");
     const id = ++next;
     const message = JSON.stringify({ jsonrpc: "2.0", id, method, params });
-    if (Buffer.byteLength(message) > 1024 * 1024)
+    if (Buffer.byteLength(message) > 17 * 1024 * 1024)
       throw new Error("请求内容过长");
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -263,6 +264,9 @@ function connect() {
       event.senderFrame !== windowRef?.webContents.mainFrame
     ) {
       throw new Error("Request denied");
+    }
+    if (method.startsWith("review.")) {
+      return callBackend(method, {...(params as object), _reviewKey:reviewKey});
     }
     if (method === "system.openLogsDir") {
       const dir = join(app.getPath("userData"), "logs");
@@ -320,22 +324,26 @@ function connect() {
           ? raw.id.trim()
           : randomUUID().replaceAll("-", "");
       raw.id = agentId;
-      if (apiKey) raw.hasSecret = true;
-      else if (clearSecret) raw.hasSecret = false;
-      const saved = await callBackend(method, raw, 25000);
-      if (apiKey) {
-        try {
-          saveSecret(agentId, apiKey);
-        } catch (err) {
-          await callBackend("agent.save", { ...raw, hasSecret: false }, 15000).catch(
-            () => undefined,
-          );
-          throw err;
+      return credentials.mutate(agentId, async () => {
+        const sealed = apiKey ? await credentials.seal(apiKey) : undefined;
+        if (sealed) raw.hasSecret = true;
+        else if (clearSecret) raw.hasSecret = false;
+        const saved = await callBackend(method, raw, 25000);
+        if (sealed) {
+          const map = readSecrets();
+          const hadSecret = Boolean(map[agentId]);
+          map[agentId] = sealed;
+          try {
+            writeSecrets(map);
+          } catch (err) {
+            await callBackend("agent.save", { ...raw, hasSecret: hadSecret }, 15000).catch(() => undefined);
+            throw err;
+          }
+        } else if (clearSecret) {
+          deleteSecret(agentId);
         }
-      } else if (clearSecret) {
-        deleteSecret(agentId);
-      }
-      return saved;
+        return saved;
+      });
     }
     if (method === "agent.test" || method === "agent.fetchModels") {
       const raw =
@@ -344,7 +352,7 @@ function connect() {
           : {};
       const id = typeof raw.id === "string" ? raw.id.trim() : "";
       if (id && !raw.apiKey) {
-        const secret = loadSecret(id);
+        const secret = (await credentials.load([id]))[id];
         if (secret) {
           if (
             (method === "agent.fetchModels" || method === "agent.test") &&
@@ -372,38 +380,39 @@ function connect() {
           : {};
       const threadId = typeof raw.threadId === "string" ? raw.threadId.trim() : "";
       if (threadId) {
-        try {
-          const st = (await callBackend("direct.state", { threadId }, 10000)) as {
-            thread?: { agentId?: string };
-          };
-          const agentId = String(st.thread?.agentId ?? "").trim();
-          const secret = agentId ? loadSecret(agentId) : "";
-          if (secret) raw._secret = secret;
-        } catch {
-          /* backend will report missing thread */
-        }
+        const st = await callBackend("direct.state", { threadId }, 10000) as {
+          thread?: { agentId?: string };
+        };
+        const agentId = String(st.thread?.agentId ?? "").trim();
+        const secret = agentId && (await credentials.load([agentId]))[agentId];
+        if (secret) raw._secret = secret;
       }
       return callBackend(method, raw, 20000);
     }
     if (method === "agent.remove") {
-      const result = await callBackend(method, params, 15000);
       const raw =
         params && typeof params === "object"
           ? (params as Record<string, unknown>)
           : {};
-      if (typeof raw.id === "string" && raw.id.trim()) {
-        deleteSecret(raw.id.trim());
-      }
-      return result;
+      const id = typeof raw.id === "string" ? raw.id.trim() : "";
+      return credentials.mutate(id, async () => {
+        const result = await callBackend(method, params, 15000);
+        if (id) deleteSecret(id);
+        return result;
+      });
     }
     if (method === "agent.detect" || method === "agent.startCodexDaemon") {
       return callBackend(method, params, 30000);
     }
-    if (method === "chat.send" || method === "chat.resume") {
+    if (method === "chat.send" || method === "chat.resume" || method === "chat.reviewControl") {
       const raw =
         params && typeof params === "object"
           ? { ...(params as Record<string, unknown>) }
           : {};
+      if (method !== "chat.send") {
+        const owner = await callBackend("chat.owner", { runId: raw.runId }, 10000) as { groupId?: string };
+        raw.groupId = owner.groupId;
+      }
       const groupId = typeof raw.groupId === "string" ? raw.groupId.trim() : "";
       if (!groupId) {
         throw new Error("缺少群组标识，无法校验成员权限");
@@ -421,16 +430,7 @@ function connect() {
           .map((m) => String(m.agentId ?? "").trim())
           .filter(Boolean),
       );
-      const secretsMap = readSecrets();
-      const decrypted: Record<string, string> = {};
-      for (const id of Object.keys(secretsMap)) {
-        if (!allowedAgentIds.has(id)) continue;
-        const val = loadSecret(id);
-        if (val) decrypted[id] = val;
-      }
-      if (Object.keys(decrypted).length > 0) {
-        raw._secrets = decrypted;
-      }
+      raw._secrets = await credentials.load([...allowedAgentIds]);
       return callBackend(method, raw, 20000);
     }
     return callBackend(method, params, 15000);

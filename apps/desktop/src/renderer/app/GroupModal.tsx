@@ -377,7 +377,7 @@ export function GroupEditor({
                         }
                       />
                       <small className="empty-hint">
-                        提示：Antigravity 自动新建会话默认继承当前宿主窗口目录。只读/普通对话可跨目录使用；若需写代码请绑定目标项目会话 UUID 或改用 Codex。
+                        Antigravity 会继承当前窗口目录。写入前请绑定项目会话，独立只读审查请使用 Codex 或 API。
                       </small>
                     </label>
                   )}

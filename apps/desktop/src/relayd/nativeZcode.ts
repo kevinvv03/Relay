@@ -108,13 +108,18 @@ export function resolveZcodeInvocation(endpoint: string): {
     const scriptPath = resolveZcodeEmbeddedCli(target);
     if (!scriptPath) return null;
     const nodeBin = findBinary("node");
+    const provider = join(target,"Contents/Resources/config/provider/zcode-builtin.json");
+    const envExtra: Record<string,string> = {};
+    if (!process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim() && isRegularFile(provider)) {
+      envExtra.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = provider;
+    }
     if (nodeBin) {
-      return { command: nodeBin, baseArgs: [scriptPath], resolvedEndpoint: target };
+      return { command: nodeBin, baseArgs: [scriptPath], resolvedEndpoint: target, envExtra };
     }
     return {
       command: process.execPath,
       baseArgs: [scriptPath],
-      envExtra: { ELECTRON_RUN_AS_NODE: "1" },
+      envExtra: { ...envExtra, ELECTRON_RUN_AS_NODE: "1" },
       resolvedEndpoint: target,
     };
   }
@@ -386,6 +391,9 @@ export function runZcodeTurn(opts: {
           error: "",
           sessionId: detectedSession || safeSession || undefined,
         });
+      }
+      if (stderr.includes("Select a model before sending a message")) {
+        return finish({ok:false,reply,error:"ZCode 尚未选择模型，请在宿主中使用 /model 选择已授权的模型。"});
       }
       const errDetail = stderr.trim().split("\n").slice(-5).join("\n");
       return finish({

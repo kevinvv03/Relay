@@ -1,3 +1,6 @@
+import { hostReview } from "./hostReview.js";
+import { randomUUID } from "node:crypto";
+import { getGroup } from "./groups.js";
 import { chmodSync, existsSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
@@ -10,6 +13,32 @@ import { logError, logInfo, readRecentLogs } from "./logger.js";
 import { remoteDispatch } from "./remoteBridge.js";
 import { roleDispatch } from "./roles.js";
 import { workspaceDispatch } from "./workspace.js";
+
+let reviewKey = "";
+export function bindReviewChannel(key:string) { reviewKey = key; }
+
+export async function resolveGroupSecrets(dir:string, method:string, params:Data) {
+  const groupId = method === "chat.send" ? params.groupId : chatDispatch(dir,"chat.owner",params).groupId;
+  const group = getGroup(dir,{id:groupId});
+  const ids = (group.members as Data[]).filter(m => m.agentKind === "openai_compat").map(m => String(m.agentId));
+  if (!ids.length || !process.send) return {};
+  const request = randomUUID();
+  return new Promise<Record<string,string>>((resolve,reject) => {
+    const receive = (reply:{request?:string;unavailable?:boolean;secrets?:Record<string,string>}) => {
+      if (reply.request !== request) return;
+      clearTimeout(timer);
+      process.off("message",receive);
+      if (reply.unavailable) return reject(new Error("系统安全存储不可用，请在桌面核对授权"));
+      resolve(Object.fromEntries(Object.entries(reply.secrets ?? {}).filter(([id]) => ids.includes(id))));
+    };
+    const timer = setTimeout(() => {
+      process.off("message",receive);
+      reject(new Error("无法获取本机群组授权"));
+    },5000);
+    process.on("message",receive);
+    process.send?.({request,ids});
+  });
+}
 
 export async function dispatch(
   dataDir: string,
@@ -30,9 +59,15 @@ export async function dispatch(
   const startedAt = Date.now();
   try {
     let result: Data;
-    if (method.startsWith("agent.")) {
+    if (method.startsWith("review.")) {
+      if (!["review.request","review.ack"].includes(method) && (!reviewKey || params._reviewKey !== reviewKey))
+        throw new Error("只允许桌面端确认审查");
+      result = hostReview(dataDir, method, params);
+    } else if (method.startsWith("agent.")) {
       result = await agentDispatch(dataDir, method, params);
     } else if (method.startsWith("chat.")) {
+      if (typeof params._remoteWrite === "boolean" && ["chat.send","chat.resume","chat.reviewControl"].includes(method))
+        params._secrets = await resolveGroupSecrets(dataDir,method,params);
       result = chatDispatch(dataDir, method, params);
     } else if (method.startsWith("direct.")) {
       result = directDispatch(dataDir, method, params);
@@ -67,7 +102,7 @@ export function defaultSocketPath(dataDir: string): string {
   return join(ensureDataDir(dataDir), "relayd.sock");
 }
 
-const MAX_SOCKET_BUFFER_BYTES = 16 * 1024 * 1024;
+const MAX_SOCKET_BUFFER_BYTES = 18 * 1024 * 1024;
 
 function safeWriteJson(socket: Socket, payload: Record<string, unknown>): void {
   if (socket.destroyed || !socket.writable) return;

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import Feather from "@expo/vector-icons/Feather";
+import { useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import {
   ActivityIndicator,
@@ -12,6 +13,7 @@ import {
   Text,
   TextInput,
   View,
+  useColorScheme,
 } from "react-native";
 import { QrScannerModal } from "./components/QrScannerModal";
 import {
@@ -26,6 +28,7 @@ import {
   pairWithDesktop,
   pairWithTunnelUri,
   sendRemoteGroupMessage,
+  remoteReviewScope,
   UnauthorizedError,
 } from "./services/relayBridge";
 import {
@@ -42,12 +45,19 @@ import type {
   PairedHostConfig,
   RemoteGroupSummary,
   RemoteMessage,
+  RemoteMode,
   RemoteRun,
 } from "./types";
 
+const modes = {chat:"对话",review_once:"仅审查",repair_review:"修复与复审",team:"团队协作"} as const;
+const states = {running:"执行中",paused:"已暂停",awaiting_accept:"待验收",accepted:"已验收",failed:"失败",stopped:"已终止"};
 type TabKey = "remote" | "chat" | "settings";
 
 export default function App() {
+  const dark = useColorScheme() === "dark";
+  const styles = useMemo(()=>createStyles(dark),[dark]);
+  const accent = dark ? "#B5A8FF" : "#5943CE";
+  const muted = dark ? "#ABAAB6" : "#686875";
   const [tab, setTab] = useState<TabKey>("remote");
   const [host, setHost] = useState<PairedHostConfig | null>(null);
   const [providers, setProviders] = useState<MobileProviderConfig[]>([]);
@@ -60,10 +70,24 @@ export default function App() {
   const [remoteMessages, setRemoteMessages] = useState<RemoteMessage[]>([]);
   const [activeRun, setActiveRun] = useState<RemoteRun | null>(null);
   const [remoteInput, setRemoteInput] = useState("");
+  const [mode,setMode] = useState<RemoteMode>("chat");
+  const [canWrite,setCanWrite] = useState(false);
+  const [scope,setScope] = useState<{digest:string;size:number} | null>(null);
+  const pending = useRef<{id:string;key:string}|null>(null);
+  const cache = useRef<RemoteMessage[]>([]);
+  const [hasOlder,setHasOlder] = useState(false);
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [controlBusy, setControlBusy] = useState(false);
   const pollSeqRef = useRef(0);
   const pollInFlightRef = useRef(false);
+
+  const selection = useRef(0);
+  const groupRequest = useRef(0);
+  useEffect(() => {
+    selection.current++;
+    setRemoteInput("");
+    pending.current = null;
+  }, [host, activeGroup?.id]);
 
   // Pairing form
   const [pairMode, setPairMode] = useState<"cloud" | "lan">("cloud");
@@ -113,6 +137,7 @@ export default function App() {
 
   const handleUnpair = useCallback(
     async (reason?: string) => {
+      groupRequest.current++;
       disconnectRemoteTunnel();
       await clearPairedHost();
       setHost(null);
@@ -127,13 +152,16 @@ export default function App() {
 
   const refreshGroups = useCallback(async () => {
     if (!host) return;
+    const request = ++groupRequest.current;
     try {
       const list = await fetchRemoteGroups(host);
+      if (request !== groupRequest.current) return;
       setGroups(list);
       setActiveGroup((prev) =>
-        prev && list.some((g) => g.id === prev.id) ? prev : (list[0] ?? null),
+        list.find(g => g.id === prev?.id) ?? list[0] ?? null,
       );
     } catch (err) {
+      if (request !== groupRequest.current) return;
       if (err instanceof UnauthorizedError) {
         await handleUnpair("授权已失效，请重新配对");
         return;
@@ -143,15 +171,25 @@ export default function App() {
   }, [host, handleUnpair, notify]);
 
   const refreshActiveChat = useCallback(
-    async (groupId: string, force = false) => {
+    async (groupId: string, force = false, older = false) => {
       if (!host) return;
       if (!force && pollInFlightRef.current) return;
       pollInFlightRef.current = true;
       const seq = ++pollSeqRef.current;
       try {
-        const st = await fetchRemoteChatState(host, groupId);
+        const current = cache.current;
+        const after = older ? undefined : current[current.length-1]?.cursor;
+        const st = await fetchRemoteChatState(host, groupId,{
+          after,before:older ? current[0]?.cursor : undefined,
+          refresh:current.filter(m=>m.status === "running").map(m=>m.id),
+        });
         if (seq !== pollSeqRef.current) return;
-        setRemoteMessages(st.messages);
+        const entries = new Map(current.map(m=>[m.id,m]));
+        for (const m of st.messages) entries.set(m.id,m);
+        cache.current = [...entries.values()].sort((a,b)=>(a.cursor ?? 0)-(b.cursor ?? 0));
+        if (!after) setHasOlder(st.hasOlder);
+        setRemoteMessages(cache.current);
+        setCanWrite(Boolean(st.allowRemoteWrite));
         setActiveRun(st.activeRun);
       } catch (err) {
         if (seq !== pollSeqRef.current) return;
@@ -176,6 +214,11 @@ export default function App() {
   useEffect(() => {
     if (!host || !activeGroup || tab !== "remote") return;
     const gid = activeGroup.id;
+    cache.current=[];
+    setMode("chat");
+    setCanWrite(false);
+    setScope(null);
+    setHasOlder(false);
     pollSeqRef.current += 1;
     pollInFlightRef.current = false;
     setRemoteMessages([]);
@@ -189,18 +232,30 @@ export default function App() {
     };
   }, [host, activeGroup?.id, tab, refreshActiveChat]);
 
+  const connectTunnel = async (uri: string) => {
+    const paired = pairWithTunnelUri({ uri, deviceName });
+    try {
+      const list = await fetchRemoteGroups(paired);
+      await savePairedHost(paired);
+      setGroups(list);
+      setActiveGroup(list[0] ?? null);
+      setHost(paired);
+      setPairUri("");
+      setTab("remote");
+    } catch (error) {
+      disconnectRemoteTunnel();
+      throw error;
+    }
+  };
+
   const handleScannedQr = async (raw: string) => {
+    if (pairBusy) return;
     setScannerOpen(false);
     const trimmed = raw.trim();
     if (trimmed.startsWith("relay://pair?")) {
       setPairBusy(true);
       try {
-        const paired = pairWithTunnelUri({ uri: trimmed, deviceName });
-        await savePairedHost(paired);
-        setHost(paired);
-        setPairUri("");
-        notify("扫码成功，已建立端到端加密连接");
-        setTab("remote");
+        await connectTunnel(trimmed);
       } catch (err) {
         notify(err instanceof Error ? err.message : "无效的配对二维码");
       } finally {
@@ -242,12 +297,7 @@ export default function App() {
       }
       setPairBusy(true);
       try {
-        const paired = pairWithTunnelUri({ uri: pairUri, deviceName });
-        await savePairedHost(paired);
-        setHost(paired);
-        setPairUri("");
-        notify("已建立端到端加密连接");
-        setTab("remote");
+        await connectTunnel(pairUri);
       } catch (err) {
         notify(err instanceof Error ? err.message : "配对链接无效");
       } finally {
@@ -280,16 +330,28 @@ export default function App() {
 
   const handleSendRemote = async () => {
     if (!host || !activeGroup || !remoteInput.trim() || remoteBusy) return;
+    const target = selection.current;
     setRemoteBusy(true);
     try {
-      // Always default mobile messages to safe read-only "chat" mode.
-      await sendRemoteGroupMessage(host, activeGroup.id, remoteInput.trim(), "chat");
+      if (mode === "review_once" && !scope) {
+        const preview = await remoteReviewScope(host,activeGroup.id);
+        if (target === selection.current) setScope(preview);
+        return;
+      }
+      const key = JSON.stringify([activeGroup.id,mode,scope?.digest,remoteInput]);
+      if (pending.current?.key !== key) pending.current={key,id:Date.now().toString(36)+"-"+Math.random().toString(36).slice(2)};
+      await sendRemoteGroupMessage(host, activeGroup.id, remoteInput.trim(),mode,pending.current.id,scope?.digest);
+      if (target !== selection.current) return;
+      pending.current=null;
+      setScope(null);
       setRemoteInput("");
       await refreshActiveChat(activeGroup.id);
     } catch (err) {
+      if (target !== selection.current) return;
       if (err instanceof UnauthorizedError) {
         await handleUnpair("授权已失效，请重新配对");
       } else {
+        setScope(null);
         notify(err instanceof Error ? err.message : "发送失败");
       }
     } finally {
@@ -297,13 +359,17 @@ export default function App() {
     }
   };
 
-  const handleControl = async (action: "stop" | "pause" | "resume" | "accept") => {
+  const handleControl = async (action: "stop" | "pause" | "resume" | "accept" | "return" | "takeover" | "handback") => {
     if (!host || !activeRun || !activeGroup || controlBusy) return;
+    const target = selection.current;
     setControlBusy(true);
     try {
-      await controlRemoteRun(host, action, activeRun.id);
+      await controlRemoteRun(host, action, activeRun,remoteInput.trim());
+      if (target !== selection.current) return;
+      if (action === "return") setRemoteInput("");
       await refreshActiveChat(activeGroup.id);
     } catch (err) {
+      if (target !== selection.current) return;
       if (err instanceof UnauthorizedError) {
         await handleUnpair("授权已失效，请重新配对");
       } else {
@@ -389,15 +455,17 @@ export default function App() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar style="dark" />
+      <StatusBar style={dark ? "light":"dark"} />
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <View style={styles.header}>
+          <View style={styles.logo}><Feather name="layers" size={18} color="white" /></View>
           <Text style={styles.brand}>Relay</Text>
+          <View style={styles.flex} />
           <Text style={styles.subtitle}>
-            {tab === "remote" ? "远程群聊" : tab === "chat" ? "API 直连私聊" : "连接与密钥"}
+            {tab === "remote" ? (host ? "已配对" : "未连接") : tab === "chat" ? "独立对话" : "连接设置"}
           </Text>
         </View>
 
@@ -410,30 +478,30 @@ export default function App() {
         <View style={styles.body}>
           {tab === "remote" &&
             (!host ? (
-              <ScrollView contentContainerStyle={styles.panel}>
-                <Text style={styles.cardTitle}>连接桌面端 Relay</Text>
-                <View style={{ flexDirection: "row", gap: 8, marginBottom: 4 }}>
-                  <Pressable
-                    style={[styles.chip, pairMode === "cloud" && styles.chipActive]}
-                    onPress={() => setPairMode("cloud")}
-                  >
-                    <Text style={[styles.chipText, pairMode === "cloud" && styles.chipTextActive]}>
-                      全球加密连接
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    style={[styles.chip, pairMode === "lan" && styles.chipActive]}
-                    onPress={() => setPairMode("lan")}
-                  >
-                    <Text style={[styles.chipText, pairMode === "lan" && styles.chipTextActive]}>
-                      局域网配对
-                    </Text>
-                  </Pressable>
+              <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.panel}>
+                <View style={styles.intro}>
+                  <View style={styles.devices}>
+                    <Feather name="monitor" size={34} color={accent} />
+                    <Feather name="repeat" size={17} color={muted} />
+                    <Feather name="smartphone" size={30} color={accent} />
+                  </View>
+                  <Text style={styles.heading}>连接桌面端</Text>
+                  <Text style={styles.hint}>在手机上查看进度、分配任务和审查改动</Text>
                 </View>
+                {Platform.OS !== "web" && <View style={styles.switcher} accessibilityRole="tablist">
+                  {(["cloud","lan"] as const).map(id=>(
+                    <Pressable key={id} accessibilityRole="tab" accessibilityState={{selected:id===pairMode}}
+                      style={[styles.segment,id===pairMode && styles.selected]} onPress={()=>setPairMode(id)}>
+                      <Feather name={id==="cloud"?"shield":"wifi"} size={16} color={id===pairMode?accent:muted} />
+                      <Text style={[styles.chipText,id===pairMode && styles.chipTextActive]}>{id==="cloud"?"加密连接":"局域网"}</Text>
+                    </Pressable>
+                  ))}
+                </View>}
+                <View style={styles.form}>
                 {pairMode === "cloud" ? (
                   <>
                     <Text style={styles.hint}>
-                      打开桌面端「设置 → 手机远程控制 → 添加」，扫码或粘贴配对链接即可全球加密连接。
+                      在电脑上打开「设置 → 手机远程控制」，添加设备并复制配对链接。
                     </Text>
                     {Platform.OS !== "web" && (
                       <Pressable
@@ -444,11 +512,14 @@ export default function App() {
                         <Text style={styles.smallBtnText}>扫码连接</Text>
                       </Pressable>
                     )}
-                    <TextInput
-                      style={styles.input}
+                    <Text style={styles.label}>配对链接</Text>
+                    <TextInput placeholderTextColor={muted}
+                      style={[styles.input,{minHeight:76,textAlignVertical:"top"}]}
+                      accessibilityLabel="配对链接"
+                      editable={!pairBusy}
                       value={pairUri}
                       onChangeText={setPairUri}
-                      placeholder="relay://pair?relay=wss://...&room=...&key=..."
+                      placeholder="粘贴 relay:// 开头的链接"
                       autoCapitalize="none"
                       autoCorrect={false}
                       multiline
@@ -459,16 +530,21 @@ export default function App() {
                     <Text style={styles.hint}>
                       同一 Wi-Fi 下填写桌面端局域网地址与 6 位配对码。
                     </Text>
-                    <TextInput
+                    <Text style={styles.label}>桌面地址</Text>
+                    <TextInput placeholderTextColor={muted}
                       style={styles.input}
+                      accessibilityLabel="桌面地址"
                       value={pairUrl}
                       onChangeText={setPairUrl}
                       placeholder="例如 http://192.168.1.10:43817"
                       autoCapitalize="none"
                       autoCorrect={false}
                     />
-                    <TextInput
+                    <Text style={styles.label}>配对码</Text>
+                    <TextInput placeholderTextColor={muted}
                       style={styles.input}
+                      accessibilityLabel="配对码"
+                      maxLength={6}
                       value={pairCode}
                       onChangeText={setPairCode}
                       placeholder="6 位配对码"
@@ -476,14 +552,17 @@ export default function App() {
                     />
                   </>
                 )}
-                <TextInput
+                <Text style={styles.label}>设备名称</Text>
+                <TextInput placeholderTextColor={muted}
                   style={styles.input}
+                  accessibilityLabel="设备名称"
                   value={deviceName}
                   onChangeText={setDeviceName}
                   placeholder="设备名称"
                 />
                 <Pressable
-                  style={styles.primaryBtn}
+                  accessibilityRole="button"
+                  style={[styles.primaryBtn,{marginTop:12}]}
                   disabled={pairBusy}
                   onPress={() => void handlePair()}
                 >
@@ -491,10 +570,15 @@ export default function App() {
                     <ActivityIndicator color="#fff" />
                   ) : (
                     <Text style={styles.primaryBtnText}>
-                      {pairMode === "cloud" ? "加密连接" : "配对并连接"}
+                      {pairMode === "cloud" ? "连接设备" : "配对并连接"}
                     </Text>
                   )}
                 </Pressable>
+                </View>
+                <View style={styles.note}>
+                  <Feather name={pairMode==="cloud"?"lock":"info"} size={14} color={muted}/>
+                  <Text style={styles.hint}>{pairMode==="cloud"?"端到端加密，请勿分享配对链接":"仅在可信网络内使用局域网配对"}</Text>
+                </View>
               </ScrollView>
             ) : (
               <View style={styles.flex}>
@@ -529,7 +613,11 @@ export default function App() {
                   ["running", "paused", "awaiting_accept"].includes(activeRun.state) && (
                     <View style={styles.runBar}>
                       <Text style={styles.runText}>
-                        状态：{activeRun.state} · 第 {activeRun.round} 轮
+                        {activeRun.takeover ? "人工接管" : states[activeRun.state]} · {modes[activeRun.mode]} {activeRun.version?.slice(0,8)}
+                        {activeRun.latestVerdict === "approved" ? " · 审查通过" : activeRun.latestVerdict === "needs_info" ? " · 待补充" : activeRun.latestVerdict === "changes_required" ? " · 需返修" : ""}
+                        {activeRun.testStatus === "passed" ? " · 测试通过" : activeRun.testStatus === "waived" ? " · 免测" : activeRun.testStatus === "error" ? " · 环境故障，待处理" :
+                          activeRun.testStatus === "not_run" ? " · 未执行，待验证" : activeRun.testStatus === "failed" ? " · 测试失败" :
+                          activeRun.mode === "repair_review" && activeRun.latestVerdict === "approved" ? " · 请在电脑核对测试" : ""}
                       </Text>
                       <View style={styles.rowGap}>
                         {activeRun.state === "running" && (
@@ -550,7 +638,7 @@ export default function App() {
                             </Pressable>
                           </>
                         )}
-                        {activeRun.state === "paused" && (
+                        {activeRun.state === "paused" && !activeRun.takeover && (
                           <Pressable
                             style={styles.smallBtn}
                             disabled={controlBusy}
@@ -559,7 +647,16 @@ export default function App() {
                             <Text style={styles.smallBtnText}>恢复</Text>
                           </Pressable>
                         )}
-                        {activeRun.state === "awaiting_accept" && (
+                        {canWrite && activeRun.mode !== "chat" && activeRun.mode !== "team" && activeRun.state !== "running" &&
+                          <Pressable style={styles.smallBtn} disabled={controlBusy} onPress={()=>void handleControl(activeRun.takeover?"handback":"takeover")}>
+                            <Text style={styles.smallBtnText}>{activeRun.takeover ? "交还重审":"接管"}</Text>
+                          </Pressable>}
+                        {canWrite && !activeRun.takeover && activeRun.state === "awaiting_accept" && activeRun.mode !== "team" &&
+                          <Pressable style={styles.smallBtn} disabled={controlBusy || !remoteInput.trim()} onPress={()=>void handleControl("return")}>
+                            <Text style={styles.smallBtnText}>{remoteInput.trim()?"退回":"填写退回意见"}</Text>
+                          </Pressable>}
+                        {canWrite && !activeRun.takeover && activeRun.state === "awaiting_accept" && (activeRun.mode === "team" ||
+                          (activeRun.latestVerdict === "approved" && (activeRun.mode !== "repair_review" || ["passed","waived"].includes(activeRun.testStatus ?? "")))) && (
                           <Pressable
                             style={styles.primarySmallBtn}
                             disabled={controlBusy}
@@ -576,6 +673,18 @@ export default function App() {
                   style={styles.feed}
                   contentContainerStyle={{ padding: 14, gap: 10 }}
                 >
+                  {hasOlder && activeGroup && <Pressable style={styles.smallBtn} onPress={()=>void refreshActiveChat(activeGroup.id,true,true)}>
+                    <Text style={styles.smallBtnText}>加载更早消息</Text>
+                  </Pressable>}
+                  {remoteMessages.length === 0 && <View style={styles.intro}>
+                    <Feather name="users" color={accent} size={28} />
+                    <Text style={styles.cardTitle}>{activeGroup ? "发起对话" : "暂无群聊"}</Text>
+                    <Text style={styles.hint}>{activeGroup ? "点选成员，输入你想讨论的问题" : "请先在桌面端创建群聊"}</Text>
+                    <View style={styles.rowGap}>{activeGroup?.members.map(m=>(
+                      <Pressable key={m.id} style={styles.chip} onPress={()=>setRemoteInput(v=>(v.trim() ? v.trim()+" " : "")+"@"+m.displayName+" ")}>
+                        <Text style={styles.chipText}>@{m.displayName}</Text>
+                      </Pressable>))}</View>
+                  </View>}
                   {remoteMessages.map((m) => (
                     <View
                       key={m.id}
@@ -593,23 +702,37 @@ export default function App() {
                   ))}
                 </ScrollView>
 
+                <View style={{paddingHorizontal:12,gap:8}}>
+                  <Text style={styles.runText}>{scope ? "确认分享本机当前差异 · "+scope.size+" 字符 · "+scope.digest.slice(0,8) : canWrite ? "已允许远程写入" : "只读连接 · 写入需在桌面授权"}</Text>
+                  <View style={{flexDirection:"row",flexWrap:"wrap",gap:6}}>
+                    {(Object.keys(modes) as RemoteMode[]).map(key=>{
+                      const locked = !canWrite && ["repair_review","team"].includes(key);
+                      return <Pressable key={key} disabled={locked || remoteBusy} accessibilityState={{selected:key===mode,disabled:locked}}
+                        style={[styles.chip,key===mode && styles.chipActive,locked && {opacity:0.45}]}
+                        onPress={()=>{setMode(key); setScope(null);}}>
+                        <Text style={[styles.chipText,key===mode && styles.chipTextActive]}>{modes[key]}</Text>
+                      </Pressable>;
+                    })}
+                  </View>
+                </View>
                 <View style={styles.composer}>
-                  <TextInput
+                  <TextInput placeholderTextColor={muted}
                     style={[styles.input, styles.composerInput]}
+                    editable={!remoteBusy && !controlBusy}
                     value={remoteInput}
                     onChangeText={setRemoteInput}
-                    placeholder="发送普通对话消息或 @ 成员…"
+                    placeholder={mode==="chat" ? "@ 成员，输入消息…" : "输入任务要求…"}
                     multiline
                   />
                   <Pressable
-                    style={styles.primaryBtn}
-                    disabled={remoteBusy}
+                    style={[styles.primaryBtn, (!activeGroup || !remoteInput.trim()) && {opacity:0.5}]}
+                    disabled={remoteBusy || controlBusy || !activeGroup || !remoteInput.trim()}
                     onPress={() => void handleSendRemote()}
                   >
                     {remoteBusy ? (
                       <ActivityIndicator color="#fff" />
                     ) : (
-                      <Text style={styles.primaryBtnText}>发送</Text>
+                      <Text style={styles.primaryBtnText}>{scope?"确认":mode==="review_once"?"核对":"发送"}</Text>
                     )}
                   </Pressable>
                 </View>
@@ -618,15 +741,16 @@ export default function App() {
 
           {tab === "chat" &&
             (providers.length === 0 ? (
-              <View style={styles.panel}>
-                <Text style={styles.cardTitle}>尚未配置 API Key</Text>
+              <View style={[styles.panel,styles.intro]}>
+                <View style={styles.devices}><Feather name="message-circle" color={accent} size={32}/></View>
+                <Text style={styles.heading}>与模型直接对话</Text>
                 <Text style={styles.hint}>
                   {Platform.OS === "web"
                     ? "当前为 Web 模式，密钥仅保存在当前标签页内存中，刷新后清除。"
                     : "前往「设置」添加密钥，密钥通过系统 SecureStore 分条加密保存在本机手机。"}
                 </Text>
                 <Pressable style={styles.primaryBtn} onPress={() => setTab("settings")}>
-                  <Text style={styles.primaryBtnText}>去配置</Text>
+                  <Text style={styles.primaryBtnText}>添加模型连接</Text>
                 </Pressable>
               </View>
             ) : (
@@ -693,7 +817,7 @@ export default function App() {
                 </ScrollView>
 
                 <View style={styles.composer}>
-                  <TextInput
+                  <TextInput placeholderTextColor={muted}
                     style={[styles.input, styles.composerInput]}
                     value={chatInput}
                     onChangeText={setChatInput}
@@ -717,7 +841,8 @@ export default function App() {
 
           {tab === "settings" && (
             <ScrollView contentContainerStyle={styles.panel}>
-              <Text style={styles.cardTitle}>桌面端连接</Text>
+              <Text style={styles.heading}>连接与密钥</Text>
+              <Text style={styles.cardTitle}>桌面端</Text>
               {host ? (
                 <View style={styles.card}>
                   <Text style={styles.hint}>已连接：{host.url}</Text>
@@ -726,7 +851,11 @@ export default function App() {
                   </Pressable>
                 </View>
               ) : (
-                <Text style={styles.hint}>尚未配对桌面端</Text>
+                <Pressable style={[styles.providerRow,{justifyContent:"space-between"}]} onPress={()=>setTab("remote")}>
+                  <Feather name="monitor" color={muted} size={20} />
+                  <Text style={[styles.hint,styles.flex]}>配对电脑</Text>
+                  <Feather name="chevron-right" color={muted} size={18} />
+                </Pressable>
               )}
 
               {providers.length > 0 && (
@@ -749,10 +878,10 @@ export default function App() {
                 </>
               )}
 
-              <Text style={[styles.cardTitle, { marginTop: 14 }]}>添加直连 API Key</Text>
+              <Text style={[styles.cardTitle, { marginTop: 14 }]}>添加模型连接</Text>
               {Platform.OS === "web" && (
                 <Text style={styles.hint}>
-                  注意：Web 版密钥仅保留在当前会话内存中，不写入 localStorage。
+                  密钥仅在本次网页会话中可用，刷新后清除。
                 </Text>
               )}
               <ScrollView horizontal showsHorizontalScrollIndicator={false}>
@@ -779,21 +908,24 @@ export default function App() {
                   ))}
                 </View>
               </ScrollView>
-              <TextInput
+              <Text style={styles.label}>服务地址</Text>
+              <TextInput accessibilityLabel="服务地址" placeholderTextColor={muted}
                 style={styles.input}
                 value={newBaseUrl}
                 onChangeText={setNewBaseUrl}
                 placeholder="Base URL"
                 autoCapitalize="none"
               />
-              <TextInput
+              <Text style={styles.label}>模型名称</Text>
+              <TextInput accessibilityLabel="模型名称" placeholderTextColor={muted}
                 style={styles.input}
                 value={newModel}
                 onChangeText={setNewModel}
                 placeholder="模型名称"
                 autoCapitalize="none"
               />
-              <TextInput
+              <Text style={styles.label}>API 密钥</Text>
+              <TextInput accessibilityLabel="API 密钥" placeholderTextColor={muted}
                 style={styles.input}
                 value={newApiKey}
                 onChangeText={setNewApiKey}
@@ -813,16 +945,20 @@ export default function App() {
         <View style={styles.tabBar}>
           {(
             [
-              { key: "remote", label: "远程群聊" },
-              { key: "chat", label: "直连私聊" },
+              { key: "remote", label: "群聊" },
+              { key: "chat", label: "私聊" },
               { key: "settings", label: "设置" },
             ] as Array<{ key: TabKey; label: string }>
           ).map((item) => (
             <Pressable
               key={item.key}
+              accessibilityRole="tab"
+              accessibilityState={{selected:tab===item.key}}
               style={styles.tabItem}
               onPress={() => setTab(item.key)}
             >
+              <Feather name={item.key==="remote"?"users":item.key==="chat"?"message-circle":"settings"} size={20}
+                color={tab===item.key?accent:muted} />
               <Text style={[styles.tabText, tab === item.key && styles.tabTextActive]}>
                 {item.label}
               </Text>
@@ -839,32 +975,44 @@ export default function App() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (dark:boolean) => StyleSheet.create({
+  logo:{width:30,height:30,borderRadius:9,alignItems:"center",justifyContent:"center",backgroundColor:"#7057F5"},
+  intro:{alignItems:"center",gap:9,paddingVertical:14},
+  heading:{fontSize:24,fontWeight:"700",letterSpacing:-0.6,color:dark ? "#FAFAFC" : "#18181B"},
+  devices:{flexDirection:"row",gap:12,alignItems:"center",justifyContent:"center",padding:20,
+    backgroundColor:dark ? "#30294A" : "#F0EDFF",borderRadius:22,marginBottom:8},
+  switcher:{flexDirection:"row",gap:4,borderRadius:14,backgroundColor:dark ? "#25252F" : "#F4F4F8",padding:4},
+  segment:{flex:1,minHeight:44,alignItems:"center",justifyContent:"center",flexDirection:"row",gap:7,borderRadius:11},
+  selected:{backgroundColor:dark ? "#17171D" : "#FFFFFF",borderWidth:1,borderColor:dark ? "#303039" : "#EAEAEF"},
+  form:{gap:8,paddingVertical:6},
+  label:{fontSize:13,fontWeight:"600",color:dark ? "#DBDAE4" : "#52525B",marginTop:7},
+  note:{flexDirection:"row",alignItems:"center",justifyContent:"center",gap:6},
+
   container: {
     flex: 1,
-    backgroundColor: "#FFFFFF",
+    backgroundColor: dark ? "#17171D" : "#FFFFFF",
     paddingTop: Platform.OS === "android" ? (RNStatusBar.currentHeight ?? 24) : 0,
   },
   flex: { flex: 1 },
   header: {
     flexDirection: "row",
-    alignItems: "baseline",
+    alignItems: "center",
     gap: 10,
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: "#EAEAEF",
+    borderBottomColor: dark ? "#303039" : "#EAEAEF",
   },
-  brand: { fontSize: 20, fontWeight: "700", color: "#18181B" },
-  subtitle: { fontSize: 13, color: "#71717A" },
+  brand: { fontSize: 20, fontWeight: "700", color: dark ? "#FAFAFC" : "#18181B" },
+  subtitle: { fontSize: 13, color: dark ? "#AFADBD" : "#71717A" },
   body: { flex: 1 },
-  panel: { padding: 16, gap: 10 },
+  panel: { width:"100%",maxWidth:560,alignSelf:"center",padding: 20, gap: 14 },
   card: {
     padding: 12,
     borderRadius: 12,
-    backgroundColor: "#F7F8FA",
+    backgroundColor: dark ? "#22222B" : "#F7F8FA",
     borderWidth: 1,
-    borderColor: "#EAEAEF",
+    borderColor: dark ? "#303039" : "#EAEAEF",
     gap: 8,
   },
   providerRow: {
@@ -872,25 +1020,27 @@ const styles = StyleSheet.create({
     alignItems: "center",
     padding: 10,
     borderRadius: 10,
-    backgroundColor: "#F7F8FA",
+    backgroundColor: dark ? "#22222B" : "#F7F8FA",
     borderWidth: 1,
-    borderColor: "#EAEAEF",
+    borderColor: dark ? "#303039" : "#EAEAEF",
     gap: 8,
   },
-  providerName: { fontSize: 14, fontWeight: "600", color: "#18181B" },
-  cardTitle: { fontSize: 16, fontWeight: "600", color: "#18181B" },
-  hint: { fontSize: 13, color: "#71717A", lineHeight: 19 },
+  providerName: { fontSize: 14, fontWeight: "600", color: dark ? "#FAFAFC" : "#18181B" },
+  cardTitle: { fontSize: 16, fontWeight: "600", color: dark ? "#FAFAFC" : "#18181B" },
+  hint: { fontSize: 13, color: dark ? "#AFADBD" : "#71717A", lineHeight: 19 },
   input: {
     borderWidth: 1,
-    borderColor: "#D9D9E3",
+    borderColor: dark ? "#444453" : "#D9D9E3",
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 14,
-    color: "#18181B",
-    backgroundColor: "#FFFFFF",
+    fontSize: 16,
+    minHeight:46,
+    color: dark ? "#FAFAFC" : "#18181B",
+    backgroundColor: dark ? "#17171D" : "#FFFFFF",
   },
   primaryBtn: {
+    minHeight:46,
     backgroundColor: "#7057F5",
     paddingHorizontal: 16,
     paddingVertical: 11,
@@ -899,16 +1049,17 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   primarySmallBtn: {
+    minHeight:42,justifyContent:"center",
     backgroundColor: "#7057F5",
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
   },
-  primaryBtnText: { color: "#FFFFFF", fontWeight: "600", fontSize: 14 },
+  primaryBtnText: { color: "white", fontWeight: "600", fontSize: 14 },
   groupStrip: {
-    maxHeight: 50,
+    maxHeight: 62,
     borderBottomWidth: 1,
-    borderBottomColor: "#EAEAEF",
+    borderBottomColor: dark ? "#303039" : "#EAEAEF",
     paddingVertical: 8,
   },
   chatTopBar: {
@@ -917,63 +1068,66 @@ const styles = StyleSheet.create({
     paddingRight: 10,
     paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: "#EAEAEF",
+    borderBottomColor: dark ? "#303039" : "#EAEAEF",
     gap: 8,
   },
   chip: {
+    minHeight:42,justifyContent:"center",
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
-    backgroundColor: "#F4F4F8",
+    backgroundColor: dark ? "#25252F" : "#F4F4F8",
   },
-  chipActive: { backgroundColor: "#F0EDFF" },
-  chipText: { fontSize: 13, color: "#52525B" },
-  chipTextActive: { color: "#7057F5", fontWeight: "600" },
+  chipActive: { backgroundColor: dark ? "#30294A" : "#F0EDFF" },
+  chipText: { fontSize: 13, color: dark ? "#DBDAE4" : "#52525B" },
+  chipTextActive: { color: dark ? "#B5A8FF":"#5943CE", fontWeight: "600" },
   runBar: {
+    flexWrap:"wrap",gap:6,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 14,
     paddingVertical: 8,
-    backgroundColor: "#F0EDFF",
+    backgroundColor: dark ? "#30294A" : "#F0EDFF",
     borderBottomWidth: 1,
-    borderBottomColor: "#CFC7FB",
+    borderBottomColor: dark ? "#4D3B90" : "#CFC7FB",
   },
-  runText: { fontSize: 12, color: "#5E44E8", fontWeight: "600" },
-  rowGap: { flexDirection: "row", gap: 6 },
+  runText: { fontSize: 12, color: dark ? "#BCADFF" : "#5E44E8", fontWeight: "600" },
+  rowGap: { flexDirection: "row", flexWrap:"wrap", gap: 6 },
   smallBtn: {
+    minHeight:42,justifyContent:"center",alignItems:"center",
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 7,
-    backgroundColor: "#FFFFFF",
+    backgroundColor: dark ? "#17171D" : "#FFFFFF",
     borderWidth: 1,
-    borderColor: "#D9D9E3",
+    borderColor: dark ? "#444453" : "#D9D9E3",
   },
-  smallBtnText: { fontSize: 12, color: "#18181B" },
-  dangerBtn: { borderColor: "#FCA5A5", backgroundColor: "#FEF2F2" },
+  smallBtnText: { fontSize: 12, color: dark ? "#FAFAFC" : "#18181B" },
+  dangerBtn: { borderColor: "#FCA5A5", backgroundColor: dark ? "#3D2226" : "#FEF2F2" },
   dangerBtnFull: {
     paddingVertical: 10,
     borderRadius: 9,
     alignItems: "center",
     borderWidth: 1,
     borderColor: "#FCA5A5",
-    backgroundColor: "#FEF2F2",
+    backgroundColor: dark ? "#3D2226" : "#FEF2F2",
   },
-  dangerText: { fontSize: 12, color: "#DC2626", fontWeight: "600" },
+  dangerText: { fontSize: 12, color: dark ? "#FF8E89" : "#DC2626", fontWeight: "600" },
   feed: { flex: 1 },
   msgBox: { padding: 11, borderRadius: 12, gap: 4 },
-  userBubble: { backgroundColor: "#EEE9FF", alignSelf: "flex-end", maxWidth: "86%" },
-  agentBlock: { backgroundColor: "#F7F8FA", alignSelf: "flex-start", maxWidth: "92%" },
-  msgSender: { fontSize: 11, color: "#71717A", fontWeight: "600" },
-  msgContent: { fontSize: 14, color: "#18181B", lineHeight: 20 },
-  reasoning: { fontSize: 12, color: "#71717A", fontStyle: "italic" },
-  errText: { fontSize: 12, color: "#DC2626" },
+  userBubble: { backgroundColor: dark ? "#30294A" : "#EEE9FF", alignSelf: "flex-end", maxWidth: "86%" },
+  agentBlock: { backgroundColor: dark ? "#22222B" : "#F7F8FA", alignSelf: "flex-start", maxWidth: "92%" },
+  msgSender: { fontSize: 11, color: dark ? "#AFADBD" : "#71717A", fontWeight: "600" },
+  msgContent: { fontSize: 15, color: dark ? "#FAFAFC" : "#18181B", lineHeight: 23 },
+  reasoning: { fontSize: 12, color: dark ? "#AFADBD" : "#71717A", fontStyle: "italic" },
+  errText: { fontSize: 12, color: dark ? "#FF8E89" : "#DC2626" },
   composer: {
     flexDirection: "row",
     gap: 8,
     padding: 10,
     borderTopWidth: 1,
-    borderTopColor: "#EAEAEF",
+    borderTopColor: dark ? "#303039" : "#EAEAEF",
     alignItems: "flex-end",
   },
   composerInput: { flex: 1, maxHeight: 100 },
@@ -983,19 +1137,19 @@ const styles = StyleSheet.create({
     left: 16,
     right: 16,
     zIndex: 20,
-    backgroundColor: "#18181B",
+    backgroundColor: "#242434",
     paddingHorizontal: 12,
     paddingVertical: 9,
     borderRadius: 8,
   },
-  toastText: { color: "#FFFFFF", fontSize: 12 },
+  toastText: { color: "white", fontSize: 12 },
   tabBar: {
     flexDirection: "row",
     borderTopWidth: 1,
-    borderTopColor: "#EAEAEF",
-    backgroundColor: "#FAFAFC",
+    borderTopColor: dark ? "#303039" : "#EAEAEF",
+    backgroundColor: dark ? "#1B1B23" : "#FAFAFC",
   },
-  tabItem: { flex: 1, paddingVertical: 12, alignItems: "center" },
-  tabText: { fontSize: 13, color: "#71717A", fontWeight: "500" },
-  tabTextActive: { color: "#7057F5", fontWeight: "700" },
+  tabItem: { flex: 1, paddingVertical: 10, gap:4, alignItems: "center" },
+  tabText: { fontSize: 13, color: dark ? "#AFADBD" : "#71717A", fontWeight: "500" },
+  tabTextActive: { color: dark ? "#B5A8FF":"#5943CE", fontWeight: "700" },
 });

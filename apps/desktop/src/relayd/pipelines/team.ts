@@ -99,16 +99,18 @@ export function parseLeaderPlan(
     const obj = parsed as Record<string, unknown>;
     if (!Array.isArray(obj.delegations)) continue;
 
+    if (typeof obj.summary !== "string" || !obj.summary.trim()) continue;
     const delegations: TeamDelegation[] = [];
     for (const item of obj.delegations) {
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("任务分配无效，请检查成员和任务描述");
       const rec = item as Record<string, unknown>;
+      if (typeof rec.memberId !== "string" || typeof rec.task !== "string") throw new Error("任务格式不正确");
       const rawId = String(rec.memberId ?? "").trim();
       const task = String(rec.task ?? "").trim();
       const reason = String(rec.reason ?? "").trim();
-      if (!rawId || !task) continue;
+      if (!rawId || !task) throw new Error("任务分配无效，请检查成员和任务描述");
       const member = byId.get(rawId) ?? byName.get(rawId);
-      if (!member) continue;
+      if (!member) throw new Error("任务分配无效，请检查成员和任务描述");
       delegations.push({
         memberId: member.id,
         memberName: member.displayName,
@@ -124,7 +126,7 @@ export function parseLeaderPlan(
     };
   }
 
-  return { summary: "", delegations: [] };
+  throw new Error("缺少有效的团队计划");
 }
 
 /**
