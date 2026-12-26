@@ -3,6 +3,7 @@ import { useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import {
   ActivityIndicator,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -15,10 +16,11 @@ import {
   View,
   useColorScheme,
 } from "react-native";
+import { useProviderChats } from "./useProviderChats";
 import { QrScannerModal } from "./components/QrScannerModal";
 import {
   MOBILE_PROVIDER_PRESETS,
-  sendDirectProviderChat,
+  buildEndpointUrl,
 } from "./services/providerChat";
 import {
   controlRemoteRun,
@@ -40,7 +42,6 @@ import {
   saveProvider,
 } from "./storage";
 import type {
-  ChatMessageItem,
   MobileProviderConfig,
   PairedHostConfig,
   RemoteGroupSummary,
@@ -51,14 +52,19 @@ import type {
 
 const modes = {chat:"对话",review_once:"仅审查",repair_review:"修复与复审",team:"团队协作"} as const;
 const states = {running:"执行中",paused:"已暂停",awaiting_accept:"待验收",accepted:"已验收",failed:"失败",stopped:"已终止"};
-type TabKey = "remote" | "chat" | "settings";
+type TabKey = "home" | "remote" | "chat" | "settings";
 
 export default function App() {
   const dark = useColorScheme() === "dark";
   const styles = useMemo(()=>createStyles(dark),[dark]);
   const accent = dark ? "#B5A8FF" : "#5943CE";
   const muted = dark ? "#ABAAB6" : "#686875";
-  const [tab, setTab] = useState<TabKey>("remote");
+  const [tab, setTab] = useState<TabKey>("home");
+  const secure = Platform.OS !== "web" || globalThis.location?.protocol === "https:";
+  const [saving,setSaving] = useState(false);
+  const [removing,setRemoving] = useState("");
+  const [clearing,setClearing] = useState("");
+  const feed = useRef<ScrollView>(null);
   const [host, setHost] = useState<PairedHostConfig | null>(null);
   const [providers, setProviders] = useState<MobileProviderConfig[]>([]);
   const [toast, setToast] = useState("");
@@ -100,14 +106,14 @@ export default function App() {
 
   // Direct API chat state
   const [selectedProviderId, setSelectedProviderId] = useState("");
-  const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
-  const [chatInput, setChatInput] = useState("");
-  const [chatBusy, setChatBusy] = useState(false);
+  const chat = useProviderChats(selectedProviderId);
+  const {messages:chatMessages,draft:chatInput,busy:chatBusy,setDraft:setChatInput} = chat;
+  const currentProvider = providers.find(p=>p.id===selectedProviderId);
 
   // Add provider form
   const [newPresetId, setNewPresetId] = useState("deepseek");
   const [newApiKey, setNewApiKey] = useState("");
-  const [newModel, setNewModel] = useState("deepseek-chat");
+  const [newModel, setNewModel] = useState(MOBILE_PROVIDER_PRESETS[0]!.defaultModel);
   const [newBaseUrl, setNewBaseUrl] = useState("https://api.deepseek.com/v1");
 
   const notify = useCallback((msg: string) => {
@@ -126,14 +132,25 @@ export default function App() {
 
   useEffect(() => {
     void (async () => {
-      const [h, p] = await Promise.all([loadPairedHost(), loadProviders()]);
+      const [paired, saved] = await Promise.allSettled([loadPairedHost(),loadProviders()]);
+      const h = paired.status === "fulfilled" ? paired.value : null;
+      const p = saved.status === "fulfilled" ? saved.value : [];
       if (h) setHost(h);
       if (p.length > 0) {
         setProviders(p);
         setSelectedProviderId(p[0]!.id);
       }
+      if (paired.status==="rejected" || saved.status==="rejected") notify("部分连接暂时无法读取，请解锁设备后重试");
+      setTab(previous => previous !== "home" ? previous : h && !p.length ? "remote" :
+        !h && p.length ? "chat" : "home");
     })();
-  }, []);
+  }, [notify]);
+
+  useEffect(()=>{
+    setClearing("");
+    setRemoving("");
+    if (tab!=="settings") setNewApiKey("");
+  },[tab,selectedProviderId]);
 
   const handleUnpair = useCallback(
     async (reason?: string) => {
@@ -386,6 +403,10 @@ export default function App() {
       notify("请输入有效的 API Key");
       return;
     }
+    if (!newModel.trim() && !preset.defaultModel) {
+      notify("请填写模型名称");
+      return;
+    }
     const nextItem: MobileProviderConfig = {
       id: `${preset.id}-${Date.now()}`,
       label: preset.label,
@@ -394,62 +415,44 @@ export default function App() {
       model: newModel.trim() || preset.defaultModel,
       apiKey: newApiKey.trim(),
     };
-    await saveProvider(nextItem);
-    const next = [...providers, nextItem];
-    setProviders(next);
-    setSelectedProviderId(nextItem.id);
-    setNewApiKey("");
-    notify(`已添加 ${preset.label}`);
+    if (saving || !secure) return;
+    try {
+      const url = buildEndpointUrl(nextItem.baseUrl,nextItem.protocol);
+      if (nextItem.baseUrl !== preset.baseUrl) nextItem.label = new URL(url).host;
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "请检查服务地址");
+      return;
+    }
+    setSaving(true);
+    try {
+      await saveProvider(nextItem);
+      setProviders(prev=>[...prev,nextItem]);
+      setSelectedProviderId(nextItem.id);
+      setNewApiKey("");
+      setTab("chat");
+      notify(`已添加 ${preset.label}`);
+    } catch {
+      notify("保存失败，请检查系统安全存储");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleRemoveProvider = async (id: string) => {
-    await deleteProvider(id);
-    const next = providers.filter((p) => p.id !== id);
-    setProviders(next);
-    if (selectedProviderId === id) {
-      setSelectedProviderId(next[0]?.id ?? "");
-    }
-    notify("已删除 API 配置");
-  };
-
-  const handleSendDirect = async () => {
-    const provider = providers.find((p) => p.id === selectedProviderId);
-    if (!provider || !chatInput.trim() || chatBusy) return;
-    const userMsg: ChatMessageItem = {
-      id: `u-${Date.now()}`,
-      role: "user",
-      content: chatInput.trim(),
-    };
-    const nextHistory = [...chatMessages, userMsg];
-    setChatMessages(nextHistory);
-    setChatInput("");
-    setChatBusy(true);
+    if (saving) return;
+    setSaving(true);
     try {
-      const reply = await sendDirectProviderChat({
-        provider,
-        messages: nextHistory,
-      });
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: "assistant",
-          content: reply.content,
-          reasoning: reply.reasoning,
-        },
-      ]);
-    } catch (err) {
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          id: `e-${Date.now()}`,
-          role: "assistant",
-          content: "",
-          error: err instanceof Error ? err.message : "请求失败",
-        },
-      ]);
+      await deleteProvider(id);
+      chat.forget(id);
+      const next = providers.filter(p=>p.id!==id);
+      setProviders(next);
+      if (selectedProviderId === id) setSelectedProviderId(next[0]?.id ?? "");
+      setRemoving("");
+      notify("已移除密钥和本次对话");
+    } catch {
+      notify("无法移除密钥，请检查系统安全存储");
     } finally {
-      setChatBusy(false);
+      setSaving(false);
     }
   };
 
@@ -461,11 +464,14 @@ export default function App() {
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <View style={styles.header}>
-          <View style={styles.logo}><Feather name="layers" size={18} color="white" /></View>
-          <Text style={styles.brand}>Relay</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="返回首页" onPress={()=>setTab("home")}
+            style={{flexDirection:"row",alignItems:"center",gap:9,minHeight:42}}>
+            <Image source={require("../assets/relay-icon.png")} style={styles.logo} accessible={false} />
+            <Text style={styles.brand}>Relay</Text>
+          </Pressable>
           <View style={styles.flex} />
           <Text style={styles.subtitle}>
-            {tab === "remote" ? (host ? "已配对" : "未连接") : tab === "chat" ? "独立对话" : "连接设置"}
+            {tab === "home" ? "" : tab === "remote" ? (host ? "已配对" : "未连接") : tab === "chat" ? "独立对话" : "连接设置"}
           </Text>
         </View>
 
@@ -476,6 +482,27 @@ export default function App() {
         ) : null}
 
         <View style={styles.body}>
+          {tab==="home" && <ScrollView contentContainerStyle={[styles.panel,styles.start]}>
+            <Text style={styles.heading}>今天想做什么？</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="与模型对话" onPress={()=>setTab("chat")}
+              style={({pressed})=>[styles.startAction,styles.startMain,pressed && styles.pressed]}>
+              <View style={styles.startIcon}><Feather name="message-circle" color={accent} size={23}/></View>
+              <View style={styles.flex}>
+                <Text style={styles.cardTitle}>与模型对话</Text>
+                <Text style={styles.hint}>{providers.length ? "继续本机对话，无需电脑在线" : "用自己的 API 密钥直连，无需扫码"}</Text>
+              </View>
+              <Feather name="arrow-right" color={accent} size={18}/>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="连接电脑" onPress={()=>setTab("remote")}
+              style={({pressed})=>[styles.startAction,pressed && styles.pressed]}>
+              <View style={styles.startIcon}><Feather name="monitor" color={accent} size={23}/></View>
+              <View style={styles.flex}>
+                <Text style={styles.cardTitle}>连接电脑</Text>
+                <Text style={styles.hint}>{host ? "查看群聊和任务，需电脑在线" : "配对后控制桌面 Agent，需电脑在线"}</Text>
+              </View>
+              <Feather name="arrow-right" color={muted} size={18}/>
+            </Pressable>
+          </ScrollView>}
           {tab === "remote" &&
             (!host ? (
               <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.panel}>
@@ -740,18 +767,18 @@ export default function App() {
             ))}
 
           {tab === "chat" &&
-            (providers.length === 0 ? (
+            (providers.length === 0 || !secure ? (
               <View style={[styles.panel,styles.intro]}>
                 <View style={styles.devices}><Feather name="message-circle" color={accent} size={32}/></View>
                 <Text style={styles.heading}>与模型直接对话</Text>
                 <Text style={styles.hint}>
-                  {Platform.OS === "web"
-                    ? "当前为 Web 模式，密钥仅保存在当前标签页内存中，刷新后清除。"
-                    : "前往「设置」添加密钥，密钥通过系统 SecureStore 分条加密保存在本机手机。"}
+                  {!secure ? "请通过 HTTPS 打开网页后再添加密钥。" : Platform.OS === "web"
+                    ? "无需连接电脑。密钥仅留在此页面，刷新后清除。服务商须允许浏览器访问。"
+                    : "无需连接电脑。密钥加密保存在本机，仅用于请求你选择的服务商。"}
                 </Text>
-                <Pressable style={styles.primaryBtn} onPress={() => setTab("settings")}>
+                {secure && <Pressable accessibilityRole="button" style={styles.primaryBtn} onPress={() => setTab("settings")}>
                   <Text style={styles.primaryBtnText}>添加模型连接</Text>
-                </Pressable>
+                </Pressable>}
               </View>
             ) : (
               <View style={styles.flex}>
@@ -768,6 +795,8 @@ export default function App() {
                           styles.chip,
                           selectedProviderId === p.id && styles.chipActive,
                         ]}
+                        accessibilityRole="button"
+                        accessibilityState={{selected:selectedProviderId===p.id}}
                         onPress={() => setSelectedProviderId(p.id)}
                       >
                         <Text
@@ -781,23 +810,30 @@ export default function App() {
                       </Pressable>
                     ))}
                   </ScrollView>
-                  {chatMessages.length > 0 && (
-                    <Pressable
-                      style={styles.smallBtn}
-                      onPress={() => {
-                        setChatMessages([]);
-                        notify("已清空当前对话");
-                      }}
-                    >
-                      <Text style={styles.smallBtnText}>清空</Text>
-                    </Pressable>
-                  )}
+                  {chatMessages.length > 0 && <Pressable accessibilityRole="button"
+                    style={styles.smallBtn} onPress={()=>setClearing(selectedProviderId)}>
+                    <Text style={styles.smallBtnText}>清空</Text>
+                  </Pressable>}
                 </View>
+                {clearing===selectedProviderId && <View style={[styles.card,{margin:10}]}>
+                  <Text style={styles.hint}>清空本连接的消息和草稿，并停止当前请求？</Text>
+                  <View style={styles.confirmRow}>
+                    <Pressable style={styles.smallBtn} onPress={()=>setClearing("")}><Text style={styles.smallBtnText}>取消</Text></Pressable>
+                    <Pressable style={[styles.smallBtn,styles.dangerBtn]} onPress={()=>{
+                      chat.forget(selectedProviderId);setClearing("");
+                    }}><Text style={styles.dangerText}>确认清空</Text></Pressable>
+                  </View>
+                </View>}
 
-                <ScrollView
-                  style={styles.feed}
-                  contentContainerStyle={{ padding: 14, gap: 10 }}
-                >
+                <ScrollView key={selectedProviderId} ref={feed}
+                  style={styles.feed} onContentSizeChange={()=>feed.current?.scrollToEnd({animated:false})}
+                  contentContainerStyle={{ padding: 14, gap: 10 }}>
+                  {!chatMessages.length && <View style={styles.intro}>
+                    <Feather name="message-circle" size={25} color={accent}/>
+                    <Text style={styles.cardTitle}>{currentProvider?.model}</Text>
+                    <Text style={styles.hint}>本机直连 · 无需电脑在线</Text>
+                    <Text style={styles.hint}>本次对话只保留到应用关闭或页面刷新</Text>
+                  </View>}
                   {chatMessages.map((m) => (
                     <View
                       key={m.id}
@@ -817,7 +853,7 @@ export default function App() {
                 </ScrollView>
 
                 <View style={styles.composer}>
-                  <TextInput placeholderTextColor={muted}
+                  <TextInput accessibilityLabel="模型消息" placeholderTextColor={muted}
                     style={[styles.input, styles.composerInput]}
                     value={chatInput}
                     onChangeText={setChatInput}
@@ -825,9 +861,10 @@ export default function App() {
                     multiline
                   />
                   <Pressable
-                    style={styles.primaryBtn}
-                    disabled={chatBusy}
-                    onPress={() => void handleSendDirect()}
+                    accessibilityRole="button" accessibilityLabel="发送给模型"
+                    style={[styles.primaryBtn,(!chatInput.trim()||chatBusy) && styles.disabled]}
+                    disabled={chatBusy || !chatInput.trim() || !currentProvider}
+                    onPress={() => {if (currentProvider) void chat.send(currentProvider);}}
                   >
                     {chatBusy ? (
                       <ActivityIndicator color="#fff" />
@@ -840,7 +877,7 @@ export default function App() {
             ))}
 
           {tab === "settings" && (
-            <ScrollView contentContainerStyle={styles.panel}>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.panel}>
               <Text style={styles.heading}>连接与密钥</Text>
               <Text style={styles.cardTitle}>桌面端</Text>
               {host ? (
@@ -862,22 +899,32 @@ export default function App() {
                 <>
                   <Text style={[styles.cardTitle, { marginTop: 14 }]}>已保存的 API</Text>
                   {providers.map((p) => (
-                    <View key={p.id} style={styles.providerRow}>
-                      <View style={styles.flex}>
-                        <Text style={styles.providerName}>{p.label}</Text>
-                        <Text style={styles.hint}>{p.model}</Text>
+                    <View key={p.id} style={styles.card}>
+                      <View style={styles.confirmRow}>
+                        <Pressable style={styles.flex} onPress={()=>{setSelectedProviderId(p.id);setTab("chat");}}>
+                          <Text style={styles.providerName}>{p.label} · {p.model}</Text>
+                          <Text style={styles.hint}>{p.baseUrl}</Text>
+                        </Pressable>
+                        <Pressable accessibilityRole="button" accessibilityLabel={"移除 "+p.model}
+                          style={[styles.smallBtn,styles.dangerBtn]} onPress={()=>setRemoving(p.id)}>
+                          <Text style={styles.dangerText}>移除</Text>
+                        </Pressable>
                       </View>
-                      <Pressable
-                        style={[styles.smallBtn, styles.dangerBtn]}
-                        onPress={() => void handleRemoveProvider(p.id)}
-                      >
-                        <Text style={styles.dangerText}>删除</Text>
-                      </Pressable>
+                      {removing===p.id && <>
+                        <Text style={styles.hint}>移除密钥并清空本连接的消息与草稿？</Text>
+                        <View style={styles.confirmRow}>
+                          <Pressable style={styles.smallBtn} disabled={saving} onPress={()=>setRemoving("")}>
+                            <Text style={styles.smallBtnText}>取消</Text></Pressable>
+                          <Pressable style={[styles.smallBtn,styles.dangerBtn]} disabled={saving}
+                            onPress={()=>void handleRemoveProvider(p.id)}><Text style={styles.dangerText}>确认移除</Text></Pressable>
+                        </View>
+                      </>}
                     </View>
                   ))}
                 </>
               )}
 
+              {!secure ? <Text style={styles.hint}>仅 HTTPS 网页可以添加密钥</Text> : <>
               <Text style={[styles.cardTitle, { marginTop: 14 }]}>添加模型连接</Text>
               {Platform.OS === "web" && (
                 <Text style={styles.hint}>
@@ -891,6 +938,7 @@ export default function App() {
                       key={p.id}
                       style={[styles.chip, newPresetId === p.id && styles.chipActive]}
                       onPress={() => {
+                        setNewApiKey("");
                         setNewPresetId(p.id);
                         setNewBaseUrl(p.baseUrl);
                         setNewModel(p.defaultModel);
@@ -908,11 +956,12 @@ export default function App() {
                   ))}
                 </View>
               </ScrollView>
+              {newPresetId==="custom" && <Text style={styles.hint}>支持 OpenAI Chat Completions 兼容接口</Text>}
               <Text style={styles.label}>服务地址</Text>
               <TextInput accessibilityLabel="服务地址" placeholderTextColor={muted}
                 style={styles.input}
                 value={newBaseUrl}
-                onChangeText={setNewBaseUrl}
+                onChangeText={v=>{setNewBaseUrl(v);setNewApiKey("");}}
                 placeholder="Base URL"
                 autoCapitalize="none"
               />
@@ -929,30 +978,35 @@ export default function App() {
                 style={styles.input}
                 value={newApiKey}
                 onChangeText={setNewApiKey}
-                placeholder="API Key (sk-...)"
+                autoComplete="off"
+                autoCorrect={false}
+                placeholder="输入个人 API Key"
                 secureTextEntry
                 autoCapitalize="none"
               />
-              <Pressable style={styles.primaryBtn} onPress={() => void handleAddProvider()}>
+              <Text style={styles.hint}>请核实服务地址。发送消息时，密钥和本连接的对话将直接发给该服务商。</Text>
+              <Pressable accessibilityRole="button" disabled={saving}
+                style={styles.primaryBtn} onPress={() => void handleAddProvider()}>
                 <Text style={styles.primaryBtnText}>
                   {Platform.OS === "web" ? "保存至当前会话" : "加密保存"}
                 </Text>
               </Pressable>
+              </>}
             </ScrollView>
           )}
         </View>
 
-        <View style={styles.tabBar}>
+        {tab!=="home" && <View style={styles.tabBar}>
           {(
             [
-              { key: "remote", label: "群聊" },
-              { key: "chat", label: "私聊" },
+              { key: "remote", label: "远程控制" },
+              { key: "chat", label: "模型对话" },
               { key: "settings", label: "设置" },
             ] as Array<{ key: TabKey; label: string }>
           ).map((item) => (
             <Pressable
               key={item.key}
-              accessibilityRole="tab"
+              accessibilityRole="tab" accessibilityLabel={item.label}
               accessibilityState={{selected:tab===item.key}}
               style={styles.tabItem}
               onPress={() => setTab(item.key)}
@@ -964,7 +1018,7 @@ export default function App() {
               </Text>
             </Pressable>
           ))}
-        </View>
+        </View>}
       </KeyboardAvoidingView>
       <QrScannerModal
         visible={scannerOpen}
@@ -976,7 +1030,15 @@ export default function App() {
 }
 
 const createStyles = (dark:boolean) => StyleSheet.create({
-  logo:{width:30,height:30,borderRadius:9,alignItems:"center",justifyContent:"center",backgroundColor:"#7057F5"},
+  start:{flexGrow:1,justifyContent:"center",paddingBottom:90,gap:16},
+  startAction:{padding:18,borderRadius:20,alignItems:"center",gap:14,flexDirection:"row",minHeight:112,
+    backgroundColor:dark?"#25252F":"#F7F8FA",borderWidth:1,borderColor:dark?"#393944":"#EAEAEF"},
+  startMain:{backgroundColor:dark?"#30294A":"#F2EFFF",borderColor:dark?"#564391":"#E3DCFF"},
+  startIcon:{width:42,height:42,alignItems:"center",justifyContent:"center",borderRadius:14,backgroundColor:dark?"#1C1B25":"white"},
+  pressed:{opacity:0.78},
+  disabled:{opacity:0.55},
+  confirmRow:{flexDirection:"row",alignItems:"center",justifyContent:"flex-end",gap:8},
+  logo:{width:32,height:32,borderRadius:9},
   intro:{alignItems:"center",gap:9,paddingVertical:14},
   heading:{fontSize:24,fontWeight:"700",letterSpacing:-0.6,color:dark ? "#FAFAFC" : "#18181B"},
   devices:{flexDirection:"row",gap:12,alignItems:"center",justifyContent:"center",padding:20,
