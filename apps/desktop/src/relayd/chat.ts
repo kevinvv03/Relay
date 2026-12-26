@@ -1137,7 +1137,9 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
       onThreadCreated: (newTid) => {
         if (opts.ephemeral) return;
         opts.member.sessionId = newTid;
-        updateMemberSession(opts.dataDir, String(opts.member.id), newTid, point.revision);
+        updateMemberSession(opts.dataDir, String(opts.member.id), newTid, point.revision, {
+          workspace: opts.workspacePath, endpoint: String(agent.endpoint), agent: String(opts.member.agentId),
+        });
       },
       onDelta: opts.onDelta,
       signal: opts.ctx.controller.signal,

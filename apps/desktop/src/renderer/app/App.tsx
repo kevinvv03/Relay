@@ -19,6 +19,8 @@ import {
   type AgentKind,
   type ApiProtocol,
   type DetectedAgent,
+  type Conversation,
+  type ConversationRequest,
   type DirectThread,
   type Group,
   type GroupMemberDraft,
@@ -94,8 +96,6 @@ function NewDirectModal({
   onCreate: (params: {
     agentId: string;
     model?: string;
-    title?: string;
-    systemPrompt?: string;
   }) => Promise<void>;
 }) {
   const [savedAgentId, setAgentId] = useState("");
@@ -108,8 +108,6 @@ function NewDirectModal({
         ? [selectedAgent.model]
         : [];
   const [model, setModel] = useState(availableModels[0] ?? "");
-  const [title, setTitle] = useState("");
-  const [systemPrompt, setSystemPrompt] = useState("");
 
   useEffect(() => {
     const nextAgent = agents.find((a) => a.id === agentId);
@@ -184,25 +182,6 @@ function NewDirectModal({
         </label>
       )}
 
-      <label>
-        会话标题（可选，默认随首条消息生成）
-        <input
-          value={title}
-          placeholder="例如：代码重构咨询"
-          onChange={(e) => setTitle(e.target.value)}
-        />
-      </label>
-
-      <label>
-        系统提示词（可选）
-        <textarea
-          rows={2}
-          value={systemPrompt}
-          placeholder="例如：请用中文简洁回答，代码示例使用 TypeScript。"
-          onChange={(e) => setSystemPrompt(e.target.value)}
-        />
-      </label>
-
       <div className="actions">
         <button onClick={onCancel}>取消</button>
         <button
@@ -212,8 +191,6 @@ function NewDirectModal({
             void onCreate({
               agentId,
               model: model.trim() || undefined,
-              title: title.trim() || undefined,
-              systemPrompt: systemPrompt.trim() || undefined,
             })
           }
         >
@@ -230,6 +207,8 @@ export function App() {
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
   const [detected, setDetected] = useState<DetectedAgent[]>([]);
   const [roles, setRoles] = useState<RoleSpec[]>([]);
+  const [archived,setArchived] = useState<Conversation[]>([]);
+  const [cleared,setCleared] = useState<Record<string,number>>({});
   const [groups, setGroups] = useState<Group[]>([]);
   const [directThreads, setDirectThreads] = useState<DirectThread[]>([]);
   const [groupSummaries, setGroupSummaries] = useState<
@@ -354,6 +333,36 @@ export function App() {
     }
   };
 
+  const loadArchive = async () => {
+    const result = await window.relay.archivedConversations();
+    setArchived(result.items);
+  };
+  function conversationChanged({kind,id,action}:ConversationRequest) {
+    if (action === "delete") forgetDraft(`${kind}:${id}`);
+    if (action === "clear") setCleared(prev=>({...prev,[id]:(prev[id]??0)+1}));
+    if (action === "delete" || action === "archive") {
+      if (kind === "group") {
+        setActiveGroup(prev=>prev?.id===id ? undefined : prev);
+        setGroups(prev=>prev.filter(g=>g.id!==id));
+      } else {
+        setActiveDirect(prev=>prev?.id===id ? undefined : prev);
+        setDirectThreads(prev=>prev.filter(dm=>dm.id!==id));
+      }
+    }
+    void attempt(async ()=>{
+      if (kind === "group") {
+        const next = await loadGroups();
+        setActiveGroup(prev=>prev?.id===id ? next.find(g=>g.id===id) : prev);
+      } else {
+        const next = await loadDirectThreads();
+        setActiveDirect(prev=>prev?.id===id ? next.find(dm=>dm.id===id) : prev);
+      }
+      await loadArchive();
+      notify({rename:"已重命名",delete:"已删除会话",archive:"已归档，可在左栏恢复",restore:"已恢复到列表",
+        clear:"已清空历史",instructions:"已更新会话指令"}[action]);
+    });
+  }
+
   const groupsRef = useRef<Group[]>(groups);
   useEffect(() => {
     groupsRef.current = groups;
@@ -436,6 +445,7 @@ export function App() {
       connect(st.runtime || (st.python ? `python-${st.python}` : ""));
       await loadAgents();
       await loadPresets();
+      await loadArchive();
       await loadRoles();
       const [loadedGroups, loadedDirects] = await Promise.all([
         loadGroups(),
@@ -512,6 +522,8 @@ export function App() {
         userProfile={userProfile}
         onPickGroup={(g) => pickGroup(g)}
         onPickDirect={(dm) => pickDirect(dm)}
+        archived={archived}
+        onConversationChanged={conversationChanged}
         onPinGroup={(g, pinned) => {
           void (async () => {
             try {
@@ -548,20 +560,13 @@ export function App() {
 
       <div className="center">
         {activeDirect ? (
-          <DirectChat key={activeDirect.id}
+          <DirectChat key={activeDirect.id+":"+(cleared[activeDirect.id]??0)}
             thread={activeDirect}
             sidebarHidden={sidebarHidden}
             userProfile={userProfile}
             onToggleSidebar={toggleSidebar}
             onOpenNav={() => slide("left")}
             onThreadUpdated={handleDirectUpdated}
-            onDeleted={() => {
-              void attempt(async () => {
-                const remaining = await loadDirectThreads();
-                if (remaining[0]) pickDirect(remaining[0]);
-                else pickGroup(groups[0]);
-              });
-            }}
             onNotify={notify}
           />
         ) : activeGroup ? (
@@ -574,7 +579,6 @@ export function App() {
             onOpenNav={() => slide("left")}
             onEdit={() => open("group-edit")}
             onManageAgents={() => openSettings("agents")}
-            onDelete={() => open("group-remove")}
             onNotify={notify}
             onMessagesChange={handleMessagesChange}
           />
@@ -783,7 +787,6 @@ export function App() {
 
       {(modal === "group-create" ||
         modal === "group-edit" ||
-        modal === "group-remove" ||
         modal === "direct-create") && (
         <Modal
           wide={modal === "group-create" || modal === "group-edit"}
@@ -791,7 +794,6 @@ export function App() {
             {
               "group-create": "创建协作群聊",
               "group-edit": "编辑群聊与成员",
-              "group-remove": "删除协作群聊",
               "direct-create": "新建独立私聊",
             }[modal] || ""
           }
@@ -811,7 +813,7 @@ export function App() {
                 })
               }
             />
-          ) : modal === "group-create" || modal === "group-edit" ? (
+          ) : (
             <GroupEditor
               initial={modal === "group-edit" ? activeGroup : undefined}
               agents={agents}
@@ -844,32 +846,6 @@ export function App() {
                 })
               }
             />
-          ) : (
-            <>
-              <p>
-                将删除群聊「{activeGroup?.name}
-                」及其成员绑定，已绑定的项目目录和 Agent 连接不受影响。
-              </p>
-              <div className="actions">
-                <button autoFocus onClick={() => open("")}>取消</button>
-                <button
-                  className="confirm-danger"
-                  disabled={busy}
-                  onClick={() =>
-                    void attempt(async () => {
-                      if (!activeGroup) return;
-                      await window.relay.removeGroup(activeGroup.id);
-                      forgetDraft(`group:${activeGroup.id}`);
-                      const remaining = await loadGroups();
-                      pickGroup(remaining[0]);
-                      notify("已删除群聊");
-                    })
-                  }
-                >
-                  确认删除
-                </button>
-              </div>
-            </>
           )}
           {toast && !settingsOpen && <div className="toast" role="status">{toast}</div>}
         </Modal>
