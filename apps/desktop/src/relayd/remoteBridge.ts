@@ -1,7 +1,6 @@
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { networkInterfaces } from "node:os";
-import { basename } from "node:path";
 import { nowIso, withDb, type Data } from "./db.js";
 import { buildTunnelPairUri, generateRoomId, generateRoomKey } from "./e2ee.js";
 import { logInfo, logWarn } from "./logger.js";
@@ -10,23 +9,15 @@ import {
   RelayTunnelClient,
   type TunnelStatus,
 } from "./relayTunnelClient.js";
+import {
+  isPlainObject,
+  REMOTE_RPC_ALLOWLIST,
+  sanitizeRemoteResponse,
+  stripInternalParams,
+  validateRemoteChatSendMode,
+} from "./remoteRpcPolicy.js";
 
-/**
- * Strictly allowlisted RPC methods exposed to paired mobile devices.
- * Credentials, agent management, filesystem ops and remote.* admin RPCs are
- * intentionally excluded so desktop API keys can never leave the host.
- */
-export const REMOTE_RPC_ALLOWLIST = new Set([
-  "system.status",
-  "group.list",
-  "group.get",
-  "chat.state",
-  "chat.send",
-  "chat.stop",
-  "chat.pause",
-  "chat.resume",
-  "chat.accept",
-]);
+export { REMOTE_RPC_ALLOWLIST };
 
 const PAIR_TTL_MS = 5 * 60 * 1000;
 const PAIR_MAX_ATTEMPTS = 5;
@@ -37,7 +28,6 @@ const RATE_MAX_PAIR_PER_IP = 15;
 const RATE_MAX_UNAUTH_PER_IP = 30;
 const WARN_LOG_INTERVAL_MS = 10 * 1000;
 const LAST_SEEN_THROTTLE_MS = 60 * 1000;
-const DEFAULT_CHAT_LIMIT = 100;
 
 interface PendingPairCode {
   code: string;
@@ -89,76 +79,6 @@ function getAllLanIpv4(): string[] {
     }
   }
   return out;
-}
-
-function isPlainObject(value: unknown): value is Data {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function stripInternalParams(raw: Data): Data {
-  const out: Data = {};
-  for (const [k, v] of Object.entries(raw)) {
-    // Strip all underscore-prefixed internal keys (e.g. _secret, _secrets).
-    if (k.startsWith("_")) continue;
-    out[k] = v;
-  }
-  return out;
-}
-
-function sanitizeRemoteGroup(group: Data): Data {
-  const members = Array.isArray(group.members)
-    ? group.members.map((raw) => {
-        const m = isPlainObject(raw) ? raw : {};
-        return {
-          id: m.id,
-          displayName: m.displayName,
-          role: m.role,
-          roleName: m.roleName,
-          agentName: m.agentName,
-          agentKind: m.agentKind,
-          agentStatus: m.agentStatus,
-        };
-      })
-    : [];
-  const rawWs = typeof group.workspacePath === "string" ? group.workspacePath : "";
-  return {
-    id: group.id,
-    name: group.name,
-    workspacePath: rawWs ? basename(rawWs) : "",
-    description: group.description,
-    pinned: Boolean(group.pinned),
-    revision: group.revision,
-    members,
-  };
-}
-
-function sanitizeRemoteChatState(state: Data, limit: number): Data {
-  const rawMessages = Array.isArray(state.messages) ? state.messages : [];
-  const sliced = rawMessages.slice(-limit).map((raw) => {
-    const m = isPlainObject(raw) ? raw : {};
-    return {
-      id: m.id,
-      senderKind: m.senderKind,
-      memberId: m.memberId,
-      memberName: m.memberName,
-      role: m.role,
-      content: m.content,
-      status: m.status,
-      error: m.error,
-      createdAt: m.createdAt,
-    };
-  });
-  const activeRun = isPlainObject(state.activeRun)
-    ? {
-        id: state.activeRun.id,
-        state: state.activeRun.state,
-        round: state.activeRun.round,
-        maxRounds: state.activeRun.maxRounds,
-        requirement: state.activeRun.requirement,
-        activeMemberId: state.activeRun.activeMemberId,
-      }
-    : null;
-  return { messages: sliced, activeRun };
 }
 
 function checkRateLimit(
@@ -569,57 +489,23 @@ export async function startRemoteBridge(
             const params = stripInternalParams(rawParams);
 
             if (method === "chat.send") {
-              const mode = typeof params.mode === "string" ? params.mode : "chat";
-              if (
-                (mode === "repair_review" || mode === "team") &&
-                !bridge.allowRemoteWrite
-              ) {
-                return sendJson(res, 403, {
-                  error: "桌面端未开启远程写代码权限，请使用普通对话或只读模式",
-                });
+              const check = validateRemoteChatSendMode(params, bridge.allowRemoteWrite);
+              if (!check.ok) {
+                return sendJson(res, check.status, { error: check.error });
               }
-              if (mode !== "chat" && mode !== "review_once" && mode !== "repair_review") {
-                return sendJson(res, 400, { error: "不支持的协作模式" });
-              }
-              params.mode = mode;
+              params.mode = check.mode;
             }
 
             const result = await opts.dispatchFn(dataDir, method, params);
-            if (method === "group.list" && Array.isArray(result.groups)) {
-              return sendJson(res, 200, {
-                ok: true,
-                result: { groups: result.groups.map((g) => sanitizeRemoteGroup(g as Data)) },
-              });
-            }
-            if (method === "group.get" && isPlainObject(result.group)) {
-              return sendJson(res, 200, {
-                ok: true,
-                result: { group: sanitizeRemoteGroup(result.group) },
-              });
-            }
-            if (method === "chat.state") {
-              const rawLimit = typeof params.limit === "number" ? params.limit : DEFAULT_CHAT_LIMIT;
-              const limit = Math.max(1, Math.min(200, Math.floor(rawLimit)));
-              return sendJson(res, 200, {
-                ok: true,
-                result: sanitizeRemoteChatState(result, limit),
-              });
-            }
-            if (method === "system.status") {
-              return sendJson(res, 200, {
-                ok: true,
-                result: {
-                  ...result,
-                  remoteSecurity: {
-                    transport: "http",
-                    encrypted: false,
-                    allowRemoteWrite: bridge.allowRemoteWrite,
-                    recommendedTunnel: "Tailscale / WireGuard / SSH",
-                  },
-                },
-              });
-            }
-            return sendJson(res, 200, { ok: true, result });
+            return sendJson(res, 200, {
+              ok: true,
+              result: sanitizeRemoteResponse(method, params, result, {
+                transport: "http",
+                encrypted: false,
+                allowRemoteWrite: bridge.allowRemoteWrite,
+                recommendedTunnel: "Cloud Relay E2EE / Tailscale / WireGuard",
+              }),
+            });
           } catch (err) {
             if (err instanceof PayloadTooLargeError) {
               return sendJson(res, 413, { error: err.message });

@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 
 export type PipelineKind = "chat" | "goal" | "team" | "sop";
@@ -24,12 +24,13 @@ const FILE_MENTION_RE =
 function safeWorkspaceFile(workspacePath: string, candidate: string): PipelineArtifact | null {
   if (!workspacePath || !existsSync(workspacePath)) return null;
   try {
-    const root = resolve(workspacePath);
-    const full = isAbsolute(candidate) ? resolve(candidate) : resolve(root, candidate);
-    const rel = relative(root, full);
-    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+    const rootReal = realpathSync(resolve(workspacePath));
+    const full = isAbsolute(candidate) ? resolve(candidate) : resolve(rootReal, candidate);
     if (!existsSync(full)) return null;
-    const st = statSync(full);
+    const fullReal = realpathSync(full);
+    const rel = relative(rootReal, fullReal);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+    const st = statSync(fullReal);
     if (!st.isFile()) return null;
     return {
       kind: "file",

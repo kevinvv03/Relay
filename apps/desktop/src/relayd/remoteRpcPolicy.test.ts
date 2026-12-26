@@ -1,0 +1,127 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { captureWorkspaceDiff } from "./chat.js";
+import { toWebSocketUrl } from "./relayTunnelClient.js";
+import {
+  sanitizeRemoteResponse,
+  stripInternalParams,
+  validateRemoteChatSendMode,
+} from "./remoteRpcPolicy.js";
+
+describe("remoteRpcPolicy", () => {
+  it("strips underscore-prefixed internal parameters", () => {
+    expect(
+      stripInternalParams({ groupId: "g1", _secret: "sk-1", _secrets: { a: "b" } }),
+    ).toEqual({ groupId: "g1" });
+  });
+
+  it("validates chat.send mode consistently including team", () => {
+    expect(validateRemoteChatSendMode({}, false)).toEqual({ ok: true, mode: "chat" });
+    expect(validateRemoteChatSendMode({ mode: "review_once" }, false)).toEqual({
+      ok: true,
+      mode: "review_once",
+    });
+    expect(validateRemoteChatSendMode({ mode: "team" }, false)).toMatchObject({
+      ok: false,
+      status: 403,
+    });
+    expect(validateRemoteChatSendMode({ mode: "team" }, true)).toEqual({
+      ok: true,
+      mode: "team",
+    });
+    expect(validateRemoteChatSendMode({ mode: "repair_review" }, true)).toEqual({
+      ok: true,
+      mode: "repair_review",
+    });
+    expect(validateRemoteChatSendMode({ mode: "arbitrary" }, true)).toMatchObject({
+      ok: false,
+      status: 400,
+    });
+    expect(validateRemoteChatSendMode({ mode: 123 }, true)).toMatchObject({
+      ok: false,
+      status: 400,
+    });
+  });
+
+  it("sanitizes group paths and clamps chat.state limit", () => {
+    const groupRes = sanitizeRemoteResponse(
+      "group.get",
+      {},
+      {
+        group: {
+          id: "g1",
+          name: "Demo",
+          workspacePath: "/Users/alice/private/project",
+          members: [
+            {
+              id: "m1",
+              displayName: "Dev",
+              role: "developer",
+              sessionId: "secret-session",
+              promptText: "secret-prompt",
+            },
+          ],
+        },
+      },
+      { transport: "e2ee-wss", encrypted: true, allowRemoteWrite: false },
+    );
+    expect((groupRes.group as Record<string, unknown>).workspacePath).toBe("project");
+    expect(
+      ((groupRes.group as Record<string, unknown>).members as Array<Record<string, unknown>>)[0],
+    ).not.toHaveProperty("sessionId");
+
+    const messages = Array.from({ length: 10 }, (_, i) => ({
+      id: `m${i}`,
+      content: `msg-${i}`,
+      senderKind: "member",
+    }));
+    const chatRes = sanitizeRemoteResponse(
+      "chat.state",
+      { limit: 3 },
+      { messages, activeRun: null },
+      { transport: "e2ee-wss", encrypted: true, allowRemoteWrite: false },
+    );
+    expect((chatRes.messages as Array<{ id: string }>).map((m) => m.id)).toEqual([
+      "m7",
+      "m8",
+      "m9",
+    ]);
+  });
+
+  it("rejects non-loopback insecure relay URLs", () => {
+    expect(() => toWebSocketUrl("http://evil.example.com", "room123456789012")).toThrow();
+    expect(() => toWebSocketUrl("ws://evil.example.com", "room123456789012")).toThrow();
+    expect(toWebSocketUrl("http://127.0.0.1:8787", "room123456789012")).toBe(
+      "ws://127.0.0.1:8787/ws/room123456789012?role=host",
+    );
+    expect(toWebSocketUrl("https://relay.example.com/", "room123456789012")).toBe(
+      "wss://relay.example.com/ws/room123456789012?role=host",
+    );
+  });
+});
+
+describe("captureWorkspaceDiff safety", () => {
+  it("skips symlink escapes and binary untracked files", () => {
+    const base = mkdtempSync(join(tmpdir(), "relay-diff-test-"));
+    const repo = join(base, "repo");
+    const outside = join(base, "outside-secret.txt");
+    try {
+      execFileSync("git", ["init", repo], { stdio: "ignore" });
+      writeFileSync(outside, "TOP_SECRET_VALUE");
+      writeFileSync(join(repo, "hello world.txt"), "safe text content");
+      writeFileSync(join(repo, "blob.bin"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+      symlinkSync(outside, join(repo, "leak.txt"));
+
+      const out = captureWorkspaceDiff(repo);
+      expect(out).toContain("safe text content");
+      expect(out).not.toContain("TOP_SECRET_VALUE");
+      expect(out).toContain("outside workspace");
+      expect(out).toContain("binary skipped");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
