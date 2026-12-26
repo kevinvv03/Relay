@@ -70,6 +70,13 @@ function isRegularFile(filePath: string): boolean {
   }
 }
 
+export function zcodeModelHint(endpoint: string) {
+  const desktop = /\.app(?:\/Contents\/Resources\/glm\/zcode\.cjs)?\/?$/.test(endpoint.trim());
+  return desktop
+    ? "请打开 ZCode 的模型设置，添加并选择可用模型"
+    : "请在 ZCode 终端使用 /model 选择模型";
+}
+
 export function extractZcodeSessionId(output: string): string {
   const m = output.match(EXPLICIT_SESSION_LINE_RE);
   return m?.[1] && SAFE_ZCODE_SESSION_RE.test(m[1]) ? m[1] : "";
@@ -393,7 +400,7 @@ export function runZcodeTurn(opts: {
         });
       }
       if (stderr.includes("Select a model before sending a message")) {
-        return finish({ok:false,reply,error:"ZCode 尚未选择模型，请在宿主中使用 /model 选择已授权的模型。"});
+        return finish({ok:false,reply,error:"ZCode 尚未选择模型。"+zcodeModelHint(opts.endpoint)});
       }
       const errDetail = stderr.trim().split("\n").slice(-5).join("\n");
       return finish({

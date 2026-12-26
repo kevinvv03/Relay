@@ -1,10 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -74,16 +77,35 @@ export function prepareSidecar(dataDir: string, path: string) {
   checkDir(dir);
   const manifest = join(dir, "sidecar.json");
   const contents = JSON.stringify(spec, null, 2) + "\n";
-  if (existsSync(manifest)) {
-    if (
-      !lstatSync(manifest).isFile() ||
-      readFileSync(manifest, "utf8") !== contents
-    )
+  const checkExisting = () => {
+    const current = lstatSync(manifest, { throwIfNoEntry: false });
+    if (!current?.isFile() || readFileSync(manifest, "utf8") !== contents)
       throw new Error(
         "Sidecar 清单已变更，请先在 Antigravity 停用并核对 " + basename(dir),
       );
+  };
+  if (existsSync(manifest)) {
+    checkExisting();
   } else {
-    writeFileSync(manifest, contents, { flag: "wx", mode: 0o600 });
+    // A host watcher can open sidecar.json the moment it appears. Publish
+    // only a complete file and never replace another creator's manifest.
+    const staged = join(dir, ".manifest-" + randomUUID() + ".tmp");
+    const fd = openSync(staged, "wx", 0o600);
+    try {
+      try {
+        writeFileSync(fd, contents);
+      } finally {
+        closeSync(fd);
+      }
+      try {
+        linkSync(staged, manifest);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        checkExisting();
+      }
+    } finally {
+      unlinkSync(staged);
+    }
   }
   return {
     name,

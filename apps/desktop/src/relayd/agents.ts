@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +25,7 @@ import {
   probeZcodeCli,
   resolveZcodeInvocation,
   runZcodeTurn,
+  zcodeModelHint,
 } from "./nativeZcode.js";
 import {
   normalizeProviderBaseUrl,
@@ -581,20 +582,28 @@ export function removeAgent(dataDir: string, params: Data): Data {
 // the model. Do not put its raw output or local diagnostics in the database.
 async function verifyResponse(kind: string, endpoint: string) {
   const workspacePath = mkdtempSync(join(tmpdir(), "relay-probe-"));
-  const marker = "RELAY_" + randomUUID().slice(0, 8);
+  const marker = String(randomInt(100_000_000, 1_000_000_000));
+  // A cold desktop host loads its own system instructions before inference.
+  // Keep this budget below the IPC deadline, including the version probe.
+  const budget = 60_000;
   const options = {
     workspacePath, endpoint,
-    prompt: "Connection test. Do not use tools. Reply with exactly " + marker,
-    signal: AbortSignal.timeout(20000),
-    maxTimeoutMs: 20000,
+    prompt: "Connection test. Do not use tools. Reply only with this number, " +
+      "without any other text or formatting:\n\n" + marker,
+    signal: AbortSignal.timeout(budget),
+    maxTimeoutMs: budget,
   };
   try {
     const result = kind.startsWith("zcode_")
       ? await runZcodeTurn({ ...options, readOnly: true })
       : await runDeepseekTurn(options);
+    if (options.signal.aborted)
+      return { status: "error", detail: "模型测试超过 60 秒，请稍后重试" };
     if (result.ok && result.reply.trim() === marker)
       return { status: "available", detail: "已收到模型的测试回复" };
-    const detail = result.error?.startsWith("ZCode 尚未选择模型") ? "请在 ZCode 中使用 /model 选择模型"
+    if (result.ok && result.reply.trim())
+      return { status: "error", detail: "回复内容与测试要求不一致，请重试或检查所选模型" };
+    const detail = result.error?.startsWith("ZCode 尚未选择模型") ? zcodeModelHint(endpoint)
       : result.error?.startsWith("DeepSeek Harness 缺少模型凭据") ? "请在 DeepSeek Harness 中配置模型凭据"
       : "未收到预期回复，请在应用中检查模型、网络和授权";
     return { status: "error", detail };

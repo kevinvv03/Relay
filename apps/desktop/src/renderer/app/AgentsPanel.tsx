@@ -194,9 +194,6 @@ function formatDetectDetail(detail: string): string {
   if (/官方托管 App Server 已连接/.test(raw)) {
     return version ? `${version} · 运行中` : "运行中";
   }
-  if (/未验证登录状态/.test(raw)) {
-    return version ? `${version} · 未验证登录` : "未验证登录";
-  }
   if (raw.includes("Sidecar")) return raw;
   return version || raw.replace(/[()（）]/g, " ").replace(/\s+/g, " ").trim();
 }

@@ -1,5 +1,6 @@
 import { mkdirSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { saveAgent, testAgent, listAgents } from "./agents.js";
+import { closeDatabase, openDatabase } from "./db.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { vi, afterEach, describe, expect, it } from "vitest";
@@ -73,7 +74,9 @@ describe("ZCode and DeepSeek Harness adapters (hardened)", () => {
 if (process.argv.includes("--version")) console.log("1.2.3");
 else {
   const input = process.argv.join(" ") + require("node:fs").readFileSync(0, "utf8");
-  console.log(${valid} ? input.match(/RELAY_[a-f0-9]+/)?.[0] : "unexpected response");
+  const marker = input.match(/Reply only with this number,[^0-9]+([1-9][0-9]{8})(?![0-9])/)?.[1];
+  if (!marker) process.exit(2);
+  console.log(${valid} ? marker : "unexpected response " + marker);
 }
 `, { mode: 0o755 });
     write(true);
@@ -84,7 +87,30 @@ else {
     expect(listAgents(dir)[0]?.detail).toContain("测试回复");
     write(false);
     expect((await testAgent(dir, {id, verifyResponse:true})).status).toBe("error");
+    expect(listAgents(dir)[0]?.detail).toContain("回复内容与测试要求不一致");
     expect(listAgents(dir)[0]?.detail).not.toContain("unexpected response");
+  });
+
+  it("migrates version-only records without erasing previously verified responses", () => {
+    const dir = makeTmp();
+    const insert = openDatabase(dir).prepare(`INSERT INTO agent_connections
+      (id,name,kind,endpoint,model,status,detail,checked_at,created_at)
+      VALUES (?,?,?,'','','available',?,'','')`);
+    const kinds = ["zcode_cli", "zcode_desktop", "deepseek_cli", "deepseek_desktop"];
+    for (const kind of kinds) insert.run(kind, kind, kind, "1.2.3 · 已检测到（未验证登录状态）");
+    insert.run("verified", "live", "deepseek_cli", "已收到模型的测试回复");
+    closeDatabase(dir);
+    try {
+      const records = listAgents(dir);
+      for (const kind of kinds) {
+        expect(records.find(agent => agent.id === kind)).toMatchObject({
+          status: "detected", detail: "已检测到，尚未调用模型",
+        });
+      }
+      expect(records.find(agent => agent.id === "verified")?.status).toBe("available");
+    } finally {
+      closeDatabase(dir);
+    }
   });
 
   it("extracts session IDs only from explicit header lines, never prose", () => {
@@ -177,6 +203,48 @@ it("resolves a packaged provider without overriding the host configuration", () 
   expect(resolveZcodeInvocation(app)?.envExtra?.[key]).toBe(manifest);
   vi.stubEnv(key,"custom");
   expect(resolveZcodeInvocation(app)?.envExtra?.[key]).toBeUndefined();
+});
+
+it("keeps a cold model timeout distinct from an authentication problem", async () => {
+  const dir = makeTmp();
+  const endpoint = join(dir, "slow-host");
+  writeFileSync(endpoint, "#!/bin/sh\necho 1.2.3\n", {mode:0o755});
+  const {id} = await saveAgent(dir, {kind:"deepseek_cli", name:"Slow", endpoint});
+  const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+  try {
+    const result = await testAgent(dir, {id, verifyResponse:true});
+    expect(timer).toHaveBeenCalledWith(60_000);
+    expect(result.status).toBe("error");
+    expect(result.detail).toContain("超过 60 秒");
+    expect(result.detail).not.toMatch(/登录|凭据|授权/);
+  } finally {
+    timer.mockRestore();
+  }
+});
+
+it("directs desktop users to model settings without assuming an installed terminal UI", async () => {
+  const dir = makeTmp();
+  const desktop = join(dir, "ZCode.app");
+  const resources = join(desktop, "Contents", "Resources", "glm");
+  mkdirSync(resources, {recursive:true});
+  const script = join(resources, "zcode.cjs");
+  const failure = `#!/usr/bin/env node
+if (process.argv.includes("--version")) console.log("0.18.4");
+else { console.error("Select a model before sending a message (private-diagnostic)"); process.exitCode = 1; }
+`;
+  const terminal = join(dir, "standalone");
+  writeFileSync(terminal, failure, {mode:0o755});
+  writeFileSync(script, failure);
+  for (const [kind,endpoint,hint] of [
+    ["zcode_desktop",desktop,"模型设置"],["zcode_cli",terminal,"/model"],
+  ] as const) {
+    const {id}=await saveAgent(dir, {kind, name:kind, endpoint});
+    const result=await testAgent(dir,{id,verifyResponse:true});
+    expect(result.status).toBe("error");
+    expect(result.detail).toContain(hint);
+    expect(result.detail).not.toContain("private-diagnostic");
+    if (kind==="zcode_desktop") expect(result.detail).not.toContain("/model");
+  }
 });
 
 it("distinguishes setup failures from missing executables without echoing diagnostics", async () => {
