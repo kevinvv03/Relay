@@ -1,3 +1,4 @@
+import { assertSafeHttpUrl } from "../net/safeFetch.js";
 import {
   buildAnthropicMessagesUrl,
   buildChatCompletionsUrl,
@@ -184,6 +185,15 @@ export async function callOpenAiCompatibleStream(
   const idleTimeoutMs = opts.idleTimeoutMs ?? 90_000;
   const maxRetries = opts.maxRetries ?? 2;
   const url = buildChatCompletionsUrl(opts.endpoint);
+  try {
+    assertSafeHttpUrl(url, { allowLocalhost: true });
+  } catch (err) {
+    return {
+      ok: false,
+      reply: "",
+      error: err instanceof Error ? err.message : "不安全的端点地址",
+    };
+  }
   const messages = buildMessages(opts);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -393,6 +403,15 @@ export async function callAnthropicMessagesStream(
   const idleTimeoutMs = opts.idleTimeoutMs ?? 90_000;
   const maxRetries = opts.maxRetries ?? 2;
   const url = buildAnthropicMessagesUrl(opts.endpoint);
+  try {
+    assertSafeHttpUrl(url, { allowLocalhost: true });
+  } catch (err) {
+    return {
+      ok: false,
+      reply: "",
+      error: err instanceof Error ? err.message : "不安全的端点地址",
+    };
+  }
   const allMessages = buildMessages(opts);
   const systemText = allMessages
     .filter((m) => m.role === "system")
@@ -591,6 +610,15 @@ export async function fetchProviderModels(opts: {
 }): Promise<{ ok: boolean; models: string[]; status?: number; error: string }> {
   const protocol = opts.protocol ?? "openai_chat";
   const url = buildModelsUrl(opts.endpoint, protocol);
+  try {
+    assertSafeHttpUrl(url, { allowLocalhost: true });
+  } catch (err) {
+    return {
+      ok: false,
+      models: [],
+      error: err instanceof Error ? err.message : "不安全的端点地址",
+    };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 12_000);
   try {
