@@ -83,7 +83,14 @@ export function withTx<T>(dataDir: string, fn: (db: DatabaseSync) => T): T {
       db.exec("COMMIT");
       return result;
     } catch (err) {
-      db.exec("ROLLBACK");
+      // SQLite may already have rolled back the transaction (e.g. SQLITE_FULL).
+      if (db.isTransaction) {
+        try {
+          db.exec("ROLLBACK");
+        } catch (rollbackError) {
+          throw new AggregateError([err, rollbackError], String(err), { cause: rollbackError });
+        }
+      }
       throw err;
     }
   });
