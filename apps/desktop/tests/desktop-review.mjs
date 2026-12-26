@@ -171,6 +171,14 @@ try {
     await button("停止任务").first().click();
     await page.getByText(/已停止任务，保留/).first().waitFor();
     assert.equal(await page.getByText(/正在拆解任务/).count(), 0);
+    assert.ok(await page.locator(".review-card.approved").count() > 0);
+    slow = false;
+    await send("对话", "@代码评审者 Acknowledge the message");
+    const reply = page.locator(".chat-row.agent .role-response").last();
+    await reply.getByText("Checked", {exact:true}).waitFor();
+    assert.equal(await reply.locator(".review-badge").count(), 0);
+    await reply.getByText("查看原始输出").click();
+    await reply.locator("pre").filter({hasText:"approved"}).waitFor();
   } finally {
     server.closeAllConnections();
     server.close();

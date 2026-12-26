@@ -34,7 +34,7 @@ import {
   formatQuotePrefix,
   formatTime,
   parseReplyQuote,
-  parseVerdictMessage,
+  messageVerdict,
   shouldCollapseMessage,
   shouldShowDateDivider,
   type ChatArtifact,
@@ -809,10 +809,7 @@ export function GroupChat({
                   member?.roleName || roleLabels[msg.role] || msg.role;
                 const quote = parseReplyQuote(msg.content);
                 const displayBody = quote ? quote.body : msg.content;
-                const parsedVerdict =
-                  msg.senderKind === "agent"
-                    ? parseVerdictMessage(displayBody, Boolean(msg.verdict))
-                    : null;
+                const parsedVerdict = messageVerdict(msg, displayBody);
                 const artifacts = extractMessageArtifacts(msg);
                 const longDoc = artifacts.find((a) => a.kind === "markdown");
                 const diffArt = artifacts.find((a) => a.kind === "diff");

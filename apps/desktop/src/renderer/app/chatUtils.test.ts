@@ -4,6 +4,8 @@ import {
   collectArtifacts,
   formatBytes,
   formatQuotePrefix,
+  formatMessageSnippet,
+  messageVerdict,
   parseReplyQuote,
   parseVerdictMessage,
   shouldCollapseMessage,
@@ -101,5 +103,31 @@ describe("chatUtils", () => {
   it("deterministically binds avatars to memberId and group themes to groupId", () => {
     expect(resolveMemberAvatar("mem-alice").src).toBe(resolveMemberAvatar("mem-alice").src);
     expect(resolveGroupAvatarTheme("grp-1")).toEqual(resolveGroupAvatarTheme("grp-1"));
+  });
+
+  it("distinguishes an ordinary role reply from an independent review in both previews", () => {
+    const content = 'ACK\n```json\n{"verdict":"approved","blocking":[],"summary":"Checked"}\n```';
+    const reply = makeMsg({ content, verdict: "approved", role: "code_reviewer" });
+    for (const mode of ["chat", "team"] as const) {
+      expect(messageVerdict({ ...reply, mode })?.independent).toBe(false);
+      expect(formatMessageSnippet({ ...reply, mode })).toBe("ACK");
+    }
+    for (const mode of ["repair_review", "review_once"] as const) {
+      expect(messageVerdict({ ...reply, mode })?.independent).toBe(true);
+      expect(formatMessageSnippet({ ...reply, mode })).toBe("审查通过：Checked");
+    }
+  });
+
+  it("never promotes an example, a partial output or an overruled verdict to approval", () => {
+    const content = '{"verdict":"approved","summary":"Checked"}';
+    const reply = makeMsg({ mode: "repair_review", content, verdict: "approved" });
+    expect(parseVerdictMessage(content, false)).toBeNull();
+    for (const change of [
+      { senderKind: "user" }, { status: "running" }, { status: "cancelled" },
+      { verdict: "" }, { verdict: "needs_info" }, { verdict: "changes_required" },
+    ] as const) {
+      expect(messageVerdict({ ...reply, ...change })).toBeNull();
+      expect(formatMessageSnippet({ ...reply, ...change })).not.toContain("审查通过");
+    }
   });
 });

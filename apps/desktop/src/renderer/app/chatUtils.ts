@@ -79,6 +79,7 @@ export function parseVerdictMessage(
   content: string,
   hasMsgVerdict = false,
 ): ParsedVerdict | null {
+  if (!hasMsgVerdict) return null;
   // 1. Check standalone raw JSON object
   const direct = tryExtractVerdictObject(content);
   if (direct) {
@@ -90,13 +91,22 @@ export function parseVerdictMessage(
   const m = content.match(fenceRe);
   if (m && m[1]) {
     const parsed = tryExtractVerdictObject(m[1]);
-    if (parsed && (hasMsgVerdict || /"blocking"|"summary"|"verdict"/.test(m[1]))) {
+    if (parsed) {
       const prose = (content.slice(0, m.index) + content.slice((m.index ?? 0) + m[0].length))
         .trim();
       return { ...parsed, prose };
     }
   }
   return null;
+}
+
+// A role may append structured feedback even in an ordinary conversation.
+// Only a completed review with a matching persisted decision earns a badge.
+export function messageVerdict(msg: GroupMessage, body = msg.content) {
+  if (msg.senderKind !== "agent" || msg.status !== "succeeded" || !msg.verdict) return null;
+  const parsed = parseVerdictMessage(body, true);
+  if (!parsed || parsed.verdict !== msg.verdict) return null;
+  return { ...parsed, independent: msg.mode === "review_once" || msg.mode === "repair_review" };
 }
 
 export interface ReplyQuote {
@@ -173,7 +183,7 @@ export function extractMessageArtifacts(
   const headingCount = (msg.content.match(/^#{1,3}\s+/gm) || []).length;
   const isLongMarkdown =
     msg.senderKind === "agent" &&
-    !parseVerdictMessage(msg.content, Boolean(msg.verdict)) &&
+    !messageVerdict(msg) &&
     (msg.content.length > 900 || (headingCount >= 2 && msg.content.length > 500));
 
   if (isLongMarkdown) {
@@ -282,8 +292,10 @@ export function shouldCollapseMessage(prev?: GroupMessage, curr?: GroupMessage):
 }
 
 export function formatMessageSnippet(msg: GroupMessage): string {
-  const verdict = parseVerdictMessage(msg.content, Boolean(msg.verdict));
-  if (verdict) {
+  const quote = parseReplyQuote(msg.content);
+  const body = quote ? quote.body : msg.content;
+  const verdict = messageVerdict(msg, body);
+  if (verdict?.independent) {
     const label =
       verdict.verdict === "approved"
         ? "审查通过"
@@ -292,8 +304,7 @@ export function formatMessageSnippet(msg: GroupMessage): string {
           : "待补充";
     return verdict.summary ? `${label}：${verdict.summary}` : label;
   }
-  const quote = parseReplyQuote(msg.content);
-  const raw = quote ? quote.body : msg.content;
+  const raw = verdict ? verdict.prose || verdict.summary || "角色回复" : body;
   return raw.replace(/[#*`>]/g, "").replace(/\s+/g, " ").trim().slice(0, 48);
 }
 
