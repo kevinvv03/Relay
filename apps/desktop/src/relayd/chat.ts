@@ -1,3 +1,4 @@
+import { deliverCodexMessage } from "./codexQueue.js";
 import { availableRoot, releaseWriter, reserveWriter } from "./workspaceWriters.js";
 import { createRunWorktree } from "./worktree.js";
 import { assertVersion, baseline, contentMap, reconcileFindings, reviewSchema, type Finding, resolvedAll, selectSections, snapshot, type ReviewSnapshot } from "./reviewEvidence.js";
@@ -1126,6 +1127,25 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
     const existingThreadId = opts.ephemeral
       ? ""
       : String(opts.member.sessionId ?? "").trim();
+    if (point.desktopThread) {
+      const result = await deliverCodexMessage({
+        socketPath: sock, threadId: point.desktopThread, messageId: opts.runId,
+        onDelta: opts.onDelta,
+        workspace: opts.workspacePath, text: opts.prompt, signal: opts.ctx.controller.signal,
+        timeoutMs: DEFAULT_MAX_TIMEOUT_MS,
+        beforeSend: () => {
+          const current = getRun(opts.dataDir, opts.runId);
+          if (current?.state !== "running" || current.mode !== "chat" || opts.ctx.paused)
+            throw Error("本次原生发送已失效");
+          const group = getGroup(opts.dataDir, { id: current.groupId });
+          assertBinding(opts.dataDir, group, point);
+          const target = (group.members as Data[]).find(m => m.id === opts.member.id);
+          if (target?.sessionId !== point.desktopThread) throw Error("Codex 原会话已变化");
+        },
+      });
+      recordFinish(result);
+      return result;
+    }
     const res = await runCodexDesktopTurn({
       socketPath: sock,
       outputSchema:opts.structuredReview ? reviewSchema : undefined,
@@ -1152,7 +1172,10 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
       opts.member.sessionId = res.threadId;
       updateMemberSession(opts.dataDir, String(opts.member.id), res.threadId, point.revision);
     }
-    return { ...recordFinish({ ok: res.ok, reply: res.reply, error: res.error }),
+    const error = !opts.ephemeral && existingThreadId && /already has an active writer/i.test(res.error)
+      ? "Codex 桌面正在使用此会话。可单独 @ 该成员，选择「发到原会话」，或在桌面释放会话后重试。"
+      : res.error;
+    return { ...recordFinish({ ok: res.ok, reply: res.reply, error }),
       unconfirmed: res.unconfirmed };
   }
   if (kind === "antigravity_desktop") {
@@ -1433,6 +1456,7 @@ interface Checkpoint {
   confirmOnRestart?: boolean;
   needsDesktop?: boolean;
   remoteReadOnly?: boolean;
+  desktopThread?: string;
   workspace?: string;
   base?: string;
   version?: ReviewSnapshot;
@@ -1577,7 +1601,7 @@ async function runPipeline(opts: {
         }
         updateRun(dataDir, runId, { activeMemberId: String(member.id) });
         const roleSpec = memberRoleSpec(dataDir, member);
-        const readOnly = point.remoteReadOnly || roleSpec.accessMode !== "workspace_write";
+        const readOnly = !point.desktopThread && (point.remoteReadOnly || roleSpec.accessMode !== "workspace_write");
         const msg = insertMessage(dataDir, {
           groupId,
           senderKind: "agent",
@@ -1598,7 +1622,7 @@ async function runPipeline(opts: {
           member,
           workspacePath,
           prompt: requirement,
-          systemPrompt: buildExecutionPrompt(roleSpec),
+          systemPrompt: point.desktopThread ? "" : buildExecutionPrompt(roleSpec),
           images,
           readOnly,
           ephemeral: Boolean(point.remoteReadOnly),
@@ -1625,7 +1649,7 @@ async function runPipeline(opts: {
         }
         const diff = readOnly ? "" : captureWorkspaceDiff(workspacePath);
         if (res.ok) {
-          const verdict = roleSpec.structuredVerdict
+          const verdict = !point.desktopThread && roleSpec.structuredVerdict
             ? parseReviewVerdict(res.reply).verdict
             : "";
           const violationWarning =
@@ -2535,6 +2559,7 @@ export function sendChat(dataDir: string, params: Data): Data {
     const command = params.commandId ? validText(params.commandId, 128).trim() : "";
     const fingerprint = createHash("sha256").update(JSON.stringify([
       params.content, params.body, params.mode, params.images, params.version, params.sections,
+      ...(params.desktopThread ? [params.desktopThread, params.desktopMember] : []),
     ])).digest("hex");
     if (command) {
       const prior = db.prepare("SELECT * FROM chat_commands WHERE group_id=? AND command_id=?")
@@ -2590,6 +2615,16 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   if (!members.length) throw new Error("请先配置群成员");
   let targets = parseMentions(typeof params.body === "string" ? params.body : content, members);
 
+  const desktopThread = params.desktopThread;
+  if (desktopThread !== undefined) {
+    const target = targets[0];
+    if (typeof desktopThread !== "string" || !desktopThread || mode !== "chat" ||
+        typeof params._remoteWrite === "boolean" || !group.workspacePath ||
+        !params.commandId || images.length || rawContent !== params.body || targets.length !== 1 ||
+        target.agentKind !== "codex_desktop" || target.sessionId !== desktopThread ||
+        target.id !== params.desktopMember) throw Error("原会话仅支持本机单独 @ 已绑定的 Codex 成员发送纯文本");
+  }
+
   const userMsg = insertMessage(dataDir, {
     groupId,
     senderKind: "user",
@@ -2644,7 +2679,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
       )
       .get(groupId) as { id?: string } | undefined;
     if (params._remoteWrite !== false && (mode === "chat" || mode === "team") &&
-        (mode === "team" ? members : targets).some(m => memberRoleSpec(dataDir, m).accessMode === "workspace_write")) {
+        (desktopThread || (mode === "team" ? members : targets).some(m => memberRoleSpec(dataDir, m).accessMode === "workspace_write"))) {
       availableRoot(db, String(group.workspacePath ?? ""));
     }
     if (busy?.id) {
@@ -2661,7 +2696,8 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
 
   const point: Checkpoint = {
     binding: binding(dataDir, group), pendingEpoch: 1,
-    confirmOnRestart: typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
+    desktopThread,
+    confirmOnRestart: Boolean(desktopThread) || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
       withDb(dataDir, db => Boolean(db.prepare(`SELECT 1 FROM group_members m
         JOIN agent_connections a ON a.id=m.agent_id WHERE m.group_id=? AND a.has_secret=1`).get(groupId))),
     remoteReadOnly: params._remoteWrite === false,
@@ -2680,6 +2716,8 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
       point.base = baseline(String(group.workspacePath ?? ""));
     }
   }
+  if (desktopThread) insertMessage(dataDir, {groupId, runId, senderKind: "system", mode,
+    content: "已选择发送至 Codex 原会话。本条使用桌面权限，回复仅作聊天记录。"});
   persistCheckpoint(dataDir, runId, point);
   schedule(() => startPrepared(dataDir, runId, secrets, false));
   return {

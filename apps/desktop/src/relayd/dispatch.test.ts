@@ -407,3 +407,23 @@ it.each([true, false])("requires the matching terminal event after a Codex inter
     vi.useRealTimers();
   }
 });
+
+it("scopes desktop delivery to a single local message and deduplicates the command", async () => {
+  const t = fixture();
+  t.db.prepare("UPDATE group_members SET session_id='bound' WHERE agent_id='r'").run();
+  const member = t.db.prepare("SELECT id FROM group_members WHERE agent_id='r'").get();
+  const req = {mode:"chat", commandId:"cmd", body:"@Review hello", content:"@Review hello",
+    desktopThread:"bound",desktopMember:member!.id};
+  for (const change of [{_remoteWrite:true},{_remoteWrite:false},{mode:"review_once"},
+    {desktopThread:"wrong"},{desktopMember:"other"},{mode:"repair_review"},
+    {body:"@Dev @Review hello",content:"@Dev @Review hello"},{content:"quoted"}])
+    expect(()=>t.send({...req,...change})).toThrow(/原会话/);
+  const connect = vi.spyOn(codex.CodexWsClient,"connect").mockRejectedValue(new Error("offline"));
+  const run = t.send(req);
+  expect(t.send(req).id).toBe(run.id);
+  expect(()=>t.send({...req,desktopThread:undefined})).toThrow(/标识/);
+  expect((await t.idle()).state).toBe("failed");
+  expect(connect).toHaveBeenCalledOnce();
+  expect(t.turn).not.toHaveBeenCalled();
+  expect(t.db.prepare("SELECT * FROM workspace_writers").all()).toHaveLength(0);
+});
