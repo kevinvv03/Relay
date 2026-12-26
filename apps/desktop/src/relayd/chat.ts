@@ -1,3 +1,4 @@
+import { availableRoot, releaseWriter, reserveWriter } from "./workspaceWriters.js";
 import { createRunWorktree } from "./worktree.js";
 import { assertVersion, baseline, contentMap, reconcileFindings, reviewSchema, type Finding, resolvedAll, selectSections, snapshot, type ReviewSnapshot } from "./reviewEvidence.js";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -89,6 +90,9 @@ const activeRuns = new Map<string, ActiveRunCtx>();
 
 export function ensureChatTables(db: DatabaseSync): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS workspace_writers (
+      run_id TEXT PRIMARY KEY, root TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS chat_commands (
       group_id TEXT NOT NULL, command_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
       receipt TEXT NOT NULL, PRIMARY KEY (group_id, command_id)
@@ -881,26 +885,19 @@ function spawnCollected(
     let stdout = "";
     let stderr = "";
     let settled = false;
+    let termination = "";
     const maxTimeoutMs = opts.maxTimeoutMs ?? Math.max(opts.timeoutMs * 5, DEFAULT_MAX_TIMEOUT_MS);
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     const maxTimer = setTimeout(() => {
+      termination = `执行超过总时长上限（${Math.round(maxTimeoutMs / 60000)} 分钟）`;
       if (ctx.proc) killProcessGroup(ctx.proc);
-      finish({
-        ok: false,
-        reply: "",
-        error: `执行超过总时长上限（${Math.round(maxTimeoutMs / 60000)} 分钟）`,
-      });
     }, maxTimeoutMs);
     const resetIdleTimer = () => {
       if (settled) return;
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
+        termination = `执行空闲超时（连续 ${Math.round(opts.timeoutMs / 1000)} 秒无输出）`;
         if (ctx.proc) killProcessGroup(ctx.proc);
-        finish({
-          ok: false,
-          reply: "",
-          error: `执行空闲超时（连续 ${Math.round(opts.timeoutMs / 1000)} 秒无输出）`,
-        });
       }, opts.timeoutMs);
     };
     const finish = (res: { ok: boolean; reply: string; error: string }) => {
@@ -921,6 +918,7 @@ function spawnCollected(
     };
 
     let proc: ChildProcess;
+    const onAbort = () => killProcessGroup(proc);
     try {
       proc = spawn(binary, args, {
         cwd: opts.cwd,
@@ -938,15 +936,8 @@ function spawnCollected(
     }
     ctx.proc = proc;
 
-    const onAbort = () => {
-      killProcessGroup(proc);
-      finish({ ok: false, reply: "", error: "任务已被用户终止" });
-    };
-    if (ctx.controller.signal.aborted) {
-      onAbort();
-      return;
-    }
-    ctx.controller.signal.addEventListener("abort", onAbort, { once: true });
+    if (ctx.controller.signal.aborted) onAbort();
+    else ctx.controller.signal.addEventListener("abort", onAbort, { once: true });
 
     resetIdleTimer();
 
@@ -969,6 +960,10 @@ function spawnCollected(
       });
     });
     proc.on("close", (code) => {
+      if (termination) {
+        finish({ ok: false, reply: "", error: termination });
+        return;
+      }
       if (ctx.controller.signal.aborted) {
         finish({ ok: false, reply: "", error: "任务已被用户终止" });
         return;
@@ -1034,7 +1029,7 @@ export function codexArguments(opts: {
   return args;
 }
 
-async function executeMember(opts: {
+interface MemberCall {
   dataDir: string;
   runId: string;
   ctx: ActiveRunCtx;
@@ -1048,11 +1043,26 @@ async function executeMember(opts: {
   structuredReview?:boolean;
   secrets: Record<string, string>;
   onDelta?: (text: string) => void;
-}): Promise<{ ok: boolean; reply: string; error: string }> {
+}
+
+async function executeMember(opts: MemberCall) {
   const point = readCheckpoint(opts.dataDir, opts.runId);
   const current = getRun(opts.dataDir, opts.runId);
   if (!current || opts.ctx.controller.signal.aborted) throw new Error("任务已失效");
   assertBinding(opts.dataDir, getGroup(opts.dataDir, { id: current.groupId }), point);
+  if (opts.readOnly) return invokeMember(opts, point);
+  const root = reserveWriter(opts.dataDir, opts.runId, opts.workspacePath);
+  // A transport exception cannot prove that the host has stopped writing.
+  const result = await invokeMember({ ...opts, workspacePath: opts.workspacePath ? root : "" }, point);
+  if (!result.unconfirmed) releaseWriter(opts.dataDir, opts.runId);
+  else if (!opts.ctx.controller.signal.aborted) throw new Error("宿主未确认结束，请核对写入结果");
+  return opts.ctx.controller.signal.aborted
+    ? { ok: false, reply: "", error: "任务已终止" } : result;
+}
+
+async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
+  ok: boolean; reply: string; error: string; unconfirmed?: boolean;
+}> {
   const agent = loadAgentForMember(opts.dataDir, String(opts.member.agentId));
   const kind = String(agent.kind);
   if (opts.readOnly && !["codex_desktop","codex_cli","openai_compat"].includes(kind)) {
@@ -1133,7 +1143,8 @@ async function executeMember(opts: {
       opts.member.sessionId = res.threadId;
       updateMemberSession(opts.dataDir, String(opts.member.id), res.threadId, point.revision);
     }
-    return recordFinish({ ok: res.ok, reply: res.reply, error: res.error });
+    return { ...recordFinish({ ok: res.ok, reply: res.reply, error: res.error }),
+      unconfirmed: res.unconfirmed };
   }
   if (kind === "antigravity_desktop") {
     const sessionId = opts.ephemeral
@@ -1170,7 +1181,8 @@ async function executeMember(opts: {
           }
         },
       });
-      return recordFinish({ ok: res.ok, reply: res.reply, error: res.error });
+      return { ...recordFinish({ ok: res.ok, reply: res.reply, error: res.error }),
+        unconfirmed: !res.ok && Boolean(opts.ctx.agSession) };
     } finally {
       opts.ctx.agSession = undefined;
     }
@@ -1353,7 +1365,8 @@ async function executeMember(opts: {
       opts.member.sessionId = res.sessionId;
       updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId, point.revision);
     }
-    return recordFinish({ ok: res.ok, reply: res.reply, error: res.error });
+    return { ...recordFinish({ ok: res.ok, reply: res.reply, error: res.error }),
+      unconfirmed: !res.ok && Boolean(res.sessionId) };
   }
   const apiRes = await callOpenAiCompatibleStream({
     endpoint: String(agent.endpoint),
@@ -2460,8 +2473,14 @@ export function getChatState(dataDir: string, params: Data): Data {
           )
           .all(runRow.id) as unknown as RunStepRow[])
       : [];
+    const writer = db.prepare(`SELECT w.run_id, w.root FROM workspace_writers w
+      JOIN group_runs g ON g.id=w.run_id WHERE g.group_id=? AND g.state IN ('stopped','failed')
+      LIMIT 1`).get(groupId);
     return {
       group,
+      pendingWriter: writer ? {
+        runId: writer.run_id, root: writer.root, settling: activeRuns.has(String(writer.run_id)),
+      } : null,
       messages: msgRows.map(rowToMessage),
       hasOlder: !after && more,
       activeRun: runRow
@@ -2589,6 +2608,10 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
         "SELECT id FROM group_runs WHERE group_id = ? AND state IN ('running', 'paused') LIMIT 1",
       )
       .get(groupId) as { id?: string } | undefined;
+    if (params._remoteWrite !== false && (mode === "chat" || mode === "team") &&
+        (mode === "team" ? members : targets).some(m => memberRoleSpec(dataDir, m).accessMode === "workspace_write")) {
+      availableRoot(db, String(group.workspacePath ?? ""));
+    }
     if (busy?.id) {
       throw new Error("当前群组已有运行中的任务，请等待完成或先停止后再发送");
     }
@@ -2897,6 +2920,19 @@ export function chatDispatch(dataDir: string, method: string, params: Data): Dat
   if (method === "chat.owner") return { groupId: getRun(dataDir, validText(params.runId, 128))?.groupId };
   if (method === "chat.state") return getChatState(dataDir, params);
   if (method === "chat.send") return sendChat(dataDir, params);
+  if (method === "chat.reconcile") {
+    const runId = validText(params.runId, 128);
+    const run = getRun(dataDir, runId);
+    if (typeof params._remoteWrite === "boolean" || !run || run.groupId !== params.groupId ||
+        activeRuns.has(runId) || !["failed", "stopped"].includes(String(run.state)))
+      throw new Error("请先在桌面核对已结束的写入任务");
+    return withTx(dataDir, () => {
+      releaseWriter(dataDir, runId);
+      insertMessage(dataDir, { groupId: String(run.groupId), runId, senderKind: "system",
+        content: "已人工核对宿主和文件，解除写入限制。" });
+      return { ok: true };
+    });
+  }
   if (method === "chat.stop") return stopRun(dataDir, params);
   if (method === "chat.pause") return pauseRun(dataDir, params);
   if (method === "chat.resume") return resumeRun(dataDir, params);
