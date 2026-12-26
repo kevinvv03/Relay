@@ -346,14 +346,18 @@ function connect() {
       if (id && !raw.apiKey) {
         const secret = loadSecret(id);
         if (secret) {
-          if (method === "agent.fetchModels" && typeof raw.endpoint === "string" && raw.endpoint.trim()) {
+          if (
+            (method === "agent.fetchModels" || method === "agent.test") &&
+            typeof raw.endpoint === "string" &&
+            raw.endpoint.trim()
+          ) {
             const listRes = (await callBackend("agent.list", {}, 10000)) as {
               agents?: Array<{ id?: string; endpoint?: string }>;
             };
             const existing = (listRes.agents ?? []).find((a) => a.id === id);
             const norm = (u: string) => u.trim().replace(/\/+$/, "");
             if (!existing || norm(existing.endpoint ?? "") !== norm(raw.endpoint)) {
-              throw new Error("修改端点地址后请重新填写 API Key 再拉取模型");
+              throw new Error("修改端点地址后请重新填写 API Key 再测试或拉取模型");
             }
           }
           raw._secret = secret;
