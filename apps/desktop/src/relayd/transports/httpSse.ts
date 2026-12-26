@@ -192,12 +192,22 @@ export async function callOpenAiCompatibleStream(
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const controller = new AbortController();
+    let timedOut = false;
+    let emittedDelta = false;
+    let partialReply = "";
+    let partialReasoning = "";
     const onParentAbort = () => controller.abort();
     opts.signal.addEventListener("abort", onParentAbort, { once: true });
-    let timer = setTimeout(() => controller.abort(), idleTimeoutMs);
+    let timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, idleTimeoutMs);
     const bumpTimer = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => controller.abort(), idleTimeoutMs);
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, idleTimeoutMs);
     };
     try {
       const payload: Record<string, unknown> = {
@@ -284,6 +294,9 @@ export async function callOpenAiCompatibleStream(
                 changed = true;
               }
               if (changed) {
+                emittedDelta = true;
+                partialReply = full;
+                partialReasoning = reasoning;
                 opts.onDelta?.(full, reasoning);
               }
             } catch {
@@ -334,7 +347,28 @@ export async function callOpenAiCompatibleStream(
       };
     } catch (err) {
       if (opts.signal.aborted) {
-        return { ok: false, reply: "", error: "任务已被用户终止" };
+        return {
+          ok: false,
+          reply: partialReply.trim(),
+          reasoning: partialReasoning.trim() || undefined,
+          error: "任务已被用户终止",
+        };
+      }
+      if (timedOut) {
+        return {
+          ok: false,
+          reply: partialReply.trim(),
+          reasoning: partialReasoning.trim() || undefined,
+          error: "API 流式响应空闲超时",
+        };
+      }
+      if (emittedDelta) {
+        return {
+          ok: false,
+          reply: partialReply.trim(),
+          reasoning: partialReasoning.trim() || undefined,
+          error: `流式响应中断：${err instanceof Error ? err.message : String(err)}`,
+        };
       }
       if (attempt < maxRetries) {
         await sleepWithAbort(400 * 2 ** attempt, opts.signal);
@@ -375,12 +409,22 @@ export async function callAnthropicMessagesStream(
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const controller = new AbortController();
+    let timedOut = false;
+    let emittedDelta = false;
+    let partialReply = "";
+    let partialReasoning = "";
     const onParentAbort = () => controller.abort();
     opts.signal.addEventListener("abort", onParentAbort, { once: true });
-    let timer = setTimeout(() => controller.abort(), idleTimeoutMs);
+    let timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, idleTimeoutMs);
     const bumpTimer = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => controller.abort(), idleTimeoutMs);
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, idleTimeoutMs);
     };
     try {
       const payload: Record<string, unknown> = {
@@ -449,9 +493,13 @@ export async function callAnthropicMessagesStream(
               if (ev.type === "content_block_delta" && ev.delta) {
                 if (typeof ev.delta.thinking === "string" && ev.delta.thinking) {
                   reasoning += ev.delta.thinking;
+                  emittedDelta = true;
+                  partialReasoning = reasoning;
                   opts.onDelta?.(full, reasoning);
                 } else if (typeof ev.delta.text === "string" && ev.delta.text) {
                   full += ev.delta.text;
+                  emittedDelta = true;
+                  partialReply = full;
                   opts.onDelta?.(full, reasoning);
                 }
               }
@@ -495,7 +543,28 @@ export async function callAnthropicMessagesStream(
       };
     } catch (err) {
       if (opts.signal.aborted) {
-        return { ok: false, reply: "", error: "任务已被用户终止" };
+        return {
+          ok: false,
+          reply: partialReply.trim(),
+          reasoning: partialReasoning.trim() || undefined,
+          error: "任务已被用户终止",
+        };
+      }
+      if (timedOut) {
+        return {
+          ok: false,
+          reply: partialReply.trim(),
+          reasoning: partialReasoning.trim() || undefined,
+          error: "API 流式响应空闲超时",
+        };
+      }
+      if (emittedDelta) {
+        return {
+          ok: false,
+          reply: partialReply.trim(),
+          reasoning: partialReasoning.trim() || undefined,
+          error: `流式响应中断：${err instanceof Error ? err.message : String(err)}`,
+        };
       }
       if (attempt < maxRetries) {
         await sleepWithAbort(400 * 2 ** attempt, opts.signal);

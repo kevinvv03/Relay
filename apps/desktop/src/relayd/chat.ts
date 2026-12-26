@@ -738,9 +738,9 @@ function getRun(dataDir: string, runId: string): Data | null {
     ensureChatTables(db);
     const row = db
       .prepare(
-        `SELECT id, group_id, control_epoch, state, mode, requirement, round,
-                max_rounds, active_member_id, latest_diff, latest_verdict,
-                created_at, updated_at
+        `SELECT id, group_id, control_epoch, state, mode, pipeline_kind, requirement, round,
+                max_rounds, current_step, max_steps, active_member_id, latest_diff,
+                latest_verdict, artifacts_json, created_at, updated_at
          FROM group_runs WHERE id = ?`,
       )
       .get(runId) as RunRow | undefined;
@@ -1059,6 +1059,7 @@ async function executeMember(opts: {
       threadTitle: `Relay · ${String(opts.member.displayName ?? "成员")}`,
       threadId: existingThreadId,
       onThreadCreated: (newTid) => {
+        if (opts.ephemeral) return;
         opts.member.sessionId = newTid;
         updateMemberSession(opts.dataDir, String(opts.member.id), newTid);
       },
@@ -1074,7 +1075,9 @@ async function executeMember(opts: {
     return recordFinish({ ok: res.ok, reply: res.reply, error: res.error });
   }
   if (kind === "antigravity_desktop") {
-    const sessionId = String(opts.member.sessionId ?? "").trim();
+    const sessionId = opts.ephemeral
+      ? ""
+      : String(opts.member.sessionId ?? "").trim();
     // Upstream agentapi new-conversation cannot pass --workspace; allow
     // read-only/chat turns to reuse the host session with explicit path guidance,
     // while strictly enforcing workspace match for write turns.
@@ -1101,10 +1104,12 @@ async function executeMember(opts: {
         onDelta: opts.onDelta,
         onConversationCreated: (newSid) => {
           opts.ctx.agSession = { sessionId: newSid, promptText: fullPrompt };
-          updateMemberSession(opts.dataDir, String(opts.member.id), newSid);
+          if (!opts.ephemeral) {
+            updateMemberSession(opts.dataDir, String(opts.member.id), newSid);
+          }
         },
       });
-      return { ok: res.ok, reply: res.reply, error: res.error };
+      return recordFinish({ ok: res.ok, reply: res.reply, error: res.error });
     } finally {
       opts.ctx.agSession = undefined;
     }
@@ -1121,7 +1126,16 @@ async function executeMember(opts: {
     const runCodexOnce = async (resumeSessionId: string) => {
       const outputFile = join(tmpdir(), `relay-codex-${randomUUID()}.txt`);
       const args = resumeSessionId
-        ? ["exec", "resume", "--json", "--skip-git-repo-check", "-o", outputFile]
+        ? [
+            "exec",
+            "resume",
+            "--json",
+            "--sandbox",
+            opts.readOnly ? "read-only" : "workspace-write",
+            "--skip-git-repo-check",
+            "-o",
+            outputFile,
+          ]
         : [
             "exec",
             "--json",
@@ -1355,9 +1369,11 @@ async function executeMember(opts: {
     }
     return recordFinish({ ok: res.ok, reply: res.reply, error: res.error });
   }
-  return callOpenAiCompatibleStream({
+  const apiRes = await callOpenAiCompatibleStream({
     endpoint: String(agent.endpoint),
     model: String(agent.model),
+    protocol:
+      agent.protocol === "anthropic_messages" ? "anthropic_messages" : "openai_chat",
     apiKey: opts.secrets[String(agent.id)] ?? "",
     prompt: opts.prompt,
     systemPrompt: opts.systemPrompt,
@@ -1365,6 +1381,7 @@ async function executeMember(opts: {
     signal: opts.ctx.controller.signal,
     onDelta: opts.onDelta,
   });
+  return recordFinish(apiRes);
 }
 
 function memberRoleSpec(dataDir: string, member: Data): RoleSpec {
@@ -2397,6 +2414,14 @@ export function sendChat(dataDir: string, params: Data): Data {
         : 0;
   withTx(dataDir, (db) => {
     ensureChatTables(db);
+    const busy = db
+      .prepare(
+        "SELECT id FROM group_runs WHERE group_id = ? AND state = 'running' LIMIT 1",
+      )
+      .get(groupId) as { id?: string } | undefined;
+    if (busy?.id) {
+      throw new Error("当前群组已有运行中的任务，请等待完成或先停止后再发送");
+    }
     db.prepare(
       `INSERT INTO group_runs
        (id, group_id, control_epoch, state, mode, pipeline_kind, requirement, round, max_rounds,
@@ -2482,6 +2507,9 @@ export function pauseRun(dataDir: string, params: Data): Data {
   const runId = validText(params.runId, 128).trim();
   const run = getRun(dataDir, runId);
   if (!run) throw new Error("找不到该执行记录");
+  if (run.state !== "running") {
+    throw new Error("仅运行中的任务可以暂停");
+  }
   const ctx = activeRuns.get(runId);
   if (ctx) ctx.paused = true;
   updateRun(dataDir, runId, {
@@ -2561,6 +2589,13 @@ export function acceptRun(dataDir: string, params: Data): Data {
   if (!run) throw new Error("找不到该执行记录");
   if (run.state !== "awaiting_accept") {
     throw new Error("当前状态不可验收");
+  }
+  const verdict = String(run.latestVerdict ?? "");
+  if (
+    (verdict === "changes_required" || verdict === "needs_info") &&
+    params.force !== true
+  ) {
+    throw new Error("审查未通过（需修改或补充信息），请确认后显式强制验收");
   }
   updateRun(dataDir, runId, { state: "accepted", activeMemberId: "" });
   logInfo("chat.accept", { groupId: run.groupId, runId }, dataDir);
