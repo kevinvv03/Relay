@@ -82,7 +82,7 @@ it("keeps self-assessment in chat and out of independent review across a pause",
   expect(t.call("state").messages).toContainEqual(expect.objectContaining({ content: "SELF_ASSESSMENT" }));
 });
 
-it("routes a failed test once, requires fresh evidence and honors the round limit", async () => {
+it("routes a failed test once, requires fresh evidence and honors the round limit", { timeout: 20000 }, async () => {
   const t = fixture();
   const runId = t.send().id;
   const first = await t.idle();
@@ -99,9 +99,112 @@ it("routes a failed test once, requires fresh evidence and honors the round limi
   expect(() => t.call("accept", { runId, version: first.version })).toThrow();
   expect(() => t.call("accept", { runId, version: next.version })).toThrow();
   t.call("reviewControl", { ...fail, version: next.version, epoch: next.controlEpoch });
-  expect(t.state().state).toBe("awaiting_accept");
+  const third = await t.idle();
+  expect(third).toMatchObject({round: 3, maxRounds: 3});
+  t.call("reviewControl", { ...fail, version: third.version, epoch: third.controlEpoch });
+  const exhausted = t.state();
+  expect(exhausted).toMatchObject({state: "awaiting_accept", canExtend: true});
+  expect(t.turn).toHaveBeenCalledTimes(6);
+  expect(() => t.call("accept", { runId, version: third.version })).toThrow();
+  t.call("reviewControl", { runId, epoch: exhausted.controlEpoch, action: "extend", version: third.version });
+  expect((await t.idle()).round).toBe(4);
+  expect(t.turn.mock.calls[6][0].prompt).toContain(fail.detail);
+});
+
+const rejection = (blocking: string[], resolved: { id: string; evidence: string }[] = []) =>
+  ok(JSON.stringify({ verdict: "changes_required", blocking, resolved, summary: "review" }));
+
+function reviews(t: ReturnType<typeof fixture>, reports: ReturnType<typeof ok>[], same = false) {
+  let n = 0;
+  t.turn.mockImplementation(async o => {
+    if (o.readOnly) return reports[n++] ?? approved();
+    writeFileSync(join(o.workspacePath, "result.txt"), same ? "unchanged" : "revision " + n);
+    return ok("done");
+  });
+}
+
+it("spends the second retry only on the new finding and accepts the final verified version", { timeout: 20000 }, async () => {
+  const t = fixture();
+  reviews(t, [rejection(["old blocker"]), rejection(["new blocker"], [{ id: "B1", evidence: "line one" }]),
+    ok(JSON.stringify({ verdict: "approved", summary: "done", blocking: [], resolved: [{ id: "B2", evidence: "line two" }] }))]);
+  const runId = t.send().id;
+  const final = await t.idle();
+  expect(final).toMatchObject({ round: 3, maxRounds: 3, latestVerdict: "approved", canExtend: false });
+  expect(t.turn.mock.calls.map(([o]) => o.readOnly)).toEqual([false, true, false, true, false, true]);
+  expect(t.turn.mock.calls[4][0].prompt).toContain("new blocker");
+  expect(t.turn.mock.calls[4][0].prompt).not.toContain("old blocker");
+  t.call("reviewControl", { runId, epoch: final.controlEpoch, action: "test", status: "passed", detail: "verified", version: final.version });
+  t.call("accept", { runId, version: final.version });
+  expect(t.state().state).toBe("accepted");
+});
+
+it.each([
+  ["no progress", rejection(["same"]), "changes_required"],
+  ["missing previous finding", rejection(["different"]), "needs_info"],
+  ["empty evidence", rejection(["different"], [{ id: "B1", evidence: "  " }]), "needs_info"],
+  ["contradictory evidence", rejection(["same"], [{ id: "B1", evidence: "fixed" }]), "needs_info"],
+] as const)("halts without extending on %s", async (_, report, expected) => {
+  const t = fixture();
+  reviews(t, [rejection(["same"]), report], true);
+  const runId = t.send().id;
+  const final = await t.idle();
+  expect(final).toMatchObject({ latestVerdict: expected, canExtend: false });
+  expect(() => t.call("reviewControl", { runId, action: "extend", epoch: final.controlEpoch, version: final.version })).toThrow();
+  expect(() => t.call("accept", { runId, version: final.version })).toThrow();
   expect(t.turn).toHaveBeenCalledTimes(4);
-  expect(() => t.call("accept", { runId, version: next.version })).toThrow();
+});
+
+it("grants one additional repair only for the current authorized delivery", { timeout: 20000 }, async () => {
+  const t = fixture();
+  reviews(t, Array(4).fill(rejection(["unresolved"])));
+  const runId = t.send().id;
+  const atLimit = await t.idle();
+  expect(atLimit).toMatchObject({ round: 3, canExtend: true, maxSteps: 6 });
+  const more = { runId, epoch: atLimit.controlEpoch, action: "extend", version: atLimit.version };
+  for (const invalid of [{ version: "old" }, { epoch: 0 }, { _remoteWrite: true }])
+    expect(() => t.call("reviewControl", { ...more, ...invalid })).toThrow();
+  t.call("reviewControl", more);
+  const fourth = await t.idle();
+  expect(fourth).toMatchObject({ round: 4, maxRounds: 4, maxSteps: 8, canExtend: true });
+  expect(() => t.call("reviewControl", more)).toThrow();
+  writeFileSync(join(String(fourth.workspace), "result.txt"), "external edit");
+  expect(() => t.call("reviewControl", { ...more, epoch: fourth.controlEpoch, version: fourth.version })).toThrow();
+  expect(t.turn).toHaveBeenCalledTimes(8);
+});
+
+it("preserves a saved limit on resume and rejects a superseded grant", { timeout: 20000 }, async () => {
+  const t = fixture();
+  reviews(t, [rejection(["still blocked"]), rejection(["still blocked"])]);
+  const runId = t.send().id;
+  t.call("pause", { runId });
+  await expect.poll(() => t.state().version).toBeTruthy();
+  t.db.prepare("UPDATE group_runs SET max_rounds=2, max_steps=4 WHERE id=?").run(runId);
+  t.call("resume", { runId });
+  const older = await t.idle();
+  expect(older).toMatchObject({ round: 2, maxRounds: 2, canExtend: true });
+  expect(t.turn).toHaveBeenCalledTimes(4);
+  t.send();
+  await t.idle();
+  expect(() => t.call("reviewControl", {
+    runId, action: "extend", version: older.version, epoch: older.controlEpoch,
+  })).toThrow();
+  expect(t.turn).toHaveBeenCalledTimes(6);
+});
+
+it.each(["error", "not_run"])("stores %s without authorizing a write or acceptance", async status => {
+  const t = fixture();
+  const runId = t.send().id;
+  const first = await t.idle();
+  const record = { runId, action: "test", epoch: first.controlEpoch, version: first.version, status, detail: "runner offline" };
+  t.call("reviewControl", record);
+  const waiting = t.state();
+  expect(waiting).toMatchObject({ state: "awaiting_accept", test: { status, digest: first.version }, canExtend: false });
+  expect(() => t.call("accept", { runId, version: first.version })).toThrow();
+  expect(() => t.call("reviewControl", { ...record, status: "passed" })).toThrow();
+  expect(t.turn).toHaveBeenCalledTimes(2);
+  t.call("reviewControl", { ...record, epoch: waiting.controlEpoch, status: "passed", detail: "verified" });
+  t.call("accept", { runId, version: first.version });
+  expect(t.state().state).toBe("accepted");
 });
 
 it("never treats a test record as permission to write in review-only mode", async () => {
