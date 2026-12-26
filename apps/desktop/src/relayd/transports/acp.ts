@@ -304,6 +304,7 @@ export async function runAcpSession(
   let accumulated = "";
   let stderrTail = "";
   let timedOutReason = "";
+  let prompting = false;
   let capabilities: AcpCapabilities = { loadSession: false };
   let agentInfo: AcpAgentInfo | undefined;
   const unknownUpdates = new Set<string>();
@@ -373,7 +374,7 @@ export async function runAcpSession(
       proc.stdin,
       (method, params) => {
         resetIdleTimer();
-        if (method !== "session/update") return;
+        if (method !== "session/update" || !prompting || (params.sessionId && params.sessionId !== activeSessionId)) return;
         const update = params.update as
           | { sessionUpdate?: string; content?: { type?: string; text?: string } }
           | undefined;
@@ -469,14 +470,20 @@ export async function runAcpSession(
         };
       }
 
-      await rpc.request(
+      prompting = true;
+      const completion = await rpc.request(
         "session/prompt",
         {
           sessionId: activeSessionId,
           prompt: [{ type: "text", text: opts.prompt }],
         },
         maxMs,
-      );
+      ) as {stopReason?:string};
+      prompting = false;
+      if (!opts.signal.aborted && completion?.stopReason !== "end_turn") {
+        return {ok:false,reply:accumulated.trim(),error:"ACP 未完成："+(completion?.stopReason ?? "未知"),
+          sessionId:activeSessionId, capabilities, agentInfo, unknownUpdateTypes:Array.from(unknownUpdates)};
+      }
 
       if (opts.signal.aborted) {
         return {

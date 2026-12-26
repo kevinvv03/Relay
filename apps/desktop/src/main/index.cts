@@ -234,7 +234,7 @@ function connect() {
     if (offline) throw new Error("后台不可用，请重新打开 Relay");
     const id = ++next;
     const message = JSON.stringify({ jsonrpc: "2.0", id, method, params });
-    if (Buffer.byteLength(message) > 1024 * 1024)
+    if (Buffer.byteLength(message) > 17 * 1024 * 1024)
       throw new Error("请求内容过长");
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

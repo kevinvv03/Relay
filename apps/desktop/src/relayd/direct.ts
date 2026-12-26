@@ -229,7 +229,11 @@ export function updateDirectThread(dataDir: string, params: Data): Data {
       ? Math.max(1, Math.min(100, Math.floor(Number(params.contextLimit))))
       : existing.context_limit;
 
-  withDb(dataDir, (db) => {
+  withTx(dataDir, (db) => {
+    if (model !== existing.model || systemPrompt !== existing.system_prompt || contextLimit !== existing.context_limit) {
+      if (activeDirectControllers.has(id)) throw new Error("请等待当前回复完成");
+      db.prepare("DELETE FROM direct_bindings WHERE id=?").run(id);
+    }
     db.prepare(
       `UPDATE direct_threads
        SET title = ?, model = ?, system_prompt = ?, context_limit = ?, updated_at = ?
@@ -244,6 +248,7 @@ export function removeDirectThread(dataDir: string, params: Data): Data {
   activeDirectControllers.get(id)?.abort();
   activeDirectControllers.delete(id);
   withTx(dataDir, (db) => {
+    db.prepare("DELETE FROM direct_bindings WHERE id=?").run(id);
     db.prepare("DELETE FROM direct_messages WHERE thread_id = ?").run(id);
     db.prepare("DELETE FROM direct_threads WHERE id = ?").run(id);
   });
@@ -255,6 +260,7 @@ export function clearDirectThread(dataDir: string, params: Data): Data {
   activeDirectControllers.get(id)?.abort();
   activeDirectControllers.delete(id);
   withTx(dataDir, (db) => {
+    db.prepare("DELETE FROM direct_bindings WHERE id=?").run(id);
     db.prepare("DELETE FROM direct_messages WHERE thread_id = ?").run(id);
     db.prepare("UPDATE direct_threads SET last_message_at = '', updated_at = ? WHERE id = ?").run(
       nowIso(),
@@ -410,6 +416,10 @@ function startAssistantGeneration(
       let reasoning = "";
       let error = "";
 
+      const last = messages.at(-1);
+      const history = messages.filter(m=>m.role!=="system").map(m=>m.role+": "+m.content).join("\n");
+      if (last?.images?.length && !["openai_compat","codex_desktop"].includes(kind))
+        throw new Error("此连接不支持图片，请切换到 Codex 原生或多模态 API");
       if (kind === "openai_compat") {
         const protocol: ApiProtocol =
           thread.agent_protocol === "anthropic_messages"
@@ -429,22 +439,32 @@ function startAssistantGeneration(
         reasoning = res.reasoning ?? "";
         error = res.error;
       } else if (kind === "codex_desktop") {
-        const latestUser = messages.filter((m) => m.role === "user").pop()?.content ?? "";
+        const endpoint = thread.agent_endpoint || "";
+        const bound = withDb(dataDir, db=>db.prepare("SELECT session FROM direct_bindings WHERE id=? AND endpoint=?")
+          .get(threadId,endpoint)) as {session:string}|undefined;
+        const cwd = join(dataDir, "direct-sandbox",threadId);
+        mkdirSync(cwd,{recursive:true});
         const res = await runCodexDesktopTurn({
-          socketPath: thread.agent_endpoint || "",
-          workspacePath: process.cwd(),
-          prompt: latestUser,
+          socketPath: endpoint,
+          workspacePath: cwd,
+          prompt: bound || messages.filter(m=>m.role==="user").length===1 ? last?.content ?? "" : history,
+          threadId: bound?.session,
+          images: last?.images,
+          model, systemPrompt:thread.system_prompt,
           readOnly: true,
           ephemeral: false,
           threadTitle: thread.title,
           signal: controller.signal,
           onDelta: (t) => flushDelta(t, ""),
         });
+        if (res.ok && res.threadId && !controller.signal.aborted)
+          withDb(dataDir,db=>db.prepare("INSERT OR REPLACE INTO direct_bindings VALUES (?,?,?)")
+            .run(threadId,res.threadId,endpoint));
         ok = res.ok;
         reply = res.reply;
         error = res.error;
       } else if (kind === "antigravity_desktop") {
-        const latestUser = messages.filter((m) => m.role === "user").pop()?.content ?? "";
+        const latestUser = [thread.system_prompt,history].filter(Boolean).join("\n");
         const res = await runAntigravityDesktopTurn({
           dataDir,
           runId: assistantId,
