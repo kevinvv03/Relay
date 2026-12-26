@@ -11,8 +11,14 @@
 export const ROOM_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 export const MAX_FRAME_BYTES = 256 * 1024;
 export const MAX_CLIENTS_PER_ROOM = 7;
+export const MAX_MESSAGES_PER_SEC = 20;
 
 export type RelayRole = "host" | "client";
+
+export interface SocketAttachment {
+  role: RelayRole;
+  connectedAt: number;
+}
 
 export interface RelaySocketLike {
   send(data: string): void;
@@ -70,9 +76,37 @@ interface DurableObjectNamespaceLike {
   get(id: unknown): DurableObjectStubLike;
 }
 
+interface DurableObjectStorageLike {
+  get<T = unknown>(key: string): Promise<T | undefined>;
+  put(key: string, value: unknown): Promise<void>;
+}
+
 interface DurableObjectStateLike {
+  storage?: DurableObjectStorageLike;
   acceptWebSocket(ws: WebSocket, tags?: string[]): void;
   getWebSockets(tag?: string): WebSocket[];
+}
+
+interface HibernatableWebSocket extends WebSocket {
+  serializeAttachment?(value: unknown): void;
+  deserializeAttachment?(): unknown;
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function extractHostAuthToken(request: Request): string {
+  const proto = request.headers.get("Sec-WebSocket-Protocol") ?? "";
+  for (const part of proto.split(",")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith("auth.")) return trimmed.slice(5);
+  }
+  const url = new URL(request.url);
+  return url.searchParams.get("auth") ?? "";
 }
 
 export interface Env {
@@ -85,9 +119,23 @@ declare const WebSocketPair: {
 
 export class RelayRoom {
   private readonly ctx: DurableObjectStateLike;
+  private readonly rateWindows = new WeakMap<WebSocket, number[]>();
 
   constructor(ctx: DurableObjectStateLike) {
     this.ctx = ctx;
+  }
+
+  private checkRateLimit(ws: WebSocket): boolean {
+    const now = Date.now();
+    const prev = this.rateWindows.get(ws) ?? [];
+    const fresh = prev.filter((ts) => now - ts < 1_000);
+    if (fresh.length >= MAX_MESSAGES_PER_SEC) {
+      this.rateWindows.set(ws, fresh);
+      return false;
+    }
+    fresh.push(now);
+    this.rateWindows.set(ws, fresh);
+    return true;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -116,24 +164,49 @@ export class RelayRoom {
       });
     }
 
-    // Replace previous host socket cleanly on desktop reconnect.
     if (role === "host") {
-      for (const oldHost of existingHosts) {
-        try {
-          oldHost.close(1000, "Replaced by new host session");
-        } catch {
-          /* ignore */
+      const token = extractHostAuthToken(request);
+      const tokenHash = token ? await sha256Hex(token) : "";
+      const storedHash = await this.ctx.storage?.get<string>("hostTokenHash");
+      if (existingHosts.length > 0) {
+        if (!storedHash || !tokenHash || tokenHash !== storedHash) {
+          return new Response(JSON.stringify({ error: "Unauthorized host takeover denied" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          });
         }
+        for (const oldHost of existingHosts) {
+          try {
+            oldHost.close(1000, "Replaced by authenticated host session");
+          } catch {
+            /* ignore */
+          }
+        }
+      } else if (storedHash && tokenHash !== storedHash) {
+        return new Response(JSON.stringify({ error: "Invalid host token" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      } else if (!storedHash && tokenHash) {
+        await this.ctx.storage?.put("hostTokenHash", tokenHash);
       }
     }
 
     const pair = new WebSocketPair();
     const clientSide = pair[0];
-    const serverSide = pair[1];
+    const serverSide = pair[1] as HibernatableWebSocket;
+    serverSide.serializeAttachment?.({ role, connectedAt: Date.now() } satisfies SocketAttachment);
     this.ctx.acceptWebSocket(serverSide, [role]);
+
+    const responseHeaders = new Headers();
+    const requestedProto = request.headers.get("Sec-WebSocket-Protocol");
+    if (requestedProto?.split(",").some((p) => p.trim() === "relay-v1")) {
+      responseHeaders.set("Sec-WebSocket-Protocol", "relay-v1");
+    }
 
     return new Response(null, {
       status: 101,
+      headers: responseHeaders,
       webSocket: clientSide,
     } as ResponseInit & { webSocket: WebSocket });
   }
@@ -141,6 +214,10 @@ export class RelayRoom {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") {
       ws.close(1003, "Only UTF-8 JSON ciphertext frames are supported");
+      return;
+    }
+    if (!this.checkRateLimit(ws)) {
+      ws.close(1008, "Rate limit exceeded");
       return;
     }
     const isHost = this.ctx.getWebSockets("host").includes(ws);

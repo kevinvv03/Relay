@@ -143,8 +143,9 @@ export default function App() {
   }, [host, handleUnpair, notify]);
 
   const refreshActiveChat = useCallback(
-    async (groupId: string) => {
-      if (!host || pollInFlightRef.current) return;
+    async (groupId: string, force = false) => {
+      if (!host) return;
+      if (!force && pollInFlightRef.current) return;
       pollInFlightRef.current = true;
       const seq = ++pollSeqRef.current;
       try {
@@ -158,7 +159,9 @@ export default function App() {
           await handleUnpair("设备授权已撤销，请重新配对");
         }
       } finally {
-        pollInFlightRef.current = false;
+        if (seq === pollSeqRef.current) {
+          pollInFlightRef.current = false;
+        }
       }
     },
     [host, handleUnpair],
@@ -174,13 +177,15 @@ export default function App() {
     if (!host || !activeGroup || tab !== "remote") return;
     const gid = activeGroup.id;
     pollSeqRef.current += 1;
+    pollInFlightRef.current = false;
     setRemoteMessages([]);
     setActiveRun(null);
-    void refreshActiveChat(gid);
+    void refreshActiveChat(gid, true);
     const id = setInterval(() => void refreshActiveChat(gid), 1500);
     return () => {
       clearInterval(id);
       pollSeqRef.current += 1;
+      pollInFlightRef.current = false;
     };
   }, [host, activeGroup?.id, tab, refreshActiveChat]);
 
