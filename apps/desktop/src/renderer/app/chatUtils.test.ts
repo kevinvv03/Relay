@@ -92,6 +92,19 @@ describe("chatUtils", () => {
     expect(docArts.some((a) => a.kind === "markdown" && a.title === "消息去重方案.md")).toBe(true);
   });
 
+  it.each(["developer", "code_reviewer"])("keeps long %s evidence in the review timeline", role => {
+    const evidence = makeMsg({
+      mode: "repair_review", role, deliveryRound: 1, runId: "run",
+      content: "**B1**\n\n" + "result.txt line 1 explains this decision. ".repeat(25),
+    });
+    expect(extractMessageArtifacts(evidence)).toEqual([]);
+    expect(collectArtifacts([evidence])).toEqual([]);
+    expect(formatMessageSnippet(evidence)).toContain("result.txt");
+    const delivery = { ...evidence, diffText: "+++ b/result.txt\n+fixed\n" };
+    expect(extractMessageArtifacts(delivery).map(art => art.kind)).toEqual(["diff", "markdown"]);
+    expect(extractMessageArtifacts({ ...evidence, mode: "chat" })[0]?.kind).toBe("markdown");
+  });
+
   it("collapses consecutive messages from same member within 5 minutes", () => {
     const a = makeMsg({ id: "a", createdAt: "2026-12-24T10:20:00Z" });
     const b = makeMsg({ id: "b", createdAt: "2026-12-24T10:22:00Z" });

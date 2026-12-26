@@ -179,6 +179,10 @@ export function extractMessageArtifacts(
     });
   }
 
+  // A repair discussion without a patch carries the participants' evidence.
+  // Keep it readable inline and out of the list of delivered files.
+  if (msg.mode === "repair_review" && !msg.diffText?.trim()) return artifacts;
+
   // Long markdown deliverables (over 900 chars or >= 2 headings and over 500 chars)
   const headingCount = (msg.content.match(/^#{1,3}\s+/gm) || []).length;
   const isLongMarkdown =

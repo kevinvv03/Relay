@@ -221,6 +221,52 @@ it("keeps the same version on a substantiated withdrawal and still runs independ
   expect(() => t.call("accept",{runId,version:fresh.version})).toThrow("测试");
 });
 
+it("binds a withdrawal to its original version and only repairs the agreed finding", async () => {
+  const t = fixture();
+  let writes = 0;
+  let original = "";
+  t.turn.mockImplementation(async o => {
+    if (!o.readOnly) {
+      writes++;
+      if (writes === 2) {
+        expect(o.prompt).toContain("correct line one");
+        expect(o.prompt).not.toMatch(/obsolete rule|keep line two/);
+      }
+      writeFileSync(join(o.workspacePath, "result.txt"), "value " + writes);
+      return ok("done");
+    }
+    if (o.systemPrompt?.startsWith("阻塞项核验")) {
+      const {version} = JSON.parse(o.prompt.split("只输出 JSON，结构为 ").at(-1)!);
+      original = version;
+      const dev = o.systemPrompt.includes("你是开发者");
+      return ok(JSON.stringify({ version, items: dev ? [
+        {id:"B1", decision:"repair", evidence:"line one is missing", plan:"correct line one"},
+        {id:"B2", decision:"dispute", evidence:"line two meets the requirement", plan:"keep line two"},
+      ] : [
+        {id:"B1", decision:"accept", evidence:"confirmed missing line"},
+        {id:"B2", decision:"withdraw", evidence:"checked the current requirement"},
+      ] }));
+    }
+    if (writes === 1) return rejection(["missing line", "obsolete rule"]);
+    return ok(JSON.stringify({verdict:"approved", summary:"done", blocking:[],
+      resolved:[{id:"B1", evidence:"verified line one"}]}));
+  });
+  const runId = t.send().id;
+  const reviewed = await t.idle();
+  expect(writes).toBe(2);
+  expect(original).toBeTruthy();
+  expect(original).not.toBe(reviewed.version);
+  expect(reviewed.findings).toMatchObject([
+    {id:"B1", closed:{version:reviewed.version, evidence:"verified line one"}},
+    {id:"B2", closed:{version:original, evidence:"checked the current requirement"}},
+  ]);
+  expect(() => t.call("accept", {runId, version:reviewed.version})).toThrow("测试");
+  t.call("reviewControl", {runId, action:"test", epoch:reviewed.controlEpoch,
+    status:"passed", version:reviewed.version, detail:"verified both requirements"});
+  t.call("accept", {runId, version:reviewed.version});
+  expect(t.state().state).toBe("accepted");
+});
+
 it("rechecks the snapshot before a review agreement can authorize a write", async () => {
   const t = fixture();
   let writes=0;
