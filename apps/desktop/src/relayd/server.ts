@@ -1,4 +1,4 @@
-import { prepareSidecar } from "./antigravitySidecar.js";
+import { checkAntigravityScope } from "./nativeAntigravity.js";
 import { hostReview } from "./hostReview.js";
 import { randomUUID } from "node:crypto";
 import { getGroup } from "./groups.js";
@@ -63,7 +63,7 @@ export async function dispatch(
     if (method === "agent.prepareAntigravity") {
       if (!reviewKey || params._reviewKey !== reviewKey)
         throw new Error("只允许桌面端准备 Sidecar");
-      result = prepareSidecar(dataDir, String(params.workspacePath ?? ""));
+      result = await checkAntigravityScope(dataDir, String(params.workspacePath ?? ""), params.checkOnly === true);
     } else if (method.startsWith("review.")) {
       if (!["review.request","review.ack"].includes(method) && (!reviewKey || params._reviewKey !== reviewKey))
         throw new Error("只允许桌面端确认审查");

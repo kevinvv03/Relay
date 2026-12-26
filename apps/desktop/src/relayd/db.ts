@@ -262,6 +262,10 @@ export function ensureSchema(db: DatabaseSync): void {
     );
   }
 
+  // Older clients persisted version-only probes as successful connections.
+  db.exec(`UPDATE agent_connections SET status='detected', detail='已检测到，尚未调用模型'
+    WHERE status='available' AND kind IN ('zcode_cli','zcode_desktop','deepseek_cli','deepseek_desktop')
+    AND detail LIKE '%未验证登录状态%'`);
   const agentCols = getTableColumns(db, "agent_connections");
   if (!agentCols.has("protocol")) {
     db.exec(

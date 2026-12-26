@@ -252,7 +252,7 @@
 
   <rect x="682" y="758" width="200" height="62" rx="9" fill="#f7f8fa" stroke="#d4d4d8"/>
   <text x="696" y="778" class="box-t">OpenAI / Anthropic SSE</text>
-  <text x="696" y="794" class="small">官方与自定义中转 · 图片多模态</text>
+  <text x="696" y="794" class="small">官方与自定义 API · 图片多模态</text>
   <text x="696" y="809" class="small">reasoning_content 折叠</text>
 
   <rect x="896" y="758" width="296" height="62" rx="9" fill="#f0fdf4" stroke="#86efac"/>

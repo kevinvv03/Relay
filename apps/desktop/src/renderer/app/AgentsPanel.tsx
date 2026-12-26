@@ -1,5 +1,5 @@
 import { validProviderUrl } from "../../relayd/providerPresets";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   CheckCircle2,
   Cpu,
@@ -99,12 +99,12 @@ const FALLBACK_PRESETS: ProviderPreset[] = [
   },
   {
     id: "custom",
-    label: "自定义中转",
+    label: "自定义 API",
     protocol: "openai_chat",
     baseUrl: "https://",
     defaultModels: [],
     requiresKey: true,
-    hint: "New API / One API / 自建中转",
+    hint: "New API / One API / 自建服务",
   },
 ];
 
@@ -193,9 +193,6 @@ function formatDetectDetail(detail: string): string {
   }
   if (/官方托管 App Server 已连接/.test(raw)) {
     return version ? `${version} · 运行中` : "运行中";
-  }
-  if (/未验证登录状态/.test(raw)) {
-    return version ? `${version} · 未验证登录` : "未验证登录";
   }
   if (raw.includes("Sidecar")) return raw;
   return version || raw.replace(/[()（）]/g, " ").replace(/\s+/g, " ").trim();
@@ -341,14 +338,50 @@ export function AgentsPanel({
   };
 
   const [sidecarHint, setSidecarHint] = useState("");
+  const [pendingScope, setPendingScope] = useState<string | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const refreshDetection = useEffectEvent(onDetect);
+  useEffect(() => {
+    if (pendingScope === null || tab !== "detect") return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const until = Date.now() + 120_000;
+    const check = async () => {
+      try {
+        const result = await window.relay.prepareAntigravity(pendingScope, true);
+        if (cancelled) return;
+        if (result.ready) {
+          setPendingScope(null);
+          setSidecarHint(result.detail);
+          void refreshDetection();
+          return;
+        }
+      } catch {
+        if (cancelled) return;
+      }
+      if (Date.now() >= until) {
+        setPendingScope(null);
+        setSidecarHint("尚未连接。请在 Antigravity 核对授权后重新检测。");
+      } else timer = setTimeout(check, 2000);
+    };
+    timer = setTimeout(check, 1500);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [tab, pendingScope]);
+
   const prepareAntigravity = async (project: boolean) => {
+    setPreparing(true);
     try {
       const workspace = project ? await window.relay.pickWorkspace() : "";
       if (project && !workspace) return;
+      setPendingScope(null);
       const setup = await window.relay.prepareAntigravity(workspace);
       setSidecarHint(setup.detail);
+      if (setup.ready) void onDetect();
+      else setPendingScope(workspace);
     } catch (err) {
       setSidecarHint(String(err).replace(/^.*Error: /, ""));
+    } finally {
+      setPreparing(false);
     }
   };
 
@@ -460,7 +493,7 @@ export function AgentsPanel({
                   else setEndpoint("https://api.deepseek.com/v1");
                 }}
               >
-                <option value="openai_compat">API Key / 自定义中转</option>
+                <option value="openai_compat">API Key / 自定义 API</option>
                 <option value="codex_desktop">Codex</option>
                 <option value="codex_cli">Codex CLI</option>
                 <option value="antigravity_desktop">Antigravity</option>
@@ -503,7 +536,7 @@ export function AgentsPanel({
               <input
                 aria-label="连接名称"
                 value={name}
-                placeholder="例如：DeepSeek 官方 / 我的中转站"
+                placeholder="例如：DeepSeek 官方 / 我的 API"
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
@@ -642,10 +675,11 @@ export function AgentsPanel({
               const modelCount = agent.models?.length ?? (agent.model ? 1 : 0);
               const isApi = agent.kind === "openai_compat";
               const isAvailable = agent.status === "available";
-              const unverified = !isApi && /未验证登录/.test(agent.detail);
+              const responseTest = ["zcode_cli", "zcode_desktop", "deepseek_cli", "deepseek_desktop"].includes(agent.kind);
               const statusText =
+                agent.status === "detected" ? "已检测到" :
                 agent.status === "available"
-                  ? isApi ? "测试通过" : unverified ? "待验证登录" : "可用"
+                  ? isApi ? "测试通过" : responseTest ? "已响应" : "可用"
                   : agent.status === "needs_login"
                     ? "需登录"
                     : (agent.status === "unavailable" || agent.status === "error")
@@ -679,16 +713,17 @@ export function AgentsPanel({
                     <div className="detect-info">
                       <b>{displayName}</b>
                       {summary && <small>{summary}</small>}
-                      {agent.kind === "antigravity_desktop" && <small>{agent.detail}</small>}
+                      {(agent.kind === "antigravity_desktop" || responseTest) && <small title={agent.detail}>{agent.detail}</small>}
                     </div>
                   </div>
                   <div className="detect-col-status">
-                    <span className={`detect-dot ${isAvailable && !unverified ? "ok" : "off"}`} />
+                    <span className={`detect-dot ${isAvailable ? "ok" : "off"}`} />
                     <span>{statusText}</span>
                   </div>
                   <div className="detect-col-action">
-                    <button disabled={busy} onClick={() => void onTest(agent.id)}>
-                      测试
+                    <button disabled={busy} onClick={() => void onTest(agent.id)}
+                      title={responseTest ? "发送一条无项目内容的测试消息，会使用模型额度" : undefined}>
+                      {responseTest ? "验证对话" : "测试"}
                     </button>
                     <button
                       className="icon-trash-subtle"
@@ -713,23 +748,25 @@ export function AgentsPanel({
         );
         const canConfigure = (item: DetectedAgent) =>
           item.kind === "antigravity_desktop" && item.found;
+        const canAdd = (item: DetectedAgent) =>
+          item.status === "available" || item.status === "detected";
         const readyItems = detected.filter(
           (item) =>
             !agents.some((a) => a.kind === item.kind) &&
-            (item.status === "available" || canConfigure(item)),
+            (canAdd(item) || canConfigure(item)),
         );
         const missingItems = detected.filter(
           (item) =>
             !agents.some((a) => a.kind === item.kind) &&
-            item.status !== "available" && !canConfigure(item),
+            !canAdd(item) && !canConfigure(item),
         );
 
         const renderDetectRow = (item: DetectedAgent) => {
           const exists = agents.some((a) => a.kind === item.kind);
           const displayName = cleanAgentName(item.name);
           const shortDetail = formatDetectDetail(item.detail);
-          const isAvailable = item.status === "available";
-          const unverified = /未验证登录/.test(item.detail);
+          const isAvailable = canAdd(item);
+          const unverified = item.status === "detected";
           return (
             <div
               className={`detect-row ${!isAvailable && !exists ? "is-missing" : ""}`.trim()}
@@ -745,13 +782,12 @@ export function AgentsPanel({
                 <div className="detect-info">
                   <b>{displayName}</b>
                   {shortDetail && <small>{canConfigure(item)
-                    ? isAvailable ? "Sidecar 已连接" : "需要在 Automations 中启用"
-                    : shortDetail}</small>}
+                    ? item.detail : unverified ? "已找到程序，添加后可验证对话" : shortDetail}</small>}
                 </div>
               </div>
               <div className="detect-col-status">
                 <span className={`detect-dot ${isAvailable && !unverified ? "ok" : "off"}`} />
-                <span>{isAvailable ? unverified ? "待验证登录" : "可用" : canConfigure(item) ? "待启用" : "未安装"}</span>
+                <span>{isAvailable ? unverified ? "已检测到" : "可用" : canConfigure(item) ? "待启用" : item.found ? "未就绪" : "未安装"}</span>
               </div>
               <div className="detect-col-action">
                 {item.kind === "codex_desktop" &&
@@ -786,11 +822,11 @@ export function AgentsPanel({
                   {exists ? "已接入" : isAvailable ? "接入" : "未就绪"}
                 </button>}
               </div>
-              {canConfigure(item) && <div className="host-setup">
-                <p>按用途选择连接，然后到 Antigravity 的 Automations 启用。项目连接仅作用于所选目录，私聊需单独启用。</p>
+              {canConfigure(item) && !item.diagnostics?.lsAddressPresent && <div className="host-setup">
+                <p>首次连接由 Antigravity 管理权限。项目只授权所选目录，私聊不关联项目。请在 Automations 核对对应名称。</p>
                 <div className="actions">
-                  <button disabled={busy} onClick={() => void prepareAntigravity(true)}>设置项目连接</button>
-                  <button disabled={busy} onClick={() => void prepareAntigravity(false)}>设置私聊连接</button>
+                  <button disabled={busy || preparing} onClick={() => void prepareAntigravity(true)}>设置项目连接</button>
+                  <button disabled={busy || preparing || item.diagnostics?.directConnected} onClick={() => void prepareAntigravity(false)}>{item.diagnostics?.directConnected ? "私聊已连接" : "设置私聊连接"}</button>
                   <button disabled={detecting} onClick={openDetect}>重新检测应用</button>
                 </div>
                 {sidecarHint && <p role="status">{sidecarHint}</p>}
