@@ -2742,6 +2742,11 @@ dialog.modal::backdrop {
   min-width: 0;
 }
 
+.host-setup {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+.host-setup .actions { flex-wrap: wrap; justify-content: flex-start; }
 .detect-row.is-missing {
   opacity: 0.72;
 }
@@ -4107,7 +4112,15 @@ select:focus {
   padding-top: 6px;
 }
 
-.remote-qr-overlay {
+dialog.remote-qr-overlay {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: none;
+}
+dialog.remote-qr-overlay[open] {
   position: fixed;
   inset: 0;
   z-index: 90;

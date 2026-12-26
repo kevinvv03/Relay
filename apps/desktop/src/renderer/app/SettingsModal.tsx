@@ -113,7 +113,7 @@ export function SettingsModal({
     protocol?: ApiProtocol;
     models?: string[];
     apiKey?: string;
-  }) => Promise<void>;
+  }) => Promise<boolean | void>;
   onTestAgent: (id: string) => Promise<void>;
   onRemoveAgent: (id: string) => Promise<void>;
   onFetchModels?: (params: {

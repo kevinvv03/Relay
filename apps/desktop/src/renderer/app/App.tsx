@@ -676,7 +676,7 @@ export function App() {
               );
             })
           }
-          onSaveAgent={(params: {
+          onSaveAgent={async (params: {
             name: string;
             kind: AgentKind;
             endpoint: string;
@@ -684,15 +684,18 @@ export function App() {
             protocol?: ApiProtocol;
             models?: string[];
             apiKey?: string;
-          }) =>
-            attempt(async () => {
+          }) => {
+            let saved = false;
+            await attempt(async () => {
               await window.relay.saveAgent(params);
+              saved = true;
               await loadAgents();
               await loadGroups();
               await loadDirectThreads();
               notify("已保存 Agent 连接");
-            })
-          }
+            });
+            return saved;
+          }}
           onFetchModels={(params) => window.relay.fetchModels(params)}
           onTestAgent={(id) =>
             attempt(async () => {
