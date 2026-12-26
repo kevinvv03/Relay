@@ -22,9 +22,14 @@ const DEFAULT_MATRIX: CompatMatrix = {
   ],
   antigravity_desktop: [
     {
+      version: "2.43.1",
+      level: "verified",
+      note: "已验证宿主 Sidecar、群聊重启续聊、私聊、隔离工作树编码与 Codex 独审",
+    },
+    {
       version: "2.42.0",
       level: "observed",
-      note: "已检测到 Sidecar agentapi，待注入 ANTIGRAVITY_LS_ADDRESS 完成真机多轮闭环",
+      note: "已观察到宿主提供的 Sidecar agentapi",
     },
   ],
   antigravity_cli: [],

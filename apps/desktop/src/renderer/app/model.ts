@@ -378,6 +378,7 @@ declare global {
           diagnostics: AgentDiagnostics;
         };
       }>;
+      prepareAntigravity(workspacePath: string): Promise<{ name: string; detail: string }>;
       bindAntigravitySession(
         conversationId: string,
         workspacePath: string,

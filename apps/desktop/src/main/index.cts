@@ -31,6 +31,7 @@ const allowed = new Set([
   "agent.test",
   "agent.startCodexDaemon",
   "agent.bindAntigravitySession",
+  "agent.prepareAntigravity",
   "role.list",
   "role.configure",
   "role.reset",
@@ -133,24 +134,6 @@ function connect() {
         ).join(","),
         ...(process.env.CODEX_HOME
           ? { CODEX_HOME: process.env.CODEX_HOME }
-          : {}),
-        ...(process.env.ANTIGRAVITY_LS_ADDRESS
-          ? { ANTIGRAVITY_LS_ADDRESS: process.env.ANTIGRAVITY_LS_ADDRESS }
-          : {}),
-        ...(process.env.ANTIGRAVITY_CSRF_TOKEN
-          ? { ANTIGRAVITY_CSRF_TOKEN: process.env.ANTIGRAVITY_CSRF_TOKEN }
-          : {}),
-        ...(process.env.ANTIGRAVITY_AGENTAPI_EXE
-          ? { ANTIGRAVITY_AGENTAPI_EXE: process.env.ANTIGRAVITY_AGENTAPI_EXE }
-          : {}),
-        ...(process.env.ANTIGRAVITY_APP_DATA_DIR
-          ? { ANTIGRAVITY_APP_DATA_DIR: process.env.ANTIGRAVITY_APP_DATA_DIR }
-          : {}),
-        ...(process.env.ANTIGRAVITY_LS_VERSION
-          ? { ANTIGRAVITY_LS_VERSION: process.env.ANTIGRAVITY_LS_VERSION }
-          : {}),
-        ...(process.env.ANTIGRAVITY_PROJECT_ID
-          ? { ANTIGRAVITY_PROJECT_ID: process.env.ANTIGRAVITY_PROJECT_ID }
           : {}),
       },
     },
@@ -265,7 +248,7 @@ function connect() {
     ) {
       throw new Error("Request denied");
     }
-    if (method.startsWith("review.")) {
+    if (method.startsWith("review.") || method === "agent.prepareAntigravity") {
       return callBackend(method, {...(params as object), _reviewKey:reviewKey});
     }
     if (method === "system.openLogsDir") {

@@ -1,5 +1,43 @@
 # Antigravity Sidecar Integration
 
+## Connect Antigravity Desktop on macOS
+
+Use the installed, signed-in Antigravity desktop app and a packaged Relay
+in a stable location. Antigravity starts the [official Sidecar](https://antigravity.google/docs/sidecars/)
+and supplies its own `agentapi` environment. Relay does not need the `agy` CLI.
+
+1. In Relay, open **设置 → Agent 连接 → 本机检测**. An installed app with
+   no connected Sidecar is shown as **待启用**.
+2. Choose **配置项目** and select the group's exact project directory, or
+   **配置私聊** for a separate connection with no workspace. Relay writes
+   `~/.gemini/config/sidecars/relay-<profile>-<scope>/sidecar.json`.
+   It leaves activation and global configuration to the host.
+3. In Antigravity **Automations**, review the requested permissions and
+   enable the exact **Relay · … · …** name shown in Relay.
+4. In Relay, choose **重新检测** and then **接入**. For an existing connection,
+   run its connection test. A successful probe checks the worker handshake.
+   Each conversation still needs its own matching scope.
+
+A repair run creates an isolated worktree. After the source project is
+connected, Relay prepares a separate entry for that worktree and waits up
+to two minutes for activation. Enable the named entry in **Automations**
+while the run waits. The source grant cannot authorize the worktree.
+Use a supported read-only reviewer such as Codex for independent review.
+
+New conversations start with a visible, neutral connection check that
+uses one additional model turn. Relay checks the returned conversation ID
+and exact workspace list before sending the task. The worker accepts only
+probe, metadata, create and send requests over a private Unix socket.
+If delivery is uncertain, check the native conversation and worktree
+before retrying. Relay never retries a write automatically.
+
+To remove a connection, disable its entry in **Automations** first,
+then remove only its matching Relay Sidecar directory. Retire temporary
+worktree entries after use. If Relay moves, recreate entries that reference
+the old executable. Relay will not overwrite a changed manifest.
+
+## Optional cancellation hook
+
 `cancel_hook.py` is a scoped pre-invocation Hook shipped with Relay.
 
 - It reads Relay's mode-`0600` cancellation registry (`<userData>/antigravity_cancel.json`).

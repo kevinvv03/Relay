@@ -39,6 +39,8 @@ for module in ("main/index.cjs", "main/processIO.cjs", "preload/index.cjs"):
     if not (root / "app/dist" / module).is_file():
         raise SystemExit(f"Missing desktop module: {module}")
 relayd_entry = root / "relayd/main.js"
+if not (relayd_entry.parent / "antigravitySidecar.js").is_file():
+    raise SystemExit("Missing Antigravity Sidecar worker")
 if not relayd_entry.is_file():
     raise SystemExit(f"Missing relayd entry: {relayd_entry}")
 with tempfile.TemporaryDirectory() as directory:
