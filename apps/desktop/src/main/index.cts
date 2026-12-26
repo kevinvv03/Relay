@@ -121,7 +121,7 @@ function connect() {
     process.execPath,
     [join(root, "relayd/main.js"), userData, socketPath],
     {
-      stdio: ["ignore", "pipe", "inherit"],
+      stdio: ["ignore", "pipe", "inherit", "ipc"],
       env: {
         ELECTRON_RUN_AS_NODE: "1",
         LANG: "en_US.UTF-8",
@@ -168,11 +168,21 @@ function connect() {
       },
     },
   );
+  // Private parent/child channel. The renderer and paired devices cannot invoke this resolver.
+  child.on("message", (msg: {request?:string; ids?:unknown}) => {
+    if (!msg.request || !Array.isArray(msg.ids) || !child.connected) return;
+    const secrets:Record<string,string> = {};
+    for (const key of Object.keys(readSecrets())) {
+      if (msg.ids.includes(key)) secrets[key] = loadSecret(key);
+    }
+    child.send({request:msg.request,secrets}, () => {});
+  });
   let next = 0;
   let offline = false;
   let socket: Socket | null = null;
   const pending = new Map<number, (response: unknown) => void>();
   const readyPromise = new Promise<Socket>((resolve, reject) => {
+    if (!child.stdout) return reject(new Error("无法读取后台启动信号"));
     const rl = createInterface({ input: child.stdout });
     const timer = setTimeout(() => {
       reject(new Error("后台启动超时"));
@@ -434,9 +444,7 @@ function connect() {
         const val = loadSecret(id);
         if (val) decrypted[id] = val;
       }
-      if (Object.keys(decrypted).length > 0) {
-        raw._secrets = decrypted;
-      }
+      raw._secrets = decrypted;
       return callBackend(method, raw, 20000);
     }
     return callBackend(method, params, 15000);

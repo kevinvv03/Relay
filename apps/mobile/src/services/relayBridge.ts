@@ -2,6 +2,7 @@ import type {
   PairedHostConfig,
   RemoteGroupSummary,
   RemoteMessage,
+  RemoteMode,
   RemoteRun,
 } from "../types";
 import { parseTunnelPairUri } from "./pairUri";
@@ -141,23 +142,32 @@ export async function fetchRemoteGroups(
 export async function fetchRemoteChatState(
   host: PairedHostConfig,
   groupId: string,
-): Promise<{ messages: RemoteMessage[]; activeRun: RemoteRun | null }> {
-  return callRemoteRpc(host, "chat.state", { groupId, limit: 100 });
+  page: {before?:number;after?:number;refresh?:string[]} = {},
+): Promise<{ messages: RemoteMessage[]; activeRun: RemoteRun | null; hasOlder:boolean;allowRemoteWrite:boolean }> {
+  return callRemoteRpc(host, "chat.state", { groupId, limit: 60, ...page });
+}
+
+export async function remoteReviewScope(host:PairedHostConfig, groupId:string) {
+  return callRemoteRpc<{digest:string;size:number}>(host,"chat.preview",{groupId});
 }
 
 export async function sendRemoteGroupMessage(
   host: PairedHostConfig,
   groupId: string,
   content: string,
-  mode: "chat" | "review_once" | "repair_review" = "chat",
+  mode: RemoteMode,
+  commandId: string,
+  version?: string,
 ): Promise<unknown> {
-  return callRemoteRpc(host, "chat.send", { groupId, content, mode });
+  return callRemoteRpc(host, "chat.send", { groupId, content, mode, commandId, version });
 }
 
 export async function controlRemoteRun(
   host: PairedHostConfig,
-  action: "stop" | "pause" | "resume" | "accept",
-  runId: string,
+  action: "stop" | "pause" | "resume" | "accept" | "return" | "takeover" | "handback",
+  run: RemoteRun,
+  detail?:string,
 ): Promise<unknown> {
-  return callRemoteRpc(host, `chat.${action}`, { runId });
+  const method = ["return","takeover","handback"].includes(action) ? "chat.reviewControl" : "chat."+action;
+  return callRemoteRpc(host, method, {runId:run.id, action, version:run.version, epoch:run.controlEpoch,detail});
 }

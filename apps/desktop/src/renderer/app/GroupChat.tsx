@@ -171,18 +171,43 @@ export function GroupChat({
     [activeRun, group.members],
   );
 
-  const refresh = useCallback(async () => {
+  const page = useRef<GroupMessage[]>([]);
+  const requestSeq = useRef(0);
+  const [hasOlder, setHasOlder] = useState(false);
+  const refresh = useCallback(async (older = false) => {
+    const sequence = ++requestSeq.current;
+    const current = page.current;
+    const after = older ? undefined : current.at(-1)?.cursor;
     try {
-      const state = await window.relay.chatState(group.id);
-      setMessages(state.messages);
+      const state = await window.relay.chatState(group.id, {
+        limit:60, after, before:older ? current[0]?.cursor : undefined,
+        refresh:current.filter(m=>m.status === "running").map(m=>m.id),
+      });
+      if (sequence !== requestSeq.current) return;
+      const byId = new Map(current.map(m=>[m.id,m]));
+      for (const message of state.messages) byId.set(message.id,message);
+      const next = [...byId.values()].sort((a,b)=>(a.cursor ?? 0)-(b.cursor ?? 0));
+      if (!after) setHasOlder(Boolean(state.hasOlder));
+      if (older && feedRef.current) {
+        const feed = feedRef.current;
+        const offset = feed.scrollHeight-feed.scrollTop;
+        nearBottomRef.current = false;
+        requestAnimationFrame(()=>{ feed.scrollTop=feed.scrollHeight-offset; });
+      }
+      page.current = next;
+      if (state.messages.length || !current.length) {
+        setMessages(next);
+        onMessagesChange?.(group.id, next);
+      }
       setActiveRun(state.activeRun);
-      onMessagesChange?.(group.id, state.messages);
-    } catch {
-      /* handled by outer toast when user triggers action */
+    } catch (error) {
+      if (older) console.warn(String(error));
     }
   }, [group.id, onMessagesChange]);
 
   useEffect(() => {
+    page.current = [];
+    setHasOlder(false);
     setMessages([]);
     setActiveRun(null);
     setReplyTarget(null);
@@ -192,13 +217,13 @@ export function GroupChat({
     setSearchQuery("");
     nearBottomRef.current = true;
     void refresh();
+    return () => { requestSeq.current++; };
   }, [group.id, refresh]);
 
   useEffect(() => {
-    if (activeRun?.state !== "running") return;
     const id = setInterval(() => {
       void refresh();
-    }, 400);
+    }, activeRun?.state === "running" || activeRun?.state === "paused" ? 800 : 5000);
     return () => clearInterval(id);
   }, [activeRun?.state, refresh]);
 
@@ -675,6 +700,7 @@ export function GroupChat({
             ref={feedRef}
             onScroll={handleFeedScroll}
           >
+            {hasOlder && <button className="run-btn" onClick={()=>void refresh(true)}>加载更早消息</button>}
             {filteredMessages.length === 0 ? (
               <div className="empty-chat">
                 <div className="empty-chat-avatars">

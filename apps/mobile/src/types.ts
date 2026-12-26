@@ -37,6 +37,7 @@ export interface RemoteGroupSummary {
 }
 
 export interface RemoteMessage {
+  cursor?: number;
   id: string;
   senderKind: "user" | "agent" | "system";
   memberName: string;
@@ -46,7 +47,16 @@ export interface RemoteMessage {
   createdAt: string;
 }
 
+export type RemoteMode = "chat" | "review_once" | "repair_review" | "team";
 export interface RemoteRun {
+  mode: RemoteMode;
+  controlEpoch: number;
+  version?: string;
+  takeover?: boolean;
+  testStatus?: string;
+  latestVerdict?: string;
+  blockingCount?: number;
+  steps?: {kind:string;status:string;memberName:string}[];
   id: string;
   state: "running" | "paused" | "stopped" | "awaiting_accept" | "accepted" | "failed";
   round: number;

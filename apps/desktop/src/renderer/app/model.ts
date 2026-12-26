@@ -272,6 +272,7 @@ export type GroupMember = {
 export type ChatMode = "chat" | "repair_review" | "review_once" | "team";
 
 export type GroupMessage = {
+  cursor?: number;
   id: string;
   groupId: string;
   senderKind: "user" | "agent" | "system";
@@ -422,7 +423,8 @@ declare global {
       }): Promise<{ group: Group }>;
       pinGroup(id: string, pinned: boolean): Promise<{ group: Group }>;
       removeGroup(id: string): Promise<{ removed: boolean; id: string }>;
-      chatState(groupId: string): Promise<{
+      chatState(groupId: string, page?:{limit?:number;after?:number;before?:number;refresh?:string[];preview?:boolean}): Promise<{
+        hasOlder?:boolean;
         group: Group;
         messages: GroupMessage[];
         activeRun: GroupRun | null;

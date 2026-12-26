@@ -5,7 +5,7 @@ import { logInfo, logWarn } from "./logger.js";
 import {
   REMOTE_RPC_ALLOWLIST,
   sanitizeRemoteResponse,
-  stripInternalParams,
+  remoteParams,
   validateRemoteChatSendMode,
 } from "./remoteRpcPolicy.js";
 
@@ -205,7 +205,7 @@ export class RelayTunnelClient {
       this.sendEncrypted(ws, { id: req.id, ok: false, error: "方法不在远程白名单内" }, isV2);
       return;
     }
-    const cleanParams = stripInternalParams(req.params ?? {});
+    const cleanParams = remoteParams(req.params ?? {},req.method,this.opts.allowRemoteWrite);
     if (req.method === "chat.send") {
       const check = validateRemoteChatSendMode(cleanParams, this.opts.allowRemoteWrite);
       if (!check.ok) {

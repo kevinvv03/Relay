@@ -7,6 +7,7 @@ import { captureWorkspaceDiff } from "./chat.js";
 import { toWebSocketUrl } from "./relayTunnelClient.js";
 import {
   sanitizeRemoteResponse,
+  remoteParams,
   stripInternalParams,
   validateRemoteChatSendMode,
 } from "./remoteRpcPolicy.js";
@@ -124,4 +125,19 @@ describe("captureWorkspaceDiff safety", () => {
       rmSync(base, { recursive: true, force: true });
     }
   });
+});
+
+it("uses the host write policy and removes private delivery data", () => {
+  expect(remoteParams({_remoteWrite:true,_secrets:{},content:"ok"},"chat.send",false))
+    .toEqual({_remoteWrite:false,content:"ok"});
+  const meta = {transport:"http" as const,encrypted:false,allowRemoteWrite:false};
+  const run = {id:"r",state:"awaiting_accept",version:"v",latestVerdict:"approved",
+    workspace:"private",latestDiff:"secret",test:{status:"passed",detail:"private"}};
+  const result = sanitizeRemoteResponse("chat.state",{},{
+    activeRun:run,messages:[{id:"1",content:"file /Users/test/private/path"}],
+  },meta);
+  expect(result.activeRun).toMatchObject({version:"v",latestVerdict:"approved",testStatus:"passed"});
+  expect(JSON.stringify(result)).not.toMatch(/private|secret/);
+  expect(sanitizeRemoteResponse("chat.send",{},{run},meta)).toEqual({run:{id:"r",state:"awaiting_accept"}});
+  expect(sanitizeRemoteResponse("chat.preview",{},{digest:"v",diff:"private"},meta)).toEqual({digest:"v",size:7});
 });

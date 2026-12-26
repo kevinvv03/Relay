@@ -437,7 +437,7 @@ export function App() {
       else if (loadedDirects[0]) setActiveDirect(loadedDirects[0]);
       for (const g of loadedGroups) {
         try {
-          const state = await window.relay.chatState(g.id);
+          const state = await window.relay.chatState(g.id,{limit:1,preview:true});
           handleMessagesChange(g.id, state.messages);
         } catch {
           /* ignore per-group preview errors */
