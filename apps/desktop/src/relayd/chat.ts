@@ -971,7 +971,7 @@ function loadAgentForMember(dataDir: string, agentId: string): Data {
   const row = withDb(dataDir, (db) =>
     db
       .prepare(
-        "SELECT id, name, kind, endpoint, model, status FROM agent_connections WHERE id = ?",
+        "SELECT id, name, kind, endpoint, model, protocol, status FROM agent_connections WHERE id = ?",
       )
       .get(agentId),
   ) as
@@ -986,6 +986,23 @@ function loadAgentForMember(dataDir: string, agentId: string): Data {
     | undefined;
   if (!row) throw new Error("绑定的 Agent 连接不存在");
   return row;
+}
+
+export function codexArguments(opts: {
+  readOnly:boolean; ephemeral:boolean; workspacePath:string; systemPrompt:string; prompt:string;
+}, model:string, outputFile:string, resumeSessionId:string) {
+  const args = ["exec", "--json", "--sandbox", opts.readOnly ? "read-only" : "workspace-write",
+    "--skip-git-repo-check", "-o", outputFile];
+  if (model) args.push("--model", String(model));
+  if (resumeSessionId) args.push("resume");
+  if (!resumeSessionId && opts.ephemeral) args.push("--ephemeral");
+  if (!resumeSessionId && opts.workspacePath && existsSync(opts.workspacePath)) {
+    args.push("-C", opts.workspacePath);
+  }
+  if (resumeSessionId) args.push(resumeSessionId);
+  args.push(`${opts.systemPrompt}\n\n${opts.prompt}`);
+
+  return args;
 }
 
 async function executeMember(opts: {
@@ -1004,6 +1021,9 @@ async function executeMember(opts: {
 }): Promise<{ ok: boolean; reply: string; error: string }> {
   const agent = loadAgentForMember(opts.dataDir, String(opts.member.agentId));
   const kind = String(agent.kind);
+  if (opts.images?.length && !["codex_desktop", "openai_compat"].includes(kind)) {
+    return {ok:false, reply:"", error:"此连接无法接收图片，请切换到 Codex 原生或多模态 API"};
+  }
   const execStartedAt = Date.now();
   logInfo(
     "agent.execute.start",
@@ -1053,7 +1073,10 @@ async function executeMember(opts: {
     const res = await runCodexDesktopTurn({
       socketPath: sock,
       workspacePath: opts.workspacePath,
-      prompt: `${opts.systemPrompt}\n\n${opts.prompt}`,
+      prompt: opts.prompt,
+      systemPrompt: opts.systemPrompt,
+      images: opts.images,
+      model: String(agent.model ?? ""),
       readOnly: opts.readOnly,
       ephemeral: opts.ephemeral,
       threadTitle: `Relay · ${String(opts.member.displayName ?? "成员")}`,
@@ -1125,33 +1148,7 @@ async function executeMember(opts: {
     }
     const runCodexOnce = async (resumeSessionId: string) => {
       const outputFile = join(tmpdir(), `relay-codex-${randomUUID()}.txt`);
-      const args = resumeSessionId
-        ? [
-            "exec",
-            "resume",
-            "--json",
-            "--sandbox",
-            opts.readOnly ? "read-only" : "workspace-write",
-            "--skip-git-repo-check",
-            "-o",
-            outputFile,
-          ]
-        : [
-            "exec",
-            "--json",
-            "--sandbox",
-            opts.readOnly ? "read-only" : "workspace-write",
-            "--skip-git-repo-check",
-            "-o",
-            outputFile,
-          ];
-      if (!resumeSessionId && opts.ephemeral) args.push("--ephemeral");
-      if (!resumeSessionId && opts.workspacePath && existsSync(opts.workspacePath)) {
-        args.push("-C", opts.workspacePath);
-      }
-      if (resumeSessionId) args.push(resumeSessionId);
-      args.push(`${opts.systemPrompt}\n\n${opts.prompt}`);
-
+      const args = codexArguments(opts, String(agent.model || ""), outputFile, resumeSessionId);
       const parser = new CodexCliStreamState();
       let streamedLen = 0;
       const res = await spawnCollected(opts.ctx, bin, args, {
@@ -1194,24 +1191,7 @@ async function executeMember(opts: {
     const existingSessionId = opts.ephemeral
       ? ""
       : String(opts.member.sessionId ?? "").trim();
-    const first = await runCodexOnce(existingSessionId);
-    if (!first.ok && existingSessionId && !opts.ctx.controller.signal.aborted) {
-      logWarn(
-        "session.fallback",
-        {
-          runId: opts.runId,
-          memberId: opts.member.id,
-          agentKind: "codex_cli",
-          staleSessionId: existingSessionId,
-          error: first.error,
-        },
-        opts.dataDir,
-      );
-      opts.member.sessionId = "";
-      updateMemberSession(opts.dataDir, String(opts.member.id), "");
-      return recordFinish(await runCodexOnce(""));
-    }
-    return recordFinish(first);
+    return recordFinish(await runCodexOnce(existingSessionId));
   }
   if (kind === "antigravity_cli") {
     const bin = findBinary(String(agent.endpoint) || "agy");
@@ -1254,23 +1234,7 @@ async function executeMember(opts: {
         },
         onDelta: opts.onDelta,
       });
-    let res = await runOnce(prevSession);
-    if (!res.ok && prevSession && !opts.ctx.controller.signal.aborted) {
-      logWarn(
-        "session.fallback",
-        {
-          runId: opts.runId,
-          memberId: opts.member.id,
-          agentKind: kind,
-          staleSessionId: prevSession,
-          error: res.error,
-        },
-        opts.dataDir,
-      );
-      opts.member.sessionId = "";
-      updateMemberSession(opts.dataDir, String(opts.member.id), "");
-      res = await runOnce("");
-    }
+    const res = await runOnce(prevSession);
     if (!opts.ephemeral && res.ok && res.sessionId && res.sessionId !== prevSession) {
       opts.member.sessionId = res.sessionId;
       updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId);
@@ -1296,23 +1260,7 @@ async function executeMember(opts: {
         },
         onDelta: opts.onDelta,
       });
-    let res = await runOnce(prevSession);
-    if (!res.ok && prevSession && !opts.ctx.controller.signal.aborted) {
-      logWarn(
-        "session.fallback",
-        {
-          runId: opts.runId,
-          memberId: opts.member.id,
-          agentKind: kind,
-          staleSessionId: prevSession,
-          error: res.error,
-        },
-        opts.dataDir,
-      );
-      opts.member.sessionId = "";
-      updateMemberSession(opts.dataDir, String(opts.member.id), "");
-      res = await runOnce("");
-    }
+    const res = await runOnce(prevSession);
     if (!opts.ephemeral && res.ok && res.sessionId && res.sessionId !== prevSession) {
       opts.member.sessionId = res.sessionId;
       updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId);
@@ -1562,6 +1510,7 @@ async function runPipeline(opts: {
         prompt: reviewPrompt,
         systemPrompt: buildExecutionPrompt(roleSpec),
         readOnly: true,
+        images,
         ephemeral: true,
         secrets,
         onDelta: reviewFlusher.onDelta,
@@ -1675,6 +1624,7 @@ async function runPipeline(opts: {
         }),
         systemPrompt: leaderRoleSpec.effectivePrompt,
         readOnly: true,
+        images,
         ephemeral: true,
         secrets,
         onDelta: planFlusher.onDelta,
@@ -1792,6 +1742,7 @@ async function runPipeline(opts: {
           systemPrompt: buildExecutionPrompt(roleSpec),
           readOnly,
           ephemeral: true,
+          images,
           secrets,
           onDelta: subFlusher.onDelta,
         });
@@ -1914,6 +1865,7 @@ async function runPipeline(opts: {
         prompt: buildLeaderSynthesisPrompt({ requirement, results }),
         systemPrompt: leaderRoleSpec.effectivePrompt,
         readOnly: true,
+        images,
         ephemeral: true,
         secrets,
         onDelta: synthFlusher.onDelta,
@@ -2021,6 +1973,7 @@ async function runPipeline(opts: {
         systemPrompt: buildExecutionPrompt(devRoleSpec),
         readOnly: devRoleSpec.accessMode !== "workspace_write",
         ephemeral: false,
+        images,
         secrets,
         onDelta: devFlusher.onDelta,
       });
@@ -2155,6 +2108,7 @@ async function runPipeline(opts: {
         prompt: revPrompt,
         systemPrompt: buildExecutionPrompt(revRoleSpec),
         readOnly: true,
+        images,
         ephemeral: true,
         secrets,
         onDelta: revFlusher.onDelta,

@@ -98,6 +98,9 @@ function getTableColumns(db: DatabaseSync, table: string): Set<string> {
 
 export function ensureSchema(db: DatabaseSync): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS direct_bindings (
+      id TEXT PRIMARY KEY, session TEXT NOT NULL, endpoint TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS tasks (
       id TEXT PRIMARY KEY,
       body TEXT NOT NULL,

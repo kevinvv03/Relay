@@ -292,8 +292,8 @@ export function updateGroup(dataDir: string, params: Data): Data {
 
   return withTx(dataDir, (db) => {
     const row = db
-      .prepare("SELECT revision FROM groups WHERE id = ?")
-      .get(groupId) as { revision: number } | undefined;
+      .prepare("SELECT revision, workspace_path FROM groups WHERE id = ?")
+      .get(groupId) as { revision: number; workspace_path: string } | undefined;
     if (!row) {
       throw new Error("找不到该群聊");
     }
@@ -306,6 +306,12 @@ export function updateGroup(dataDir: string, params: Data): Data {
        SET name = ?, workspace_path = ?, description = ?, revision = revision + 1
        WHERE id = ?`,
     ).run(name, workspacePath, description, groupId);
+    for (const m of members) {
+      const old = db.prepare("SELECT agent_id, role, session_id FROM group_members WHERE group_id=? AND id=?")
+        .get(groupId, m.id) as {agent_id:string; role:string; session_id:string} | undefined;
+      if (old && (old.agent_id !== m.agentId || old.role !== m.role || row.workspace_path !== workspacePath)
+          && old.session_id === m.sessionId) m.sessionId = "";
+    }
     db.prepare("DELETE FROM group_members WHERE group_id = ?").run(groupId);
     const stmt = db.prepare(
       `INSERT INTO group_members

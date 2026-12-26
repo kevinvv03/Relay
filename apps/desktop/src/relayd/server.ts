@@ -67,7 +67,7 @@ export function defaultSocketPath(dataDir: string): string {
   return join(ensureDataDir(dataDir), "relayd.sock");
 }
 
-const MAX_SOCKET_BUFFER_BYTES = 16 * 1024 * 1024;
+const MAX_SOCKET_BUFFER_BYTES = 18 * 1024 * 1024;
 
 function safeWriteJson(socket: Socket, payload: Record<string, unknown>): void {
   if (socket.destroyed || !socket.writable) return;
