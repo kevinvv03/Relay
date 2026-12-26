@@ -264,6 +264,10 @@ export function GroupChat({
     if (isNear) setShowJumpBottom(false);
   };
 
+  const [note, setNote] = useState("");
+  const [testStatus, setTestStatus] = useState("passed");
+  const [preview, setPreview] = useState("");
+  const previewDialog = useRef<HTMLDialogElement>(null);
   const pending = useRef<{ key: string; id: string } | null>(null);
   const send = async (
     attachments: AttachedSnippet[],
@@ -284,9 +288,22 @@ export function GroupChat({
     if ((!content && images.length === 0) || sending) return false;
     setSending(true);
     try {
-      const key = JSON.stringify([group.id, mode, content, images.map(img => img.dataUrl)]);
+      let version: string | undefined;
+      if (mode === "review_once") {
+        const scope = await window.relay.chatPreview(group.id);
+        setPreview(scope.diff);
+        const dialog = previewDialog.current;
+        if (!dialog) return false;
+        dialog.returnValue = "";
+        dialog.showModal();
+        await new Promise<void>(done => dialog.addEventListener("close", () => done(), {once:true}));
+        if (dialog.returnValue !== "share") return false;
+        version = scope.digest;
+      }
+      const key = JSON.stringify([group.id, mode, version, content, images.map(img => img.dataUrl)]);
       if (pending.current?.key !== key) pending.current = { key, id: crypto.randomUUID() };
       const res = await window.relay.chatSend({
+        version,
         commandId: pending.current.id,
         body: input.trim(),
         groupId: group.id,
@@ -315,13 +332,20 @@ export function GroupChat({
     }
   };
 
-  const control = async (action: "stop" | "pause" | "resume" | "accept") => {
+  const control = async (action: "stop" | "pause" | "resume" | "accept" | "takeover" | "handback" | "return" | "test") => {
     if (!activeRun) return;
     try {
       if (action === "stop") await window.relay.chatStop(activeRun.id);
       else if (action === "pause") await window.relay.chatPause(activeRun.id);
       else if (action === "resume") await window.relay.chatResume(activeRun.id);
-      else await window.relay.chatAccept(activeRun.id);
+      else if (action === "accept") await window.relay.chatAccept(activeRun.id, activeRun.version);
+      else {
+        await window.relay.chatReviewControl({
+          runId:activeRun.id,version:activeRun.version,epoch:activeRun.controlEpoch,
+          action,status:testStatus,detail:note.trim(),
+        });
+        setNote("");
+      }
       await refresh();
     } catch (e) {
       onNotify(String(e).replace(/^.*Error: /, ""));
@@ -538,6 +562,15 @@ export function GroupChat({
           </div>
         )}
 
+        <dialog ref={previewDialog} className="review-preview">
+          <form method="dialog">
+            <h3>确认审查范围</h3>
+            <p>将当前仓库相对 HEAD 的变更和未跟踪文本发送给审查者。请检查是否包含敏感信息。</p>
+            <pre>{preview}</pre>
+            <button className="run-btn" value="cancel">取消</button>
+            <button className="run-btn primary" value="share">确认并审查</button>
+          </form>
+        </dialog>
         {/* Active Task Status / Acceptance Bar */}
         {activeRun &&
           ["running", "paused", "awaiting_accept", "failed"].includes(
@@ -546,7 +579,9 @@ export function GroupChat({
             <div className={`run-banner ${activeRun.state}`}>
               <div className="run-banner-meta">
                 <span className={`run-dot ${activeRun.state}`} />
-                <strong>{runStateLabels[activeRun.state]}</strong>
+                <strong>{activeRun.takeover ? "人工接管" : activeRun.latestVerdict === "changes_required" ? "需返修" :
+                  activeRun.latestVerdict === "needs_info" ? "待补充" : runStateLabels[activeRun.state]}</strong>
+                {activeRun.version && <code title={activeRun.workspace}>{activeRun.version.slice(0,8)}</code>}
                 {activeRun.round > 0 && (
                   <span>
                     第 {activeRun.round}
@@ -580,7 +615,8 @@ export function GroupChat({
                     </button>
                   </>
                 )}
-                {activeRun.state === "paused" && (
+                {activeRun.takeover && <button className="run-btn primary" onClick={() => void control("handback")}>交还并重审</button>}
+                {activeRun.state === "paused" && !activeRun.takeover && (
                   <>
                     <button
                       type="button"
@@ -600,7 +636,11 @@ export function GroupChat({
                     </button>
                   </>
                 )}
-                {activeRun.state === "awaiting_accept" && (
+                {["paused","awaiting_accept"].includes(activeRun.state) && !activeRun.takeover && activeRun.mode !== "team" && activeRun.mode !== "chat" &&
+                  <button className="run-btn" onClick={() => void control("takeover")}>接管</button>}
+                {activeRun.state === "awaiting_accept" && (activeRun.mode === "team" ||
+                  (activeRun.latestVerdict === "approved" && (activeRun.mode !== "repair_review" ||
+                  (activeRun.test && activeRun.test.status !== "failed")))) && (
                   <button
                     type="button"
                     className="run-btn primary"
@@ -614,6 +654,20 @@ export function GroupChat({
             </div>
           )}
 
+        {activeRun?.state === "awaiting_accept" && activeRun.mode !== "team" &&
+          <div className="review-actions">
+            <input aria-label="测试证据或补充要求" placeholder="填写测试记录、免测原因或补充要求" value={note} onChange={e=>setNote(e.target.value)} />
+            {activeRun.mode === "repair_review" && <>
+              <select aria-label="测试结果" value={testStatus} onChange={e=>setTestStatus(e.target.value)}>
+                <option value="passed">测试通过</option><option value="failed">测试失败</option><option value="waived">明确免测</option>
+              </select>
+              <button className="run-btn" disabled={!note.trim()} onClick={()=>void control("test")}>记录</button>
+            </>}
+            <button className="run-btn" disabled={!note.trim()} onClick={()=>void control("return")}>
+              {activeRun.mode === "repair_review" ? "退回返修" : "补充并重审"}
+            </button>
+            <button className="run-btn danger" onClick={()=>void control("stop")}>结束</button>
+          </div>}
         {/* Open Message Feed */}
         <div className="chat-canvas-wrap">
           <div

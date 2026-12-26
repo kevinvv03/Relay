@@ -342,6 +342,10 @@ export function removeGroup(
 ): { removed: boolean; id: string } {
   const groupId = validText(params.id, 128).trim();
   withTx(dataDir, (db) => {
+    if (db.prepare("SELECT name FROM sqlite_master WHERE name='run_checkpoints'").get()) {
+      db.prepare("DELETE FROM run_checkpoints WHERE run_id IN (SELECT id FROM group_runs WHERE group_id=?)").run(groupId);
+      db.prepare("DELETE FROM chat_commands WHERE group_id=?").run(groupId);
+    }
     const hasRunSteps = db
       .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='run_steps'")
       .get();

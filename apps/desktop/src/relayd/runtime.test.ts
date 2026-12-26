@@ -64,6 +64,9 @@ describe("relayd runtime helpers", () => {
     expect(contradictory.verdict).toBe("changes_required");
     expect(contradictory.blocking).toEqual(["missing test"]);
 
+    expect(parseReviewVerdict('{"verdict":"approved","summary":"ok"}').verdict).toBe("");
+    expect(parseReviewVerdict('{"verdict":"approved","blocking":[1],"summary":"ok"}').verdict).toBe("");
+    expect(parseReviewVerdict('{"verdict":"approved","blocking":[],"summary":"ok"}',["open"]).verdict).toBe("needs_info");
     const proseOnly = parseReviewVerdict("approved! looks great!");
     expect(proseOnly.verdict).toBe("");
   });
@@ -202,8 +205,11 @@ describe("relayd runtime helpers", () => {
     clearCancelMarker(dir, "sid-123");
   });
 
-  it("runs a full multi-round repair_review rework loop via real HTTP", async () => {
+  it("runs a full multi-round repair_review rework loop via real HTTP", {timeout:30000}, async () => {
     const dir = makeTempDir();
+    const repo = makeTempDir();
+    execFileSync("git", ["init", "-q",repo]);
+    execFileSync("git", ["-C",repo,"-c","user.name=Tester","-c","user.email=test@example.invalid","commit","-qm","init","--allow-empty"]);
     let devCalls = 0;
     let revCalls = 0;
     const server = createServer((req, res) => {
@@ -222,9 +228,11 @@ describe("relayd runtime helpers", () => {
           reply =
             revCalls === 1
               ? '发现遗漏边界条件\n```json\n{"verdict":"changes_required","blocking":["补充除零测试"],"summary":"缺少除零保护"}\n```'
-              : '已核对修复与测试\n```json\n{"verdict":"approved","blocking":[],"summary":"全部阻塞项已解决"}\n```';
+              : '已核对修复与测试\n```json\n{"verdict":"approved","blocking":[],"resolved":[{"id":"B1","evidence":"result.txt line 1"}],"summary":"全部阻塞项已解决"}\n```';
         } else {
           devCalls += 1;
+          const active = chatDispatch(dir,"chat.state",{groupId:"g1"}).activeRun as {workspace:string};
+          writeFileSync(join(active.workspace,"result.txt"),"run"+devCalls);
           reply =
             devCalls === 1
               ? "第 1 轮已提交初稿"
@@ -248,8 +256,8 @@ describe("relayd runtime helpers", () => {
         ).run(`http://127.0.0.1:${port}`, now, now);
         db.prepare(
           `INSERT INTO groups (id, name, workspace_path, description, revision, created_at)
-           VALUES ('g1', 'Rework Crew', '', '', 1, ?)`,
-        ).run(now);
+           VALUES ('g1', 'Rework Crew', ?, '', 1, ?)`,
+        ).run(repo,now);
         db.prepare(
           `INSERT INTO group_members
            (id, group_id, display_name, role, agent_id, prompt_mode, prompt_text, session_id, sort_order, created_at)
@@ -269,7 +277,7 @@ describe("relayd runtime helpers", () => {
       await expect.poll(() => {
         const active = chatDispatch(dir,"chat.state",{groupId:"g1"}).activeRun as {steps:{status:string}[]};
         return active.steps[0]?.status;
-      }).toBe("succeeded");
+      }, {timeout:10000}).toBe("succeeded");
       expect(revCalls).toBe(0);
       expect(recoverStaleRuns(dir).runsRecovered).toBe(0);
       chatDispatch(dir, "chat.resume", {runId});
@@ -292,8 +300,33 @@ describe("relayd runtime helpers", () => {
       expect(verdict).toBe("approved");
       expect(state).toBe("awaiting_accept");
 
-      const accepted = chatDispatch(dir, "chat.accept", { runId });
+      const {version,workspace,controlEpoch} = chatDispatch(dir,"chat.state",{groupId:"g1"}).activeRun as
+        {version:string;workspace:string;controlEpoch:number};
+      expect(() => chatDispatch(dir,"chat.accept",{runId,force:true,version})).toThrow("测试");
+      chatDispatch(dir,"chat.reviewControl",{runId,version,action:"test",status:"passed",detail:"verified run2",epoch:controlEpoch});
+      writeFileSync(join(workspace,"result.txt"),"run3");
+      expect(() => chatDispatch(dir,"chat.accept",{runId,version,force:true})).toThrow("版本");
+      writeFileSync(join(workspace,"result.txt"),"run2");
+      const accepted = chatDispatch(dir, "chat.accept", { runId, version });
       expect((accepted.run as { state: string }).state).toBe("accepted");
+      writeFileSync(join(repo,"scope.txt"),"alpha");
+      const preview = chatDispatch(dir,"chat.preview",{groupId:"g1"});
+      const review = {mode:"review_once",groupId:"g1",content:"check"};
+      expect(() => chatDispatch(dir,"chat.send",review)).toThrow("确认");
+      const single = chatDispatch(dir,"chat.send",{...review,version:preview.digest}).run as {id:string};
+      const latest = () => chatDispatch(dir,"chat.state",{groupId:"g1"}).activeRun as
+        {state:string;version:string;controlEpoch:number};
+      await expect.poll(() => latest().state,{timeout:10000}).toBe("awaiting_accept");
+      const cmd = {runId:single.id,epoch:latest().controlEpoch,action:"takeover"};
+      chatDispatch(dir,"chat.reviewControl",cmd);
+      expect(() => chatDispatch(dir,"chat.resume",{runId:single.id})).toThrow("交还");
+      expect(() => chatDispatch(dir,"chat.reviewControl",cmd)).toThrow("刷新");
+      writeFileSync(join(repo,"scope.txt"),"bravo");
+      chatDispatch(dir,"chat.reviewControl",{...cmd,epoch:latest().controlEpoch,action:"handback"});
+      await expect.poll(() => latest().state,{timeout:10000}).toBe("awaiting_accept");
+      expect(latest().version).not.toBe(preview.digest);
+      expect(devCalls).toBe(2);
+      expect(revCalls).toBe(4);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

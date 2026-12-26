@@ -45,6 +45,8 @@ const allowed = new Set([
   "chat.pause",
   "chat.resume",
   "chat.accept",
+  "chat.preview",
+  "chat.reviewControl",
   "direct.list",
   "direct.create",
   "direct.update",
@@ -399,12 +401,12 @@ function connect() {
     if (method === "agent.detect" || method === "agent.startCodexDaemon") {
       return callBackend(method, params, 30000);
     }
-    if (method === "chat.send" || method === "chat.resume") {
+    if (method === "chat.send" || method === "chat.resume" || method === "chat.reviewControl") {
       const raw =
         params && typeof params === "object"
           ? { ...(params as Record<string, unknown>) }
           : {};
-      if (method === "chat.resume") {
+      if (method !== "chat.send") {
         const owner = await callBackend("chat.owner", { runId: raw.runId }, 10000) as { groupId?: string };
         raw.groupId = owner.groupId;
       }
