@@ -1,4 +1,4 @@
-import { assertVersion, resolvedAll, snapshot } from "./reviewEvidence.js";
+import { reconcileFindings, selectSections, assertVersion, resolvedAll, snapshot } from "./reviewEvidence.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,6 +29,9 @@ describe("git worktree isolation", () => {
       expect(diffRunWorktree(wt)).toContain("+modified-by-agent");
 
       const version = snapshot(wt.worktreePath);
+      expect(() => selectSections(version,[])).toThrow("片段");
+      expect(() => selectSections(version,[0,0])).toThrow("片段");
+      expect(() => selectSections(version,[99])).toThrow("片段");
       writeFileSync(join(wt.worktreePath,"app.txt"),"changed again");
       expect(() => assertVersion(wt.worktreePath,version)).toThrow("版本");
       writeFileSync(join(wt.worktreePath,"app.txt"),"x".repeat(65000));
@@ -57,4 +60,14 @@ it("requires distinct evidence for every blocking item", () => {
   expect(resolvedAll(before,[item,item])).toBe(false);
   expect(resolvedAll(before,[item,{id:"B2",evidence:""}])).toBe(false);
   expect(resolvedAll(before,[item,{id:"B2",evidence:"line 2"}])).toBe(true);
+});
+
+it("keeps prior blockers open until a reviewer supplies evidence and never reuses ids",()=>{
+  const one = reconcileFindings([],"v1","r",["first"],[]);
+  const two = reconcileFindings(one,"v2","r",["second"],[]);
+  expect(two.map(f=>f.id)).toEqual(["B1","B2"]);
+  const three = reconcileFindings(two,"v3","r",["third"],[{id:"B1",evidence:"a.ts:3"}]);
+  expect(three[0].closed).toMatchObject({version:"v3",reviewer:"r",evidence:"a.ts:3"});
+  expect(three.filter(f=>!f.closed).map(f=>f.id)).toEqual(["B2","B3"]);
+  expect(one[0].closed).toBeUndefined();
 });

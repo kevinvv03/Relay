@@ -292,6 +292,7 @@ export type GroupMessage = {
 };
 
 export type GroupRun = {
+  partial?: boolean;
   takeover?: boolean;
   version?: string;
   workspace?: string;
@@ -332,6 +333,10 @@ export type Group = {
 declare global {
   interface Window {
     relay: {
+      nextReview(): Promise<{item:null|{id:string;workspace:string;requirement:string;state:string;report:string}}>;
+      reviewScope(id:string):Promise<{sections:string[]}>;
+      approveReview(id:string,sections:number[]):Promise<unknown>;
+      closeReview(id:string):Promise<unknown>;
       status(): Promise<{ runtime?: string; python?: string; mode?: string; transport?: string }>;
       getLogs(limit?: number): Promise<{ path: string; entries: Array<{ ts: string; level: string; event: string; data?: Record<string, unknown> }> }>;
       openLogsDir(): Promise<{ path: string; ok: boolean; error: string }>;
@@ -430,6 +435,7 @@ declare global {
         activeRun: GroupRun | null;
       }>;
       chatSend(params: {
+        sections?: number[];
         version?: string;
         commandId?: string;
         body?: string;
@@ -445,8 +451,8 @@ declare global {
       chatStop(runId: string): Promise<{ run: GroupRun }>;
       chatPause(runId: string): Promise<{ run: GroupRun }>;
       chatResume(runId: string): Promise<{ run: GroupRun }>;
-      chatPreview(groupId: string): Promise<{diff:string;digest:string}>;
-      chatReviewControl(params: {runId:string;action:string;epoch:number;version?:string;status?:string;detail?:string}): Promise<{run:GroupRun}>;
+      chatPreview(groupId: string): Promise<{diff:string;digest:string;sections:string[]}>;
+      chatReviewControl(params: {runId:string;action:string;epoch:number;version?:string;sections?:number[];status?:string;detail?:string}): Promise<{run:GroupRun}>;
       chatAccept(runId: string, version?: string): Promise<{ run: GroupRun }>;
       listDirectThreads(): Promise<{ threads: DirectThread[] }>;
       createDirectThread(params: {

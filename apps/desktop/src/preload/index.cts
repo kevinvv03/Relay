@@ -53,6 +53,10 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "group.pin", { id, pinned }),
   removeGroup: (id: string) =>
     ipcRenderer.invoke("relay", "group.remove", { id }),
+  nextReview: () => ipcRenderer.invoke("relay","review.next",{}),
+  reviewScope: (id:string) => ipcRenderer.invoke("relay","review.scope",{id}),
+  approveReview: (id:string,sections:number[]) => ipcRenderer.invoke("relay","review.approve",{id,sections}),
+  closeReview: (id:string) => ipcRenderer.invoke("relay","review.close",{id}),
   chatState: (groupId: string, page: object = {}) =>
     ipcRenderer.invoke("relay", "chat.state", { ...page, groupId }),
   chatSend: (params: unknown) =>
