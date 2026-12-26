@@ -2,6 +2,7 @@ import { shortcuts } from "./shortcuts";
 import {
   Bug,
   Code2,
+  House,
   Layers,
   Palette,
   PanelLeft,
@@ -113,6 +114,7 @@ export function AppSidebar({
   onToggleSidebar,
   onOpenSettings,
   onCloseMobile,
+  onHome,
   searchBoxRef,
 }: {
   groups: Group[];
@@ -135,6 +137,7 @@ export function AppSidebar({
   onToggleSidebar?: () => void;
   onOpenSettings: () => void;
   onCloseMobile?: () => void;
+  onHome: () => void;
   searchBoxRef: React.RefObject<HTMLInputElement | null>;
 }) {
   return (
@@ -165,10 +168,16 @@ export function AppSidebar({
         </div>
       </div>
       <div className="brand drag">
-        <div className="brand-left">
-          <i className="mark" aria-hidden="true" />
-          <h1>Relay</h1>
-        </div>
+        <h1>
+          <button type="button" className="brand-home no-drag" onClick={onHome}
+            aria-label="返回首页" aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
+            aria-current={!activeGroupId && !activeDirectId ? "page" : undefined}
+            title={`返回首页 (${shortcuts.home.label})`}>
+            <i className="mark" aria-hidden="true" />
+            Relay
+            <House className="brand-home-hint" size={14} aria-hidden="true" />
+          </button>
+        </h1>
       </div>
 
       <div className="search-wrap">
