@@ -49,3 +49,16 @@ Example hook command:
 ```sh
 python3 /Applications/Relay.app/Contents/Resources/integrations/antigravity/cancel_hook.py "$HOME/Library/Application Support/Relay/antigravity_cancel.json"
 ```
+
+## Quiet or interrupted turns
+
+After Antigravity acknowledges the input, an idle interval displays a
+progress notice. Relay keeps waiting up to the total deadline. A progress
+reply while a background command is running cannot finish the turn. Relay
+waits for the matching host completion notice and a final response.
+
+Stopping or reaching the deadline requests cancellation through the
+optional hook. An already running tool can still finish later. Relay keeps
+the workspace reserved and checks the original conversation after restart.
+A late reply is shown for reconciliation only. Verify that the host has
+stopped and inspect the files before manually releasing the reservation.
