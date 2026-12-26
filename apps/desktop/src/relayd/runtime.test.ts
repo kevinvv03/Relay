@@ -49,6 +49,8 @@ describe("relayd runtime helpers", () => {
       { id: "3", displayName: "Reviewer" },
     ];
     const matched = parseMentions("@Dev Senior 请修复，顺便问 @Reviewer 和 @Dev Senior", members);
+    expect(parseMentions("> @Dev Senior\n@Dev @Reviewer\n~~~js\n@Dev Senior", members)
+      .map(m => m.id)).toEqual(["1","3"]);
     expect(matched.map((m) => m.id)).toEqual(["2", "3"]);
   });
 
@@ -137,11 +139,19 @@ describe("relayd runtime helpers", () => {
     const paused = chatDispatch(dir, "chat.pause", { runId: "r1" });
     expect((paused.run as { state: string }).state).toBe("paused");
 
-    const resumed = chatDispatch(dir, "chat.resume", { runId: "r1" });
-    expect((resumed.run as { state: string }).state).toBe("running");
-
+    expect(chatDispatch(dir, "chat.owner", { runId: "r1" })).toEqual({ groupId: "g1" });
+    expect(() => chatDispatch(dir, "chat.resume", {runId:"r1"})).toThrow("恢复记录");
+    expect(() => chatDispatch(dir, "chat.send", {groupId:"g1",content:"@Dev hello"})).toThrow("运行中");
+    expect(chatDispatch(dir, "chat.state", {groupId:"g1"}).messages).toHaveLength(0);
     const stopped = chatDispatch(dir, "chat.stop", { runId: "r1" });
     expect((stopped.run as { state: string }).state).toBe("stopped");
+    expect(() => chatDispatch(dir, "chat.stop", {runId:"r1"})).toThrow("结束");
+    const params = { groupId:"g1", content:"> @Dev hello", commandId:"same" };
+    const first = chatDispatch(dir,"chat.send",params);
+    expect(first.run).toBeNull();
+    expect(chatDispatch(dir,"chat.send",params)).toEqual(first);
+    expect(() => chatDispatch(dir,"chat.send",{...params,content:"changed"})).toThrow("标识");
+    expect(chatDispatch(dir,"chat.send",{...params,commandId:"next"})).not.toEqual(first);
   });
 
   it("encodes websocket frames, extracts assistant text, and inspects socket states", () => {
@@ -255,6 +265,14 @@ describe("relayd runtime helpers", () => {
       });
       const runId = (sent.run as { id: string }).id;
 
+      chatDispatch(dir, "chat.pause", {runId});
+      await expect.poll(() => {
+        const active = chatDispatch(dir,"chat.state",{groupId:"g1"}).activeRun as {steps:{status:string}[]};
+        return active.steps[0]?.status;
+      }).toBe("succeeded");
+      expect(revCalls).toBe(0);
+      expect(recoverStaleRuns(dir).runsRecovered).toBe(0);
+      chatDispatch(dir, "chat.resume", {runId});
       let state = "running";
       let round = 0;
       let verdict = "";
@@ -280,4 +298,64 @@ describe("relayd runtime helpers", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+});
+
+it("batches independent read-only tasks and resumes at synthesis", async () => {
+  const dir = makeTempDir();
+  let count = 0;
+  let pending = 0;
+  let peak = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    const call = ++count;
+    peak = Math.max(peak, ++pending);
+    const content = call === 1 ? JSON.stringify({
+      summary: "check",
+      delegations: ["A","B"].map(task => ({memberId:"m2",task})),
+    }) : "ok";
+    setTimeout(() => {
+      pending--;
+      res.writeHead(200, { "Content-Type":"application/json" });
+      res.end(JSON.stringify({choices:[{message:{content}}]}));
+    }, call === 2 || call === 3 ? 160 : 5);
+  });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    try {
+      const now = nowIso();
+      withTx(dir, (db) => {
+        db.prepare(
+          `INSERT INTO agent_connections
+           (id, name, kind, endpoint, model, has_secret, status, detail, checked_at, created_at)
+           VALUES ('a1', 'MockOAI', 'openai_compat', ?, 'test-model', 0, 'available', '', ?, ?)`,
+        ).run(`http://127.0.0.1:${port}`, now, now);
+        db.prepare(
+          `INSERT INTO groups (id, name, workspace_path, description, revision, created_at)
+           VALUES ('g1', 'Rework Crew', '', '', 1, ?)`,
+        ).run(now);
+        db.prepare(
+          `INSERT INTO group_members
+           (id, group_id, display_name, role, agent_id, prompt_mode, prompt_text, session_id, sort_order, created_at)
+           VALUES ('m1', 'g1', '开发', 'general', 'a1', '', '', '', 0, ?),
+                  ('m2', 'g1', '审查', 'code_reviewer', 'a1', '', '', '', 1, ?)`,
+        ).run(now, now);
+      });
+
+      const req = {groupId:"g1", mode:"team", content:"@开发 test", commandId:"job"};
+      const sent = chatDispatch(dir,"chat.send",req);
+      const runId = (sent.run as {id:string}).id;
+      expect(chatDispatch(dir,"chat.send",req)).toEqual(sent);
+      await expect.poll(() => count).toBe(3);
+      chatDispatch(dir,"chat.pause",{runId});
+      await expect.poll(() => pending).toBe(0);
+      expect(peak).toBe(2);
+      await new Promise(r => setTimeout(r, 50));
+      chatDispatch(dir,"chat.resume",{runId});
+      await expect.poll(() => (chatDispatch(dir,"chat.state",{groupId:"g1"}).activeRun as {state:string}).state).toBe("awaiting_accept");
+      expect(count).toBe(4);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
 });

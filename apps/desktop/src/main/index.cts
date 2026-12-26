@@ -404,6 +404,10 @@ function connect() {
         params && typeof params === "object"
           ? { ...(params as Record<string, unknown>) }
           : {};
+      if (method === "chat.resume") {
+        const owner = await callBackend("chat.owner", { runId: raw.runId }, 10000) as { groupId?: string };
+        raw.groupId = owner.groupId;
+      }
       const groupId = typeof raw.groupId === "string" ? raw.groupId.trim() : "";
       if (!groupId) {
         throw new Error("缺少群组标识，无法校验成员权限");
