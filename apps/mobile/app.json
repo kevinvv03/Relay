@@ -4,7 +4,7 @@
     "slug": "relay-mobile",
     "version": "0.3.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "scheme": "relay",
     "plugins": [
       [
