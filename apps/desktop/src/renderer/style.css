@@ -1087,9 +1087,40 @@ kbd {
   pointer-events: auto;
 }
 
+.delivery-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.delivery-hint button { padding: 2px 6px; }
+:root button.dm-destructive { background: #b42332; color: white; border-color: #b42332; }
+.group-chat-layout :is(button, [tabindex]):focus-visible,
+.model-menu-item[data-highlighted="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+.send-control { display: inline-flex; }
+.send-control:focus-visible::after,
+.group-chat-layout :is(.composer-tool-btn, .icon-btn-subtle, .send-btn, .msg-hover-bar button)[title]:focus-visible::after {
+  content: attr(title);
+  position: fixed;
+  left: 50%;
+  bottom: 60px;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 80vw;
+  background: var(--bg-popover);
+  color: var(--text-primary);
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12px;
+  pointer-events: none;
+  z-index: 50;
+}
 .msg-hover-bar button {
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -3881,6 +3912,18 @@ select:focus {
   font-size: 12px;
 }
 
+.model-menu .model-menu-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+@media (max-width: 640px) {
+  .gc-head-title-group.dm-title { flex-direction: column; align-items: stretch; gap: 0; flex: 1; }
+  .dm-title .gc-member-count { overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
+  .gc-header:has(.dm-title) { gap: 4px; padding-right: 6px; }
+  .gc-header:has(.dm-title) .gc-head-left { gap: 5px; }
+  .model-dropdown .model-menu { max-width: calc(100vw - 24px); }
+}
 .model-menu-empty {
   padding: 10px;
   font-size: 12px;

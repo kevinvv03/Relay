@@ -11,6 +11,7 @@ import { AppSidebar, type GroupSummaryMeta } from "./AppSidebar";
 import { formatMessageSnippet } from "./chatUtils";
 import { DirectChat } from "./DirectChat";
 import { GroupChat } from "./GroupChat";
+import { forgetDraft } from "./drafts";
 import { GroupEditor } from "./GroupModal";
 import {
   type AgentConnection,
@@ -540,7 +541,7 @@ export function App() {
 
       <div className="center">
         {activeDirect ? (
-          <DirectChat
+          <DirectChat key={activeDirect.id}
             thread={activeDirect}
             sidebarHidden={sidebarHidden}
             userProfile={userProfile}
@@ -557,7 +558,7 @@ export function App() {
             onNotify={notify}
           />
         ) : activeGroup ? (
-          <GroupChat
+          <GroupChat key={activeGroup.id}
             group={activeGroup}
             busy={busy}
             sidebarHidden={sidebarHidden}
@@ -831,6 +832,7 @@ export function App() {
                     void attempt(async () => {
                       if (!activeGroup) return;
                       await window.relay.removeGroup(activeGroup.id);
+                      forgetDraft(`group:${activeGroup.id}`);
                       const remaining = await loadGroups();
                       pickGroup(remaining[0]);
                       notify("已删除群聊");
