@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-6549e9" alt="Release"></a>
+  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/release-v0.3.0-6549e9" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-1f2937" alt="Platform">
   <img src="https://img.shields.io/badge/runtime-Electron%20%2B%20Node.js%2024%20%7C%20Expo-339933" alt="Runtime">
@@ -71,13 +71,13 @@
 
 ## 下载与安装
 
-前往 [Releases（v0.2.0）](https://github.com/kevinvv03/Relay/releases/tag/v0.2.0) 下载最新安装包（校验值文件 `.sha256` 同步附在 Release 页面）：
+前往 [Releases（v0.3.0）](https://github.com/kevinvv03/Relay/releases/tag/v0.3.0) 下载最新安装包（校验值文件 `.sha256` 同步附在 Release 页面）：
 
 | 平台 | 文件 | 大小 | 说明 |
 | :--- | :--- | :--- | :--- |
-| macOS (Apple Silicon) | [Relay-0.2.0-arm64.dmg](https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-0.2.0-arm64.dmg) | 127 MB | 推荐，拖入「应用程序」即可使用 |
-| macOS (Apple Silicon) | [Relay-0.2.0-arm64.zip](https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-0.2.0-arm64.zip) | 116 MB | 免镜像解压版 |
-| Android | [Relay-Mobile-v0.2.0.apk](https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-Mobile-v0.2.0.apk) | 143 MB | CI 构建的测试签名包（`app-debug.apk`），支持侧载安装 |
+| macOS (Apple Silicon) | [Relay-0.3.0-arm64.dmg](https://github.com/kevinvv03/Relay/releases/download/v0.3.0/Relay-0.3.0-arm64.dmg) | 126 MB | 推荐，拖入「应用程序」即可使用 |
+| macOS (Apple Silicon) | [Relay-0.3.0-arm64.zip](https://github.com/kevinvv03/Relay/releases/download/v0.3.0/Relay-0.3.0-arm64.zip) | 116 MB | 免镜像解压版 |
+| Android | [Relay-Mobile-v0.3.0.apk](https://github.com/kevinvv03/Relay/releases/download/v0.3.0/Relay-Mobile-v0.3.0.apk) | CI 构建 | 测试签名包（`app-debug.apk`），支持侧载安装 |
 | iOS | — | — | 签名 `.ipa` / TestFlight 需付费 Apple Developer 账号；免费方案可将 Actions 中的 `relay-mobile-pwa-web` 托管至静态站点并通过 Safari「添加到主屏幕」使用 |
 
 > macOS 安装包目前使用临时 ad-hoc 签名（未公证）。若首次打开提示“无法验证开发者”，请在终端执行：

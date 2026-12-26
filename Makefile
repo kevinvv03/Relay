@@ -43,5 +43,5 @@ test-desktop: verify-release
 	node apps/desktop/tests/workbench.mjs
 
 archive-macos: test-desktop
-	ditto -c -k --keepParent build/Relay.app build/Relay-0.1.0-arm64.zip
-	cd build && shasum -a 256 Relay-0.1.0-arm64.zip > Relay-0.1.0-arm64.zip.sha256
+	ditto -c -k --keepParent build/Relay.app build/Relay-0.3.0-arm64.zip
+	cd build && shasum -a 256 Relay-0.3.0-arm64.zip > Relay-0.3.0-arm64.zip.sha256

@@ -29,8 +29,8 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
         CFBundleDisplayName="Relay",
         CFBundleIdentifier="app.relay.local",
         CFBundleExecutable="Relay",
-        CFBundleShortVersionString="0.1.0",
-        CFBundleVersion="1",
+        CFBundleShortVersionString="0.3.0",
+        CFBundleVersion="3",
     )
     plist.write_bytes(plistlib.dumps(info))
     (contents / "MacOS/Electron").rename(contents / "MacOS/Relay")
@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
         else:
             shutil.copytree(desktop / folder, app / folder)
     (app / "package.json").write_text(
-        json.dumps({"name": "Relay", "version": "0.1.0", "main": "dist/main/index.cjs"})
+        json.dumps({"name": "Relay", "version": "0.3.0", "main": "dist/main/index.cjs"})
     )
     for name in ("LICENSE", "LICENSES.chromium.html"):
         shutil.copy2(electron / name, resources / name)
