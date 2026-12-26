@@ -252,7 +252,13 @@ describe("relayd runtime helpers", () => {
         };
         const sys = parsed.messages?.[0]?.content ?? "";
         let reply: string;
-        if (sys.includes("代码评审者")) {
+        if (sys.startsWith("阻塞项核验")) {
+          const raw = parsed.messages?.at(-1)?.content ?? "";
+          const version = JSON.parse(raw.split("只输出 JSON，结构为 ").at(-1)!).version;
+          const developer = sys.includes("你是开发者");
+          reply = JSON.stringify({version,items:[{id:"B1",decision:developer?"repair":"accept",
+            evidence:"result.txt line 1 lacks a zero check",...(developer?{plan:"add a zero check"}:{})}]});
+        } else if (sys.includes("代码评审者")) {
           revCalls += 1;
           reply =
             revCalls === 1
