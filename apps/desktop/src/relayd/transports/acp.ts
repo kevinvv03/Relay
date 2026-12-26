@@ -1,3 +1,4 @@
+import { RELAY_VERSION } from "../version.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { JsonRpcStreamClient } from "./jsonrpc.js";
 
@@ -249,7 +250,7 @@ export async function probeAcpEndpoint(
         "initialize",
         {
           protocolVersion: 1,
-          clientInfo: { name: "relay", version: "0.1.0" },
+          clientInfo: { name: "relay", version: RELAY_VERSION },
           clientCapabilities: {},
         },
         timeoutMs,
@@ -424,7 +425,7 @@ export async function runAcpSession(
           "initialize",
           {
             protocolVersion: 1,
-            clientInfo: { name: "relay", version: "0.1.0" },
+            clientInfo: { name: "relay", version: RELAY_VERSION },
             clientCapabilities: {},
           },
           15_000,

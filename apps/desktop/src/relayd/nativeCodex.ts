@@ -1,3 +1,4 @@
+import { RELAY_VERSION } from "./version.js";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -258,7 +259,7 @@ export class CodexWsClient {
     client.hello = await client.rpc(
       "initialize",
       {
-        clientInfo: { name: "relay_desktop", title: "Relay Desktop", version: "0.1.0" },
+        clientInfo: { name: "relay_desktop", title: "Relay Desktop", version: RELAY_VERSION },
         capabilities: { experimentalApi: true },
       },
       timeoutMs,

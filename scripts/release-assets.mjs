@@ -22,6 +22,16 @@ export function projectVersion(root) {
       throw new Error("Version mismatch in " + path + ", expected " + version);
     }
   }
+  const required = [
+    ["apps/desktop/src/relayd/version.ts", /^export const RELAY_VERSION = "([^"]+)";$/m],
+    ["pyproject.toml", /^version = "([^"]+)"$/m],
+    ["uv.lock", /^name = "relayd"\r?\nversion = "([^"]+)"$/m],
+  ];
+  for (const [path, pattern] of required) {
+    if (readFileSync(join(root, path), "utf8").match(pattern)?.[1] !== version) {
+      throw new Error("Version mismatch in " + path + ", expected " + version);
+    }
+  }
   return version;
 }
 

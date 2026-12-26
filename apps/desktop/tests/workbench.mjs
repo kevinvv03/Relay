@@ -28,6 +28,8 @@ try {
 
   // Verify roles tab inside Codex-style Settings modal shows built-in roles
   await page.getByRole("button", { name: "打开设置" }).first().click();
+  await page.getByRole("button", { name: "通用与说明" }).click();
+  await see("Relay · 桌面版 " + await app.evaluate(({ app }) => app.getVersion()));
   await page.getByRole("button", { name: /角色与提示词/ }).click();
   await see("开发者");
   await see("代码评审者");

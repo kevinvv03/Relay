@@ -1,3 +1,4 @@
+import { RELAY_VERSION } from "../../relayd/version.js";
 import { useEffect, useRef, useState } from "react";
 import {
   Check,
@@ -441,7 +442,7 @@ export function SettingsModal({
             {activeTab === "about" && (
               <div className="settings-section">
                 <div className="settings-card column">
-                  <b>Relay · 桌面版 0.1.0</b>
+                  <b>Relay · 桌面版 {RELAY_VERSION}</b>
                   <small>
                     运行环境：Node.js {runtime.replace(/^node-/, "") || "—"} ·
                     SQLite（WAL）· 私有 Unix Domain Socket

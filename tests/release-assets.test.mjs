@@ -23,6 +23,17 @@ test("a stable version must agree across all application manifests", t => {
   writeFileSync(expo, '{"expo":{"version":"1.2.2"}}');
   assert.throws(() => projectVersion(root), /apps\/mobile\/app.json/);
   writeFileSync(expo, '{"expo":{"version":"1.2.3"}}');
+  mkdirSync(join(root, "apps/desktop/src/relayd"), { recursive: true });
+  const client = join(root, "apps/desktop/src/relayd/version.ts");
+  writeFileSync(client, 'export const RELAY_VERSION = "0.1.0";\n');
+  assert.throws(() => projectVersion(root), /version\.ts/);
+  writeFileSync(client, 'export const RELAY_VERSION = "1.2.3";\n');
+  writeFileSync(join(root, "pyproject.toml"), '[project]\nversion = "0.1.0"\n');
+  assert.throws(() => projectVersion(root), /pyproject\.toml/);
+  writeFileSync(join(root, "pyproject.toml"), '[project]\nversion = "1.2.3"\n');
+  writeFileSync(join(root, "uv.lock"), 'name = "relayd"\nversion = "0.1.0"\n');
+  assert.throws(() => projectVersion(root), /uv\.lock/);
+  writeFileSync(join(root, "uv.lock"), 'name = "relayd"\nversion = "1.2.3"\n');
   assert.equal(projectVersion(root), "1.2.3");
   writeFileSync(join(root, "package.json"), '{"version":"01.2.3"}');
   assert.throws(() => projectVersion(root), /stable/);

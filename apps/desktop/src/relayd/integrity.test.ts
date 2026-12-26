@@ -13,6 +13,7 @@ import {
 } from "./direct.js";
 import { callOpenAiCompatibleStream } from "./transports/httpSse.js";
 import { runAcpSession } from "./transports/acp.js";
+import { RELAY_VERSION } from "./version.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -138,7 +139,8 @@ it.each(["end_turn", "max_tokens", "cancelled", "refusal"])(
  const rl=require("node:readline").createInterface({input:process.stdin});
  const send=data=>console.log(JSON.stringify({jsonrpc:"2.0",...data}));
  rl.on("line",line=>{
-  const {method,id}=JSON.parse(line);
+  const {method,id,params}=JSON.parse(line);
+  if(method==="initialize" && params.clientInfo.version!==process.argv[2])process.exit(1);
   if(method==="initialize")return send({id,result:{protocolVersion:1,agentCapabilities:{loadSession:true}}});
   if(!id)return;
   for(const sessionId of ["other","active"])send({method:"session/update",params:{sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:method}}}});
@@ -146,7 +148,7 @@ it.each(["end_turn", "max_tokens", "cancelled", "refusal"])(
  });`;
     const r = await runAcpSession({
       command: process.execPath,
-      args: ["-e", script, reason],
+      args: ["-e", script, reason, RELAY_VERSION],
       prompt: "test",
       sessionId: "active",
       signal: new AbortController().signal,
