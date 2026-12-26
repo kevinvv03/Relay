@@ -17,6 +17,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { MODE_OPTIONS } from "./CollaborationModeSelector";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { GroupAvatar } from "./AppSidebar";
 import { AttachmentCard } from "./AttachmentCard";
@@ -91,7 +92,7 @@ export function GroupChat({
 }) {
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [activeRun, setActiveRun] = useState<GroupRun | null>(null);
-  const [mode, setMode] = useState<ChatMode>("repair_review");
+  const [mode, setMode] = useState<ChatMode>("chat");
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [showRightPanel, setShowRightPanel] = useState(() => {
@@ -207,6 +208,9 @@ export function GroupChat({
 
   useEffect(() => {
     page.current = [];
+    setMode("chat");
+    setNote("");
+    setInput("");
     setHasOlder(false);
     setMessages([]);
     setActiveRun(null);
@@ -703,27 +707,21 @@ export function GroupChat({
             {hasOlder && <button className="run-btn" onClick={()=>void refresh(true)}>加载更早消息</button>}
             {filteredMessages.length === 0 ? (
               <div className="empty-chat">
-                <div className="empty-chat-avatars">
-                  {group.members.slice(0, 4).map((m) => (
-                    <MemberAvatar
-                      key={m.id}
-                      memberId={m.id}
-                      name={m.agentName || m.displayName}
-                      role={m.role}
-                      iconDataUrl={m.agentIconDataUrl}
-                      kind={m.agentKind}
-                      endpoint={m.agentEndpoint}
-                      size={40}
-                      presence={mapAgentStatusToPresence(m.agentStatus)}
-                      showPresence
-                    />
-                  ))}
-                </div>
-                <p>
-                  {searchQuery.trim()
-                    ? "没有找到匹配的消息"
-                    : "在下方输入需求，或 @ 成员开始协作"}
-                </p>
+                {searchQuery.trim() ? <p>没有找到匹配的消息</p> : <>
+                  <h3>{mode === "chat" ? "选择成员开始对话" : MODE_OPTIONS.find(m=>m.id===mode)?.label}</h3>
+                  <p>{mode === "chat" ? "点选成员填入 @，再输入你的问题。" : MODE_OPTIONS.find(m=>m.id===mode)?.desc}</p>
+                  <div className="empty-chat-avatars">
+                    {group.members.map(m=>(
+                      <button key={m.id} type="button" className="member-shortcut" onClick={()=>insertMention(m.displayName)}>
+                        <MemberAvatar
+                          memberId={m.id} name={m.agentName || m.displayName} role={m.role}
+                          iconDataUrl={m.agentIconDataUrl} kind={m.agentKind} endpoint={m.agentEndpoint}
+                          size={32} presence={mapAgentStatusToPresence(m.agentStatus)} showPresence />
+                        <span><b>{m.displayName}</b><small>{m.roleName || roleLabels[m.role] || m.role}</small></span>
+                      </button>
+                    ))}
+                  </div>
+                </>}
               </div>
             ) : (
               filteredMessages.map((msg, idx) => {
