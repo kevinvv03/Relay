@@ -380,6 +380,7 @@ export function GroupChat({
           runId:activeRun.id,version:activeRun.version,epoch:activeRun.controlEpoch,...confirmed,
           action,status:testStatus,detail:note.trim(),
         });
+        setTestStatus("passed");
         setNote("");
       }
       await refresh();
@@ -699,11 +700,13 @@ export function GroupChat({
         {activeRun?.state === "awaiting_accept" && activeRun.mode !== "team" &&
           <div className="review-actions">
             <input aria-label="测试证据或补充要求" placeholder="填写测试记录、免测原因或补充要求" value={note} onChange={e=>setNote(e.target.value)} />
-            {activeRun.mode === "repair_review" && <>
+            {activeRun.mode === "repair_review" && activeRun.latestVerdict === "approved" && <>
               <select aria-label="测试结果" value={testStatus} onChange={e=>setTestStatus(e.target.value)}>
                 <option value="passed">测试通过</option><option value="failed">测试失败</option><option value="waived">明确免测</option>
               </select>
-              <button className="run-btn" disabled={!note.trim()} onClick={()=>void control("test")}>记录</button>
+              <button className="run-btn" disabled={!note.trim()} onClick={()=>void control("test")}>
+                {testStatus === "failed" && activeRun.round < activeRun.maxRounds ? "记录并返修" : "记录"}
+              </button>
             </>}
             <button className="run-btn" disabled={!note.trim()} onClick={()=>void control("return")}>
               {activeRun.mode === "repair_review" ? "退回返修" : "补充并重审"}
