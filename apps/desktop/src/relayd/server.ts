@@ -24,10 +24,11 @@ export async function resolveGroupSecrets(dir:string, method:string, params:Data
   if (!ids.length || !process.send) return {};
   const request = randomUUID();
   return new Promise<Record<string,string>>((resolve,reject) => {
-    const receive = (reply:{request?:string;secrets?:Record<string,string>}) => {
+    const receive = (reply:{request?:string;unavailable?:boolean;secrets?:Record<string,string>}) => {
       if (reply.request !== request) return;
       clearTimeout(timer);
       process.off("message",receive);
+      if (reply.unavailable) return reject(new Error("系统安全存储不可用，请在桌面核对授权"));
       resolve(Object.fromEntries(Object.entries(reply.secrets ?? {}).filter(([id]) => ids.includes(id))));
     };
     const timer = setTimeout(() => {

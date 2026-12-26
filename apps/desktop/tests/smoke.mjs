@@ -47,6 +47,26 @@ try {
   );
   assert.deepEqual(await page.evaluate(() => window.relay.status()), status);
   console.log("reopen ok");
+
+  // The launcher may disappear while the window and IPC connection remain live.
+  await app.evaluate(() => {
+    globalThis.pipeFailures = [];
+    process.on("uncaughtExceptionMonitor", error => globalThis.pipeFailures.push(error.code));
+  });
+  app.process().stderr.destroy();
+  app.process().stdout.destroy();
+  const failures = await app.evaluate(async () => {
+    process.nextTick(() => {
+      process.stderr.write("diagnostic after launcher exit\n");
+      process.stdout.write("output after launcher exit\n");
+      console.error("late diagnostic");
+    });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    return globalThis.pipeFailures;
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(await page.evaluate(() => window.relay.status()), status);
+  console.log("closed diagnostic pipes ok");
 } finally {
   await app.close();
 }
