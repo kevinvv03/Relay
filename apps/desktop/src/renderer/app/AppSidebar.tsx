@@ -1,3 +1,4 @@
+import { shortcuts } from "./shortcuts";
 import {
   Bug,
   Code2,
@@ -175,12 +176,21 @@ export function AppSidebar({
           <Search size={15} />
           <input
             ref={searchBoxRef}
-            aria-label="搜索群聊"
+            aria-label="搜索会话"
+            title={shortcuts.search.detail}
+            onKeyDown={e => {
+              if (e.key === "Escape" && query && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                onQueryChange("");
+              }
+            }}
             value={query}
-            placeholder="搜索"
+            placeholder="搜索会话、成员或模型"
             onChange={(e) => onQueryChange(e.target.value)}
           />
-          <kbd>⌘ K</kbd>
+          {query ? <button className="icon-btn-subtle" aria-label="清除搜索"
+            onClick={() => { onQueryChange(""); searchBoxRef?.current?.focus(); }}><X size={14} /></button>
+            : <kbd>{shortcuts.search.label}</kbd>}
         </div>
       </div>
 
@@ -354,7 +364,7 @@ export function AppSidebar({
             })
           ) : (
             <div className="sidebar-empty dm-empty">
-              {onCreateDirect ? "点击 + 发起独立私聊" : "独立私聊即将支持"}
+              {query.trim() ? "没有匹配的私聊" : onCreateDirect ? "点击 + 发起独立私聊" : "独立私聊即将支持"}
             </div>
           )}
         </div>

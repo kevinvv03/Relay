@@ -1,3 +1,4 @@
+import { shortcuts } from "./shortcuts";
 import { ReviewInbox } from "./ReviewInbox";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Menu, MessageSquare, PanelLeft, Plus, Settings, X, UsersRound, ArrowUpRight } from "lucide-react";
@@ -96,7 +97,8 @@ function NewDirectModal({
     systemPrompt?: string;
   }) => Promise<void>;
 }) {
-  const [agentId, setAgentId] = useState(agents[0]?.id ?? "");
+  const [savedAgentId, setAgentId] = useState("");
+  const agentId = savedAgentId || agents[0]?.id || "";
   const selectedAgent = agents.find((a) => a.id === agentId);
   const availableModels =
     selectedAgent?.models && selectedAgent.models.length > 0
@@ -275,6 +277,8 @@ export function App() {
   const [toast, notify] = useState("");
   const [query, search] = useState("");
   const [modal, open] = useState("");
+  const [settingsOpen, showSettings] = useState(false);
+  const [entry, setEntry] = useState<"detect" | "api" | undefined>();
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("agents");
   const [drawer, slide] = useState("");
   const searchBox = useRef<HTMLInputElement>(null);
@@ -413,13 +417,15 @@ export function App() {
     open("");
   }
 
-  function openSettings(tab: SettingsTab = "agents") {
+  function openSettings(tab: SettingsTab = "agents", start?: "detect" | "api") {
+    setEntry(start);
+    notify("");
     setSettingsTab(tab);
     if (tab === "agents") {
       void loadAgents();
       void loadPresets();
     }
-    open("settings");
+    showSettings(true);
     slide("");
   }
 
@@ -446,8 +452,9 @@ export function App() {
       }
     });
     const key = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]")) return;
       if (e.key === "Escape") slide("");
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === shortcuts.search.key) {
         e.preventDefault();
         setSidebarHidden(false);
         try {
@@ -458,7 +465,7 @@ export function App() {
         slide("left");
         requestAnimationFrame(() => searchBox.current?.focus());
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === shortcuts.sidebar.key) {
         const target = e.target as HTMLElement | null;
         const isEditable =
           target &&
@@ -598,10 +605,18 @@ export function App() {
                 <UsersRound size={28} />
               </div>
               <h2>今天想和谁协作？</h2>
-              <p className="welcome-desc">在群聊里分工和审查代码，或与一个 Agent 单独对话。</p>
+              {!agents.length ? <>
+                <p className="welcome-desc">连接第一个 Agent，然后发起私聊或创建协作群。</p>
+                <div className="welcome-actions">
+                  <button className="primary" disabled={busy} onClick={() => openSettings("agents", "detect")}>
+                    检测本机 Agent
+                  </button>
+                  <button disabled={busy} onClick={() => openSettings("agents", "api")}>添加 API</button>
+                </div>
+              </> : <p className="welcome-desc">在群聊里分工和审查代码，或与一个 Agent 单独对话。</p>}
               <div className="welcome-actions">
                 <button
-                  className="primary"
+                  className={agents.length ? "primary" : ""}
                   disabled={busy}
                   onClick={() => open("group-create")}
                 >
@@ -629,7 +644,7 @@ export function App() {
         )}
       </div>
 
-      {modal === "settings" && (
+      {settingsOpen && (
         <SettingsModal
           activeTab={settingsTab}
           onTabChange={(tab) => {
@@ -639,7 +654,10 @@ export function App() {
               void loadPresets();
             }
           }}
-          onClose={() => open("")}
+          entry={entry}
+          feedback={toast}
+          groups={groups}
+          onClose={() => { showSettings(false); notify(""); }}
           runtime={runtime}
           agents={agents}
           detected={detected}
@@ -730,19 +748,25 @@ export function App() {
               notify("已恢复默认系统提示词");
             })
           }
-          onCreateCustomRole={(params: {
+          onCreateCustomRole={async (params: {
+            id?: string;
             name: string;
             description: string;
             accessMode: RoleAccessMode;
             promptText: string;
             structuredVerdict: boolean;
-          }) =>
-            attempt(async () => {
-              await window.relay.createCustomRole(params);
+          }) => {
+            let saved = false;
+            await attempt(async () => {
+              if (params.id) await window.relay.updateCustomRole({ ...params, id: params.id });
+              else await window.relay.createCustomRole(params);
+              saved = true;
               await loadRoles();
-              notify("已创建自定义角色");
-            })
-          }
+              await loadGroups();
+              notify(params.id ? "已更新自定义角色" : "已创建自定义角色");
+            });
+            return saved;
+          }}
           onRemoveCustomRole={(id) =>
             attempt(async () => {
               await window.relay.removeCustomRole(id);
@@ -823,9 +847,9 @@ export function App() {
                 」及其成员绑定，已绑定的项目目录和 Agent 连接不受影响。
               </p>
               <div className="actions">
-                <button onClick={() => open("")}>取消</button>
+                <button autoFocus onClick={() => open("")}>取消</button>
                 <button
-                  className="primary"
+                  className="confirm-danger"
                   disabled={busy}
                   onClick={() =>
                     void attempt(async () => {
@@ -842,10 +866,11 @@ export function App() {
               </div>
             </>
           )}
+          {toast && !settingsOpen && <div className="toast" role="status">{toast}</div>}
         </Modal>
       )}
 
-      {toast && (
+      {toast && !settingsOpen && !modal && (
         <div className="toast" role="status">
           {toast}
         </div>

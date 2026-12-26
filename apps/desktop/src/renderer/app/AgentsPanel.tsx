@@ -201,6 +201,7 @@ function formatDetectDetail(detail: string): string {
 }
 
 export function AgentsPanel({
+  entry,
   agents,
   detected,
   presets = FALLBACK_PRESETS,
@@ -213,6 +214,7 @@ export function AgentsPanel({
   onRemove,
   onFetchModels,
 }: {
+  entry?: "detect" | "api";
   agents: AgentConnection[];
   detected: DetectedAgent[];
   presets?: ProviderPreset[];
@@ -237,7 +239,7 @@ export function AgentsPanel({
     apiKey?: string;
   }) => Promise<{ ok: boolean; models: string[]; error: string }>;
 }) {
-  const [tab, setTab] = useState<"connected" | "detect">("connected");
+  const [tab, setTab] = useState<"connected" | "detect">(entry === "detect" ? "detect" : "connected");
   const [kind, setKind] = useState<AgentKind>("openai_compat");
   const [protocol, setProtocol] = useState<ApiProtocol>("openai_chat");
   const [activePresetId, setActivePresetId] = useState("deepseek");
@@ -249,7 +251,7 @@ export function AgentsPanel({
     "deepseek-reasoner",
   ]);
   const [apiKey, setApiKey] = useState("");
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(entry === "api");
   const [fetchingModels, setFetchingModels] = useState(false);
   const [fetchHint, setFetchHint] = useState("");
 

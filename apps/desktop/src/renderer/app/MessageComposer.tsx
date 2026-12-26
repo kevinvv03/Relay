@@ -10,6 +10,8 @@ import {
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
 import { roleLabels, type ChatMode, type GroupMember } from "./model";
 
+import { useDismiss } from "./useDismiss";
+
 const QUICK_EMOJIS = ["👍", "❤️", "🎉", "👀", "🚀", "✅", "🤔", "🙏", "💡", "🛠️"];
 const MAX_IMAGES = 4;
 
@@ -58,6 +60,7 @@ export function MessageComposer({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const emojiRef = useRef<HTMLDivElement>(null);
 
+  useDismiss(showEmoji, () => setShowEmoji(false));
   const mentionCandidates = mentionRange
     ? members.filter((m) => {
         const q = mentionRange.query.trim().toLowerCase();

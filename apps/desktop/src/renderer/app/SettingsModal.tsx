@@ -1,3 +1,7 @@
+import { version } from "../../../package.json";
+import { Fragment } from "react";
+import { shortcuts } from "./shortcuts";
+import type { Group } from "./model";
 import { useEffect, useRef, useState } from "react";
 import {
   Check,
@@ -58,10 +62,11 @@ const NAV_ITEMS: {
   { id: "roles", label: "角色与提示词", icon: ShieldCheck },
   { id: "remote", label: "手机远程控制", icon: Smartphone },
   { id: "appearance", label: "外观与主题", icon: Sun },
-  { id: "about", label: "通用与说明", icon: Info },
+  { id: "about", label: "关于与快捷键", icon: Info },
 ];
 
 export function SettingsModal({
+  entry, feedback, groups,
   activeTab,
   onTabChange,
   onClose,
@@ -88,6 +93,9 @@ export function SettingsModal({
   onCreateCustomRole,
   onRemoveCustomRole,
 }: {
+  groups: Group[];
+  entry?: "detect" | "api";
+  feedback: string;
   activeTab: SettingsTab;
   onTabChange: (tab: SettingsTab) => void;
   onClose: () => void;
@@ -128,15 +136,17 @@ export function SettingsModal({
   }) => Promise<void>;
   onResetRole: (id: string) => Promise<void>;
   onCreateCustomRole: (params: {
+    id?: string;
     name: string;
     description: string;
     accessMode: RoleAccessMode;
     promptText: string;
     structuredVerdict: boolean;
-  }) => Promise<void>;
+  }) => Promise<void | boolean>;
   onRemoveCustomRole: (id: string) => Promise<void>;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const [avatarError, setAvatarError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const [nameDraft, setNameDraft] = useState(userProfile.displayName);
@@ -157,6 +167,7 @@ export function SettingsModal({
     const d = dialogRef.current;
     if (!d) return;
     d.showModal();
+    if (entry === "detect") void onDetect();
     return () => d.close();
   }, []);
 
@@ -186,12 +197,13 @@ export function SettingsModal({
 
   const handleAvatarUpload = async (file?: File) => {
     if (!file || !onUpdateUserProfile) return;
+    setAvatarError("");
     try {
       const dataUrl = await compressAvatarFile(file);
       onUpdateUserProfile({ ...userProfile, avatarUrl: dataUrl });
       onNotify?.("已更新头像");
     } catch (e) {
-      onNotify?.(String(e).replace(/^.*Error: /, ""));
+      setAvatarError(String(e).replace(/^.*Error: /, ""));
     }
   };
 
@@ -220,6 +232,7 @@ export function SettingsModal({
                 key={item.id}
                 type="button"
                 className={`settings-nav-item ${activeTab === item.id ? "active" : ""}`.trim()}
+                aria-current={activeTab === item.id ? "page" : undefined}
                 onClick={() => onTabChange(item.id)}
               >
                 <Icon size={16} />
@@ -245,6 +258,7 @@ export function SettingsModal({
           <div className="settings-content-body scroll">
             {activeTab === "agents" && (
               <AgentsPanel
+                entry={entry}
                 agents={agents}
                 detected={detected}
                 presets={presets}
@@ -261,6 +275,7 @@ export function SettingsModal({
 
             {activeTab === "roles" && (
               <RolesPanel
+                groups={groups}
                 roles={roles}
                 busy={busy}
                 onConfigure={onConfigureRole}
@@ -270,6 +285,7 @@ export function SettingsModal({
               />
             )}
 
+            {activeTab === "profile" && avatarError && <p role="alert">{avatarError}</p>}
             {activeTab === "profile" && (
               <div className="settings-section">
                 <div className="settings-card column">
@@ -441,11 +457,16 @@ export function SettingsModal({
             {activeTab === "about" && (
               <div className="settings-section">
                 <div className="settings-card column">
-                  <b>Relay · 桌面版 0.1.0</b>
+                  <b>Relay · 桌面版 {version}</b>
+                  <small>先添加连接，再发起私聊或创建群聊。群内用 @ 指定回复的成员。</small>
+                  <small>会话和设置保存在本机应用数据目录，项目文件保留在工作目录。</small>
+                  <details>
+                    <summary>诊断信息</summary>
                   <small>
                     运行环境：Node.js {runtime.replace(/^node-/, "") || "—"} ·
                     SQLite（WAL）· 私有 Unix Domain Socket
                   </small>
+                  </details>
                   <small>
                     支持检测并接入本机 Codex、Antigravity 与 OpenAI 兼容 API，
                     密钥经系统安全存储加密保存并按群成员最小范围传递。
@@ -454,20 +475,12 @@ export function SettingsModal({
                 <div className="settings-card column">
                   <b>快捷键</b>
                   <div className="shortcut-grid">
-                    <span>搜索群聊与成员</span>
-                    <kbd>⌘ K</kbd>
-                    <span>显示 / 隐藏侧边栏</span>
-                    <kbd>⌘ B</kbd>
-                    <span>显示 / 隐藏右侧栏</span>
-                    <kbd>⌘ \</kbd>
-                    <span>发送消息</span>
-                    <kbd>Enter</kbd>
-                    <span>消息换行</span>
-                    <kbd>Shift + Enter</kbd>
-                    <span>关闭弹窗 / 菜单</span>
-                    <kbd>Esc</kbd>
-                    <span>退出应用</span>
-                    <kbd>⌘ Q</kbd>
+                    {Object.entries(shortcuts).map(([id, shortcut]) => (
+                      <Fragment key={id}>
+                        <span>{shortcut.detail}</span>
+                        <kbd>{shortcut.label}</kbd>
+                      </Fragment>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -475,6 +488,7 @@ export function SettingsModal({
           </div>
         </div>
       </div>
+      {feedback && <div role="status" className="toast">{feedback}</div>}
     </dialog>
   );
 }

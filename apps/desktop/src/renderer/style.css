@@ -3055,6 +3055,7 @@ select {
   .compact {
     display: inline-flex;
   }
+  .welcome-drag,
   .gc-header {
     padding-left: 78px;
   }
@@ -4283,3 +4284,57 @@ button:focus-visible, [role="option"]:focus-visible {
 }
 .review-preview p { overflow-wrap: anywhere; margin-top: 8px; }
 .review-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Keep interactive text legible independently of decorative swatches. */
+:root { --accent-ink: color-mix(in srgb, var(--accent) 68%, black); }
+:root[data-theme="dark"] { --accent-ink: color-mix(in srgb, var(--accent) 28%, white); }
+:root .settings-nav-item[aria-current],
+:root .theme-segmented button[aria-checked="true"],
+:root .seg-tabs button.on,
+:root .mode-row button.on {
+  color: var(--accent-ink);
+  background: var(--tint);
+  box-shadow: inset 3px 0 var(--accent-ink);
+  font-weight: 600;
+}
+:root .settings-shell button:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+:root button.confirm-danger { background: #b42332; color: white; border-color: #b42332; }
+:root button.confirm-danger:hover { background: #921e29; }
+dialog .toast { pointer-events: none; overflow-wrap: anywhere; }
+.member-prompt-box pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.member-prompt-box summary, .settings-card summary { cursor: pointer; }
+.settings-content [role="alert"] { overflow-wrap: anywhere; color: var(--text-primary); }
+@media (max-width: 820px) {
+  .settings-dialog .settings-shell { grid-template: 88px minmax(0, 1fr) / minmax(0, 1fr); }
+  .settings-shell .settings-nav {
+    min-width: 0;
+    display: grid;
+    grid-template: repeat(2, 36px) / repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    padding: 6px;
+  }
+  .settings-nav .settings-nav-item {
+    min-width: 0;
+    min-height: 36px;
+    padding: 4px;
+    font-size: 12px;
+    gap: 4px;
+    justify-content: center;
+  }
+  .settings-content .form-grid-2 { grid-template-columns: minmax(0, 1fr); }
+  .settings-content :is(.seg-row, .seg-tabs, .row, .actions, .settings-card, .inline-input) { flex-wrap: wrap; }
+  .settings-content :is(.seg-row, .seg-tabs, .row, .actions, .settings-card, .inline-input, input, select, textarea, label, .agent-form) {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .settings-content :is(small, p, details, .url-preview) { overflow-wrap: anywhere; white-space: normal; }
+  .settings-content .detect-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .settings-content .detect-col-action { flex-wrap: wrap; grid-column: 1 / -1; }
+  .settings-content .preset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settings-content .avatar-preset-grid { grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)); }
+  .settings-content .theme-segmented { flex-wrap: wrap; }
+  .welcome-actions { flex-wrap: wrap; }
+}
+@media (max-width: 380px) {
+  .settings-nav-item svg { display: none; }
+}

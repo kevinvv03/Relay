@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Plus, RotateCcw, Trash2 } from "lucide-react";
 import {
   accessModeLabels,
@@ -10,6 +10,7 @@ import {
 
 export function RolesPanel({
   roles,
+  groups = [],
   busy,
   onConfigure,
   onReset,
@@ -17,6 +18,7 @@ export function RolesPanel({
   onRemoveCustom,
 }: {
   roles: RoleSpec[];
+  groups?: import("./model").Group[];
   busy: boolean;
   onConfigure: (params: {
     id: string;
@@ -25,12 +27,13 @@ export function RolesPanel({
   }) => Promise<void>;
   onReset: (id: string) => Promise<void>;
   onCreateCustom: (params: {
+    id?: string;
     name: string;
     description: string;
     accessMode: RoleAccessMode;
     promptText: string;
     structuredVerdict: boolean;
-  }) => Promise<void>;
+  }) => Promise<boolean | void>;
   onRemoveCustom: (id: string) => Promise<void>;
 }) {
   const builtins = roles.filter((r) => r.source === "builtin");
@@ -40,6 +43,10 @@ export function RolesPanel({
   const [mode, setMode] = useState<PromptMode>("default");
   const [promptText, setPromptText] = useState("");
 
+  const [customId, setCustomId] = useState("");
+  const [remove, setRemove] = useState<RoleSpec | null>(null);
+  const confirm = useRef<HTMLDialogElement>(null);
+  const usage = (id: string) => groups.filter(g => g.members.some(m => m.role === id)).map(g => g.name);
   const [creating, setCreating] = useState(false);
   const [cname, setCname] = useState("");
   const [cdesc, setCdesc] = useState("");
@@ -58,14 +65,26 @@ export function RolesPanel({
     setEditingId("");
   };
 
+  const startCustom = (role?: RoleSpec, copy = false) => {
+    setCustomId(copy ? "" : role?.id ?? "");
+    setCname((role?.name ?? "") + (copy ? " 副本" : ""));
+    setCdesc(role?.description ?? "");
+    setCaccess(role?.accessMode ?? "read_only");
+    setCprompt(role?.promptText ?? "");
+    setCverdict(role?.structuredVerdict ?? false);
+    setCreating(true);
+  };
+
   const submitCustom = async () => {
-    await onCreateCustom({
+    const saved = await onCreateCustom({
+      id: customId || undefined,
       name: cname.trim(),
       description: cdesc.trim(),
       accessMode: caccess,
       promptText: cprompt.trim(),
       structuredVerdict: cverdict,
     });
+    if (saved === false) return;
     setCname("");
     setCdesc("");
     setCaccess("read_only");
@@ -81,7 +100,7 @@ export function RolesPanel({
         <button
           className="primary"
           disabled={busy}
-          onClick={() => setCreating(!creating)}
+          onClick={() => startCustom()}
         >
           <Plus size={14} />
           新建角色
@@ -90,6 +109,7 @@ export function RolesPanel({
 
       {creating && (
         <div className="agent-form">
+          {customId && <p role="status">修改权限及提示词会影响后续任务。引用群聊 {usage(customId).join("、") || "无"}</p>}
           <label>
             角色名称
             <input
@@ -146,7 +166,7 @@ export function RolesPanel({
               disabled={busy || !cname.trim() || !cprompt.trim()}
               onClick={() => void submitCustom()}
             >
-              保存自定义角色
+              {customId ? "保存修改" : "保存自定义角色"}
             </button>
           </div>
         </div>
@@ -251,21 +271,37 @@ export function RolesPanel({
                     {accessModeLabels[role.accessMode]}
                   </span>
                 </div>
+                <button disabled={busy} onClick={() => startCustom(role)}>编辑</button>
+                <button disabled={busy} onClick={() => startCustom(role, true)}>复制</button>
                 <button
                   className="danger"
                   aria-label={`删除角色 ${role.name}`}
                   disabled={busy}
-                  onClick={() => void onRemoveCustom(role.id)}
+                  onClick={() => { setRemove(role); confirm.current?.showModal(); }}
                 >
                   <Trash2 size={14} />
                 </button>
               </div>
               {role.description && <small>{role.description}</small>}
+              <small>引用群聊 {usage(role.id).join("、") || "无"}</small>
               <small>{role.effectivePrompt}</small>
             </div>
           ))
         )}
       </div>
+      <dialog ref={confirm} aria-label="确认删除角色">
+        <form method="dialog">
+          <h3>删除「{remove?.name}」？</h3>
+          {remove && usage(remove.id).length > 0
+            ? <p>请先调整这些群的成员角色 {usage(remove.id).join("、")}</p>
+            : <p>删除后无法恢复。</p>}
+          <div className="actions">
+            <button autoFocus>取消</button>
+            <button className="confirm-danger" disabled={!remove || usage(remove.id).length > 0}
+              onClick={() => { if (remove) void onRemoveCustom(remove.id); }}>确认删除</button>
+          </div>
+        </form>
+      </dialog>
     </div>
   );
 }
