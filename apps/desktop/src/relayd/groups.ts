@@ -342,6 +342,10 @@ export function removeGroup(
 ): { removed: boolean; id: string } {
   const groupId = validText(params.id, 128).trim();
   withTx(dataDir, (db) => {
+    if (db.prepare("SELECT name FROM sqlite_master WHERE name='workspace_writers'").get() &&
+        db.prepare(`SELECT 1 FROM workspace_writers w JOIN group_runs r ON r.id=w.run_id
+          WHERE r.group_id=?`).get(groupId))
+      throw new Error("请先结束或核对该群的写入任务");
     if (db.prepare("SELECT name FROM sqlite_master WHERE name='run_checkpoints'").get()) {
       db.prepare("DELETE FROM run_checkpoints WHERE run_id IN (SELECT id FROM group_runs WHERE group_id=?)").run(groupId);
       db.prepare("DELETE FROM chat_commands WHERE group_id=?").run(groupId);
@@ -367,11 +371,14 @@ export function updateMemberSession(
   dataDir: string,
   memberId: string,
   sessionId: string,
+  revision: number,
 ): void {
   withDb(dataDir, (db) => {
-    db.prepare("UPDATE group_members SET session_id = ? WHERE id = ?").run(
+    db.prepare(`UPDATE group_members SET session_id = ? WHERE id = ?
+      AND EXISTS (SELECT 1 FROM groups WHERE id = group_members.group_id AND revision = ?)`).run(
       sessionId.trim(),
       memberId,
+      revision,
     );
   });
 }

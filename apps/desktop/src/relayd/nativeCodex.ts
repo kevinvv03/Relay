@@ -552,12 +552,15 @@ export async function runCodexDesktopTurn(opts: {
   timeoutMs?: number;
   idleTimeoutMs?: number;
   maxTimeoutMs?: number;
-}): Promise<{ ok: boolean; reply: string; error: string; threadId: string }> {
+}): Promise<{ ok: boolean; reply: string; error: string; threadId: string; unconfirmed?: boolean }> {
   const idleTimeoutMs = opts.idleTimeoutMs ?? opts.timeoutMs ?? 180_000;
   const maxTimeoutMs = opts.maxTimeoutMs ?? Math.max(idleTimeoutMs * 10, 1_800_000);
   let client: CodexWsClient | null = null;
   let threadId = "";
   let turnId = "";
+  let unconfirmed = false;
+  let confirmEnd!: () => void;
+  const end = new Promise<void>(resolve => { confirmEnd = resolve; });
   let resetIdleTimer = () => {};
   try {
     let replyText = "";
@@ -633,6 +636,8 @@ export async function runCodexDesktopTurn(opts: {
       if (ev.method === "turn/completed" && params.threadId === threadId) {
         const turn = (params.turn ?? {}) as Data;
         if (turn.id === turnId) {
+          unconfirmed = false;
+          confirmEnd();
           const text = textFromItems(turn.items);
           if (text) replyText = text;
           else if (!replyText && streamedText) replyText = streamedText;
@@ -697,6 +702,7 @@ export async function runCodexDesktopTurn(opts: {
 
     if (opts.signal.aborted) throw new Error("任务已取消");
     starting = true;
+    unconfirmed = true;
     const turnRes = await client.rpc("turn/start", {
       threadId,
       ...(opts.outputSchema ? {outputSchema:opts.outputSchema} : {}),
@@ -730,18 +736,26 @@ export async function runCodexDesktopTurn(opts: {
       finalStatus = await donePromise;
     } finally {
       if (idleTimer) clearTimeout(idleTimer);
+      resetIdleTimer = () => {};
       clearTimeout(maxTimer);
       opts.signal.removeEventListener("abort", onAbort);
     }
 
-    if (finalStatus === "aborted" || opts.signal.aborted) {
-      return { ok: false, reply: "", error: "任务已被用户终止", threadId };
-    }
     if (finalStatus.endsWith("_timeout")) {
       await client.rpc("turn/interrupt", {threadId, turnId}, 5000).catch(() => undefined);
     }
+    // An interrupt response acknowledges the request, not the end of the turn.
+    if (unconfirmed && !opts.readOnly) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([end, new Promise<void>(resolve => { timer = setTimeout(resolve, 5000); })]);
+      if (timer) clearTimeout(timer);
+    }
+    if (finalStatus === "aborted" || opts.signal.aborted) {
+      return { ok: false, reply: "", error: "任务已被用户终止", threadId, unconfirmed };
+    }
     if (finalStatus === "idle_timeout") {
       return {
+        unconfirmed,
         ok: false,
         reply: "",
         error: `Codex 原生执行空闲超时（连续 ${Math.round(idleTimeoutMs / 1000)} 秒无响应）`,
@@ -750,6 +764,7 @@ export async function runCodexDesktopTurn(opts: {
     }
     if (finalStatus === "max_timeout") {
       return {
+        unconfirmed,
         ok: false,
         reply: "",
         error: `Codex 原生执行超过总时长上限（${Math.round(maxTimeoutMs / 60000)} 分钟）`,
@@ -777,6 +792,7 @@ export async function runCodexDesktopTurn(opts: {
       ok: false,
       reply: "",
       error: `Codex 原生调用失败：${err instanceof Error ? err.message : String(err)}`,
+      unconfirmed,
       threadId,
     };
   } finally {

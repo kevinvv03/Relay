@@ -92,6 +92,7 @@ export function GroupChat({
 }) {
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [activeRun, setActiveRun] = useState<GroupRun | null>(null);
+  const [pendingWriter, setPendingWriter] = useState<{runId:string; root:string; settling:boolean} | null>(null);
   const [mode, setMode] = useState<ChatMode>("chat");
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -201,6 +202,7 @@ export function GroupChat({
         onMessagesChange?.(group.id, next);
       }
       setActiveRun(state.activeRun);
+      setPendingWriter(state.pendingWriter ?? null);
     } catch (error) {
       if (older) console.warn(String(error));
     }
@@ -208,6 +210,7 @@ export function GroupChat({
 
   useEffect(() => {
     page.current = [];
+    setPendingWriter(null);
     setMode("chat");
     setNote("");
     setInput("");
@@ -380,6 +383,7 @@ export function GroupChat({
           runId:activeRun.id,version:activeRun.version,epoch:activeRun.controlEpoch,...confirmed,
           action,status:testStatus,detail:note.trim(),
         });
+        setTestStatus("passed");
         setNote("");
       }
       await refresh();
@@ -613,6 +617,23 @@ export function GroupChat({
           </form>
         </dialog>
         {/* Active Task Status / Acceptance Bar */}
+        {pendingWriter && (
+          <div className="run-banner paused" role="status">
+            <div className="run-banner-meta">
+              <strong>{pendingWriter.settling ? "等待宿主停止" : "请核对写入结果"}</strong>
+              <small title={pendingWriter.root}>已暂时限制此目录的写入</small>
+            </div>
+            {!pendingWriter.settling && (
+              <button className="run-btn" onClick={async () => {
+                if (!window.confirm(`请确认宿主已停止写入，并已核对目录中的改动。\n${pendingWriter.root}\n\n确认解除写入限制？`)) return;
+                try {
+                  await window.relay.chatReconcile(group.id, pendingWriter.runId);
+                  await refresh();
+                } catch (error) { onNotify(String(error)); }
+              }}>核对并解除限制</button>
+            )}
+          </div>
+        )}
         {activeRun &&
           ["running", "paused", "awaiting_accept", "failed"].includes(
             activeRun.state,
@@ -699,11 +720,13 @@ export function GroupChat({
         {activeRun?.state === "awaiting_accept" && activeRun.mode !== "team" &&
           <div className="review-actions">
             <input aria-label="测试证据或补充要求" placeholder="填写测试记录、免测原因或补充要求" value={note} onChange={e=>setNote(e.target.value)} />
-            {activeRun.mode === "repair_review" && <>
+            {activeRun.mode === "repair_review" && activeRun.latestVerdict === "approved" && <>
               <select aria-label="测试结果" value={testStatus} onChange={e=>setTestStatus(e.target.value)}>
                 <option value="passed">测试通过</option><option value="failed">测试失败</option><option value="waived">明确免测</option>
               </select>
-              <button className="run-btn" disabled={!note.trim()} onClick={()=>void control("test")}>记录</button>
+              <button className="run-btn" disabled={!note.trim()} onClick={()=>void control("test")}>
+                {testStatus === "failed" && activeRun.round < activeRun.maxRounds ? "记录并返修" : "记录"}
+              </button>
             </>}
             <button className="run-btn" disabled={!note.trim()} onClick={()=>void control("return")}>
               {activeRun.mode === "repair_review" ? "退回返修" : "补充并重审"}

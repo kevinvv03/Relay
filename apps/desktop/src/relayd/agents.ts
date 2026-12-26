@@ -501,10 +501,16 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
   const now = nowIso();
   return withTx(dataDir, (db) => {
     const existing = db
-      .prepare("SELECT created_at, has_secret FROM agent_connections WHERE id = ?")
-      .get(id) as { created_at: string; has_secret: number } | undefined;
+      .prepare("SELECT created_at, has_secret, kind, endpoint, model, protocol FROM agent_connections WHERE id = ?")
+      .get(id);
     const hasSecret =
       "hasSecret" in params ? (params.hasSecret ? 1 : 0) : (existing?.has_secret ?? 0);
+    if (existing && (existing.kind !== kind || existing.endpoint !== endpoint ||
+        existing.model !== model || existing.protocol !== protocol || "hasSecret" in params)) {
+      db.prepare(`UPDATE groups SET revision = revision + 1 WHERE id IN
+        (SELECT group_id FROM group_members WHERE agent_id = ?)`).run(id);
+      db.prepare("UPDATE group_members SET session_id = '' WHERE agent_id = ?").run(id);
+    }
     db.prepare(
       `INSERT INTO agent_connections
        (id, name, kind, endpoint, model, protocol, models_json, has_secret, status, detail, checked_at, created_at)
