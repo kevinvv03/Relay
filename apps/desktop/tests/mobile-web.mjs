@@ -11,7 +11,7 @@ assert(process.argv[2], "Pass the Expo web export directory");
 const root = resolve(process.argv[2]);
 const origin = "https://mobile.test";
 const browser = await chromium.launch({channel:"chrome", headless:true});
-const types = {".ttf":"font/ttf",".js":"text/javascript",".html":"text/html; charset=utf-8",".css":"text/css"};
+const types = {".png":"image/png",".ttf":"font/ttf",".js":"text/javascript",".html":"text/html; charset=utf-8",".css":"text/css"};
 try {
   for (const width of [360,390]) {
     const page = await browser.newPage({ viewport:{width,height:780}, isMobile:true, hasTouch:true,
@@ -54,6 +54,8 @@ try {
       await page.getByText(label,{exact:true}).first().waitFor();
       assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), label);
     };
+    await visible("今天想做什么？");
+    await page.getByRole("button",{name:"连接电脑"}).click();
     await visible("连接桌面端");
     assert.equal(await page.getByRole("tab",{name:"局域网"}).count(),0);
     await page.getByLabel("配对链接").fill(uri);
@@ -78,7 +80,7 @@ try {
       assert.equal(await page.getByText("验收通过",{exact:true}).count(),status === "passed" ? 1 : 0);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), label);
     }
-    await page.getByRole("tab",{name:"私聊"}).click();
+    await page.getByRole("tab",{name:"模型对话"}).click();
     await visible("与模型直接对话");
     await page.getByRole("tab",{name:"设置"}).click();
     await visible("连接与密钥");
@@ -86,6 +88,8 @@ try {
     assert.deepEqual(errors,[]);
     await page.close();
   }
+  const {checkDirectChat} = await import("./mobile-direct.mjs");
+  await checkDirectChat(browser, root);
 } finally {
   await browser.close();
 }
