@@ -167,6 +167,9 @@ export function ensureChatTables(db: DatabaseSync): void {
       }>
     ).map((r) => r.name),
   );
+  if (!cols.has("delivery_round")) {
+    db.exec("ALTER TABLE group_messages ADD COLUMN delivery_round INTEGER NOT NULL DEFAULT 0");
+  }
   if (!cols.has("images_json")) {
     db.exec(
       "ALTER TABLE group_messages ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'",
@@ -400,6 +403,7 @@ export function captureWorkspaceDiff(workspacePath: string): string {
 }
 
 interface MessageRow {
+  delivery_round?: number;
   cursor?:number;
   id: string;
   group_id: string;
@@ -468,12 +472,17 @@ function rowToMessage(r: MessageRow): Data {
     memberId: r.member_id,
     memberName: r.member_name,
     role: r.role,
-    content: r.content,
+    content: (r.status === "cancelled" || r.status === "failed") &&
+      /^(?:第 \d+ 轮 · )?正在(?:执行|独立只读审查|拆解任务并规划团队分工|汇总各成员交付结果|开发与自测|执行子任务：.+)…$/.test(r.content)
+      ? r.status === "cancelled" ? "任务已停止，未完成的步骤不再自动交接。" : "执行失败，请查看错误记录。"
+      : r.content,
     status: r.status,
     runId: r.run_id,
     mode: r.mode,
     verdict: r.verdict,
     diffText: r.diff_text,
+    deliveryRound: r.delivery_round || undefined,
+    patchId: r.diff_text ? createHash("sha256").update(r.diff_text).digest("hex") : undefined,
     error: r.error,
     images: parseImagesJson(r.images_json),
     createdAt: r.created_at,
@@ -636,8 +645,9 @@ function insertMessage(
     db.prepare(
       `INSERT INTO group_messages
        (id, group_id, sender_kind, member_id, member_name, role, content, status,
-        run_id, mode, verdict, diff_text, error, images_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        run_id, mode, verdict, diff_text, error, images_json, created_at, updated_at, delivery_round)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+         COALESCE((SELECT round FROM group_runs WHERE id = ?), 0))`,
     ).run(
       id,
       input.groupId,
@@ -655,6 +665,7 @@ function insertMessage(
       JSON.stringify(images),
       now,
       now,
+      input.runId ?? "",
     );
     return {
       id,
@@ -2413,7 +2424,7 @@ async function runPipeline(opts: {
         insertMessage(dataDir, {
           groupId,
           senderKind: "system",
-          content: `第 ${roundNum} 轮复核通过：${summary || "无阻塞项"}。已停止自动执行，请验收当前版本。`,
+          content: `第 ${roundNum} 轮复核通过：${summary || "无阻塞项"}\n请记录当前版本的测试结果或免测原因。`,
           runId,
           mode,
         });
@@ -2501,7 +2512,7 @@ export function getChatState(dataDir: string, params: Data): Data {
     const after = Number(params.after) || 0;
     const refresh = Array.isArray(params.refresh) ? params.refresh.map(String).slice(0,10) : [];
     const lightweight = typeof params._remoteWrite === "boolean" || params.preview === true;
-    const fields = `rowid AS cursor,id,group_id,sender_kind,member_id,member_name,role,content,
+    const fields = `rowid AS cursor,delivery_round,id,group_id,sender_kind,member_id,member_name,role,content,
         status,run_id,mode,verdict,error,created_at,updated_at,
         ${lightweight ? "'' AS diff_text,'[]' AS images_json" : "diff_text,images_json"}`;
     const msgRows = db.prepare(`SELECT ${fields} FROM group_messages WHERE group_id=?
@@ -2553,6 +2564,8 @@ export function getChatState(dataDir: string, params: Data): Data {
       hasOlder: !after && more,
       activeRun: activeRun
         ? { ...activeRun, canExtend: canExtend(activeRun, point), steps: stepRows.map(rowToRunStep),
+            approvedSections: activeRun.mode === "review_once" && point?.takeover &&
+              typeof params._remoteWrite !== "boolean" ? point.version?.sections ?? [] : undefined,
             partial:Boolean(point?.version?.scope), version: point?.version?.digest, workspace:point?.workspace, test:point?.test,
             findings:point?.findings ?? [], takeover:Boolean(point?.takeover), blocking:point?.feedback ?? [] }
         : null,
@@ -2769,7 +2782,9 @@ export function stopRun(dataDir: string, params: Data): Data {
   insertMessage(dataDir, {
     groupId: String(run.groupId),
     senderKind: "system",
-    content: "已请求终止执行并冻结后续自动交接。",
+    content: run.state === "awaiting_accept"
+      ? "已结束审查，保留交付记录。"
+      : "已停止任务，保留已完成的步骤，不再自动交接。外部执行的停止状态以宿主为准。",
     runId,
     mode: String(run.mode),
   });
@@ -2966,7 +2981,7 @@ function reviewControl(dir: string, params: Data): Data {
     }
     if (action === "handback" || run.mode === "review_once") {
       const updated = snapshot(workspace,point.base);
-      if (point.version?.scope && action === "handback") {
+      if (action === "handback" && (point.version?.scope || params.sections !== undefined)) {
         if (params.version !== updated.digest || !Array.isArray(params.sections))
           throw new Error("请选择交还后的审查范围");
         point.version = selectSections(updated,params.sections);

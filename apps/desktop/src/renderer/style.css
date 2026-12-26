@@ -938,7 +938,16 @@ kbd {
   margin: 10px 0;
 }
 
+.delivery-location {
+  color: var(--text-secondary);
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.delivery-location summary { cursor: pointer; }
 .chat-system span {
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 3px 10px;
   border-radius: var(--radius-full);
   background: var(--bg-surface-subtle);
@@ -4220,7 +4229,27 @@ select:focus {
   padding: 8px 16px;
   border-bottom: 1px solid var(--line);
 }
-.review-actions input { flex: 1 1 200px; }
+.review-record {
+  flex: 0 1 auto;
+  min-height: 32px;
+  max-height: 35%;
+  overflow: auto;
+}
+.review-record summary { cursor: pointer; font-size: 13px; padding: 7px 16px; }
+.run-failure { min-width: 0; overflow-wrap: anywhere; max-height: 110px; overflow: auto; }
+.run-failure summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.review-actions input { flex: 1 1 170px; min-width: 0; }
+.member-shortcut small, .rp-member-row .rp-member-meta small, .mention-meta small {
+  white-space: normal; overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .review-actions { padding: 5px 10px; gap: 5px; }
+  .review-actions input { width: 100%; flex-basis: 55%; }
+  .group-chat-main .run-banner { padding: 5px 8px; gap: 4px; max-height: 24vh; overflow: auto; }
+  .run-banner-meta { min-width: 0; overflow-wrap: anywhere; }
+  .chat-system span { border-radius: 8px; }
+  .scope-list pre, .review-preview p { overflow-wrap: anywhere; white-space: pre-wrap; }
+}
 .review-actions select { width: auto; background: var(--bg-surface); }
 
 /* Shared chat and settings surfaces */

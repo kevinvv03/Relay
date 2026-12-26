@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   extractMessageArtifacts,
+  collectArtifacts,
   formatBytes,
   formatQuotePrefix,
   parseReplyQuote,
@@ -69,7 +70,14 @@ describe("chatUtils", () => {
     const diffMsg = makeMsg({
       diffText: "--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-return a/b\n+return 0\n",
     });
-    const arts = extractMessageArtifacts(diffMsg, 2);
+    const patch = { ...diffMsg, patchId: "123456789", runId: "task", deliveryRound: 2 };
+    const review = { ...patch, id: "review", memberName: "Reviewer" };
+    const previous = { ...patch, patchId: "123abc" };
+    expect(collectArtifacts([patch, review])).toHaveLength(1);
+    expect(collectArtifacts([previous, patch, review])[1]?.version).toBe("第 2 轮 · 12345678");
+    expect(collectArtifacts([patch, review])[0]?.authorName).toContain("Reviewer");
+    expect(collectArtifacts([patch, { ...review, runId: "another" }])).toHaveLength(2);
+    const arts = extractMessageArtifacts(diffMsg);
     expect(arts).toHaveLength(1);
     expect(arts[0]?.kind).toBe("diff");
     expect(arts[0]?.title).toBe("calc.py.diff");
@@ -78,7 +86,7 @@ describe("chatUtils", () => {
     const longDoc = makeMsg({
       content: `# 消息去重方案\n\n## 背景\n${"细节内容 ".repeat(200)}`,
     });
-    const docArts = extractMessageArtifacts(longDoc, 1);
+    const docArts = extractMessageArtifacts(longDoc);
     expect(docArts.some((a) => a.kind === "markdown" && a.title === "消息去重方案.md")).toBe(true);
   });
 

@@ -51,6 +51,7 @@ export function selectSections(version: ReviewSnapshot, raw:unknown): ReviewSnap
   if (raw.length === sections.length) return version;
   const scope = [...raw].sort((a,b)=>a-b);
   return {base:version.base,digest:hash(JSON.stringify([version.digest,scope])),scope,
+    sections:scope.map(i=>sections[i]),
     diff:scope.map(i=>sections[i]).join("\n")};
 }
 export function snapshot(dir: string, base = baseline(dir)): ReviewSnapshot {

@@ -146,21 +146,22 @@ function byteLength(text: string): number {
 
 export function extractMessageArtifacts(
   msg: GroupMessage,
-  roundIndex = 1,
 ): ChatArtifact[] {
   const artifacts: ChatArtifact[] = [];
+  const round = msg.deliveryRound ? "第 " + msg.deliveryRound + " 轮 · " : "";
 
   if (msg.diffText && msg.diffText.trim()) {
     const fileMatch = msg.diffText.match(/^(?:\+\+\+|diff --git a\/[\S]+ b\/)\s*(?:b\/)?([^\s]+)/m);
-    const title = fileMatch?.[1]
+    const untracked = msg.diffText.match(/^# untracked: "([^"]+)"/m);
+    const title = untracked?.[1] ? untracked[1].split("/").pop() + ".diff" : fileMatch?.[1]
       ? `${fileMatch[1].split("/").pop()}.diff`
-      : `变更补丁-v${roundIndex}.diff`;
+      : `变更补丁.diff`;
     artifacts.push({
-      id: `${msg.id}-diff`,
+      id: (msg.runId || msg.id) + ":" + (msg.patchId || msg.id),
       messageId: msg.id,
       title,
       kind: "diff",
-      version: `v${roundIndex}.0`,
+      version: round + (msg.patchId || msg.id).slice(0, 8),
       sizeBytes: byteLength(msg.diffText),
       content: msg.diffText,
       authorName: msg.memberName,
@@ -187,7 +188,7 @@ export function extractMessageArtifacts(
       messageId: msg.id,
       title,
       kind: "markdown",
-      version: `v${roundIndex}.0`,
+      version: round + msg.id.slice(0, 8),
       sizeBytes: byteLength(msg.content),
       content: msg.content,
       authorName: msg.memberName,
@@ -304,4 +305,17 @@ export function hashString(input: string): number {
     hash = Math.imul(hash, 0x01000193);
   }
   return hash >>> 0;
+}
+
+export function collectArtifacts(messages: GroupMessage[]) {
+  const unique = new Map<string, ChatArtifact>();
+  for (const message of messages) {
+    for (const artifact of extractMessageArtifacts(message)) {
+      const existing = unique.get(artifact.id);
+      if (!existing) unique.set(artifact.id, artifact);
+      else if (artifact.authorName && !existing.authorName.split("、").includes(artifact.authorName))
+        existing.authorName += "、" + artifact.authorName;
+    }
+  }
+  return [...unique.values()];
 }
