@@ -30,8 +30,12 @@ check: check-contracts
 	npm_config_offline=true pnpm --dir apps/desktop run build
 	npm_config_offline=true pnpm --dir apps/desktop run test
 
-.PHONY: package-macos
-package-macos: dependencies
+.PHONY: mobile-web package-macos
+mobile-web:
+	@test -x apps/mobile/node_modules/.bin/expo || npm --prefix apps/mobile install --no-package-lock --no-audit --no-fund
+	cd apps/mobile && CI=1 EXPO_NO_DOTENV=1 EXPO_NO_TELEMETRY=1 npm run export:web -- --output-dir build/desktop-web
+
+package-macos: dependencies mobile-web
 	node scripts/release-assets.mjs version
 	@test -d apps/desktop/node_modules/electron/dist/Electron.app || node apps/desktop/node_modules/electron/install.js
 	pnpm --dir apps/desktop run build

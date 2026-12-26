@@ -68,6 +68,7 @@ const allowed = new Set([
   "remote.start",
   "remote.stop",
   "remote.createPairCode",
+  "remote.cancelPairCode",
   "remote.listDevices",
   "remote.revokeDevice",
 ]);

@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from bundle_version import build_number
+from mobile_web import package_mobile_web
 
 desktop = Path("apps/desktop")
 version = json.loads((desktop / "package.json").read_text())["version"]
@@ -80,6 +81,7 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
         shutil.copy2(electron / name, resources / name)
     relayd_target = resources / "relayd"
     shutil.copytree(relayd_dist, relayd_target)
+    package_mobile_web(Path("apps/mobile/build/desktop-web"), relayd_target / "mobile-web.json")
     (relayd_target / "package.json").write_text(json.dumps({"type": "module"}))
     if Path("integrations").is_dir():
         shutil.copytree(

@@ -9,7 +9,7 @@ import qrcode from "qrcode-generator";
 export function QrCodeSvg({
   value,
   size = 188,
-  quietZone = 3,
+  quietZone = 4,
 }: {
   value: string;
   size?: number;

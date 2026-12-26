@@ -83,6 +83,29 @@ try {
     await page.getByRole("tab",{name:"设置"}).click();
     await visible("连接与密钥");
     assert.equal(await page.getByLabel("API 密钥").getAttribute("type"),"password");
+    // A browser invitation opens a remote-only session on the trusted HTTPS
+    // client. Visiting a link alone must not open a connection.
+    testStatus=undefined;
+    const openInvite=async value=>{
+      await page.goto("about:blank");
+      await page.goto(origin+"/#relay-cloud="+encodeURIComponent(value));
+      await visible("Relay 远程控制");
+      assert.ok(page.url()===origin+"/","Remove all invitation data before confirmation");
+    };
+    const before=attempts;
+    await openInvite(uri.replace("wss://","ws://").replace("wss%3A","ws%3A"));
+    await visible("此页面没有有效的配对信息");
+    await openInvite(uri);
+    await page.getByText(/relay\.test/).first().waitFor();
+    assert.equal(attempts,before);
+    await connect.click();
+    await visible("加密连接");
+    await visible("Alpha");
+    assert.equal(attempts,before+1);
+    assert.equal(await page.getByRole("tab").count(),0);
+    await page.getByRole("button",{name:"断开"}).click();
+    await visible("已断开连接");
+    assert.ok(await page.evaluate(()=>!localStorage.length && !sessionStorage.length));
     assert.deepEqual(errors,[]);
     await page.close();
   }

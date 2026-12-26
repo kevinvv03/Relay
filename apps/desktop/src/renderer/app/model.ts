@@ -62,6 +62,8 @@ export type AgentStatus =
 export type AgentRole = string;
 export type PromptMode = "default" | "append" | "override";
 export interface RemoteBridgeStatus {
+  browserAvailable?: boolean;
+  pairedId?: string;
   enabled: boolean;
   host: string;
   port: number;
@@ -70,6 +72,7 @@ export interface RemoteBridgeStatus {
   lanIps: string[];
   url: string;
   pendingPair: {
+    client?: "app" | "browser";
     code: string;
     expiresAt: string;
     attemptsLeft: number;
@@ -79,6 +82,7 @@ export interface RemoteBridgeStatus {
     status: "disconnected" | "connecting" | "connected";
     relayUrl: string;
     pairUri: string;
+    browserUrl?: string;
   } | null;
   defaultRelayUrl?: string;
   devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt: string }>;
@@ -502,13 +506,14 @@ declare global {
         port?: number;
       }): Promise<RemoteBridgeStatus>;
       remoteStop(): Promise<RemoteBridgeStatus>;
-      remoteCreatePairCode(): Promise<{
+      remoteCreatePairCode(client?:"app"|"browser"): Promise<{
         code: string;
         expiresAt: string;
         attemptsLeft: number;
         url: string;
         qrPayload: string;
       }>;
+      remoteCancelPairCode(code: string): Promise<RemoteBridgeStatus>;
       remoteRevokeDevice(id: string): Promise<{ revoked: boolean; id: string }>;
     };
   }
