@@ -1130,6 +1130,7 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
     if (point.desktopThread) {
       const result = await deliverCodexMessage({
         socketPath: sock, threadId: point.desktopThread, messageId: opts.runId,
+        onDelta: opts.onDelta,
         workspace: opts.workspacePath, text: opts.prompt, signal: opts.ctx.controller.signal,
         timeoutMs: DEFAULT_MAX_TIMEOUT_MS,
         beforeSend: () => {

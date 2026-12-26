@@ -12,6 +12,7 @@ interface Delivery {
   signal: AbortSignal;
   beforeSend: () => void;
   timeoutMs: number;
+  onDelta?: (text: string) => void;
 }
 
 function matchesInput(input: unknown, text: string) {
@@ -61,6 +62,7 @@ export async function deliverCodexMessage(opts: Delivery) {
     receipt = queuedSubmission.id;
     const deadline = Date.now() + opts.timeoutMs;
     let observed: unknown;
+    let waitingForDesktop = false;
     while (Date.now() < deadline) {
       signal.throwIfAborted();
       const turns = await read();
@@ -71,6 +73,13 @@ export async function deliverCodexMessage(opts: Delivery) {
       signal.throwIfAborted();
       if (pending.some(i => i.id !== receipt || !ours(i)))
         throw Error("Codex 原会话出现其他排队消息");
+      if (!turn && pending.length && !waitingForDesktop) {
+        waitingForDesktop = true;
+        opts.onDelta?.("消息已排队。请在 Codex 桌面打开原会话，无需重复发送。");
+      } else if (!pending.length && waitingForDesktop) {
+        waitingForDesktop = false;
+        opts.onDelta?.("消息已离开队列，正在等待 Codex 回复…");
+      }
       if (turn) {
         if (!turn.id || (observed && observed !== turn.id) || !Array.isArray(turn.items))
           throw Error("Codex 轮次已变化");

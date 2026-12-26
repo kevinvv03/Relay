@@ -104,3 +104,20 @@ it("accepts persisted text without clientId only when the full dispatch marker m
   });
   expect(await deliverCodexMessage(t.options)).toMatchObject({ok:true,reply:"done"});
 });
+
+it("shows a pending desktop receipt until consumption without sending again", async () => {
+  const onDelta = vi.fn();
+  let delivered: Data;
+  const t = setup((method, answer, index) => {
+    if (method === "thread/queue/add") delivered = t.thread.turns.pop()!;
+    if (method === "thread/queue/list" && (index === 2 || index === 3))
+      answer.data = [t.entry];
+    if (method === "thread/read" && index === 4) t.thread.turns.push(delivered);
+  });
+  expect(await deliverCodexMessage({...t.options, onDelta})).toMatchObject({ok:true, reply:"done"});
+  expect(onDelta.mock.calls).toEqual([
+    [expect.stringContaining("打开原会话")],
+    [expect.stringContaining("正在等待 Codex 回复")],
+  ]);
+  expect(t.calls.filter(method => method === "thread/queue/add")).toHaveLength(1);
+});
