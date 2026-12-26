@@ -1,3 +1,4 @@
+import { resolveGroupSecrets } from "./server.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -112,7 +113,7 @@ describe("relayd runtime helpers", () => {
     expect(result.messagesRecovered).toBe(1);
   });
 
-  it("supports chat.pause and chat.resume state transitions", () => {
+  it("supports chat.pause and chat.resume state transitions", async () => {
     const dir = makeTempDir();
     const now = nowIso();
     withTx(dir, (db) => {
@@ -139,6 +140,18 @@ describe("relayd runtime helpers", () => {
       ).run(now, now);
     });
 
+    const original = process.send;
+    try {
+      process.send = ((message: {request:string;ids:string[]}) => {
+        expect(message.ids).toEqual(["a1"]);
+        process.emit("message", {request:message.request,secrets:{a1:"fixture",other:"ignored"}}, undefined);
+        return true;
+      }) as typeof process.send;
+      expect(await resolveGroupSecrets(dir,"chat.resume",{runId:"r1",groupId:"spoof"}))
+        .toEqual({a1:"fixture"});
+    } finally {
+      process.send = original;
+    }
     const paused = chatDispatch(dir, "chat.pause", { runId: "r1" });
     expect((paused.run as { state: string }).state).toBe("paused");
 
@@ -155,6 +168,17 @@ describe("relayd runtime helpers", () => {
     expect(chatDispatch(dir,"chat.send",params)).toEqual(first);
     expect(() => chatDispatch(dir,"chat.send",{...params,content:"changed"})).toThrow("标识");
     expect(chatDispatch(dir,"chat.send",{...params,commandId:"next"})).not.toEqual(first);
+    expect(() => chatDispatch(dir,"chat.send",{...params,_remoteWrite:false,mode:"team"})).toThrow("写入");
+    expect(() => chatDispatch(dir,"chat.accept",{runId:"r1",_remoteWrite:false})).toThrow("授权");
+    expect(() => chatDispatch(dir,"chat.pause",{runId:"r1",epoch:0,_remoteWrite:true})).toThrow("刷新");
+    const latest = chatDispatch(dir,"chat.state",{groupId:"g1",limit:1});
+    const [row] = latest.messages as {cursor:number;id:string}[];
+    expect(latest.hasOlder).toBe(true);
+    expect(chatDispatch(dir,"chat.state",{groupId:"g1",before:row.cursor}).messages).toHaveLength(2);
+    expect(chatDispatch(dir,"chat.state",{groupId:"g1",after:row.cursor}).messages).toHaveLength(0);
+    withTx(dir,db=>db.prepare("UPDATE group_messages SET content='completed' WHERE id=?").run(row.id));
+    expect(chatDispatch(dir,"chat.state",{groupId:"g1",after:row.cursor,refresh:[row.id]}).messages)
+      .toMatchObject([{content:"completed",id:row.id}]);
   });
 
   it("encodes websocket frames, extracts assistant text, and inspects socket states", () => {

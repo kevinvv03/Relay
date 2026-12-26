@@ -384,6 +384,7 @@ export function captureWorkspaceDiff(workspacePath: string): string {
 }
 
 interface MessageRow {
+  cursor?:number;
   id: string;
   group_id: string;
   sender_kind: string;
@@ -444,6 +445,7 @@ interface RunStepRow {
 
 function rowToMessage(r: MessageRow): Data {
   return {
+    cursor:r.cursor,
     id: r.id,
     groupId: r.group_id,
     senderKind: r.sender_kind,
@@ -1026,6 +1028,9 @@ async function executeMember(opts: {
 }): Promise<{ ok: boolean; reply: string; error: string }> {
   const agent = loadAgentForMember(opts.dataDir, String(opts.member.agentId));
   const kind = String(agent.kind);
+  if (opts.readOnly && !["codex_desktop","codex_cli","openai_compat"].includes(kind)) {
+    return {ok:false,reply:"",error:"该连接无法保证只读隔离，请使用 Codex 或 API 连接"};
+  }
   if (opts.images?.length && !["codex_desktop", "openai_compat"].includes(kind)) {
     return {ok:false, reply:"", error:"此连接无法接收图片，请切换到 Codex 原生或多模态 API"};
   }
@@ -1368,6 +1373,7 @@ function isReviewerMember(member: Data): boolean {
 }
 
 interface Checkpoint {
+  remoteReadOnly?: boolean;
   workspace?: string;
   base?: string;
   version?: ReviewSnapshot;
@@ -1442,7 +1448,7 @@ async function runPipeline(opts: {
         }
         updateRun(dataDir, runId, { activeMemberId: String(member.id) });
         const roleSpec = memberRoleSpec(dataDir, member);
-        const readOnly = roleSpec.accessMode !== "workspace_write";
+        const readOnly = point.remoteReadOnly || roleSpec.accessMode !== "workspace_write";
         const msg = insertMessage(dataDir, {
           groupId,
           senderKind: "agent",
@@ -1466,7 +1472,7 @@ async function runPipeline(opts: {
           systemPrompt: buildExecutionPrompt(roleSpec),
           images,
           readOnly,
-          ephemeral: false,
+          ephemeral: Boolean(point.remoteReadOnly),
           secrets,
           onDelta: flusher.onDelta,
         });
@@ -1475,6 +1481,8 @@ async function runPipeline(opts: {
           ? findUnexpectedChanges(beforeSnapshot, snapshotWorkspaceChanges(workspacePath))
           : [];
         if (readonlyViolations.length > 0) {
+          res.ok = false;
+          res.error = "只读期间工作区变化，已停止派发";
           logWarn(
             "agent.readonly_violation",
             {
@@ -1720,7 +1728,7 @@ async function runPipeline(opts: {
         if (!member) throw new Error("原成员已移除");
         const stepIndex = index + 2;
         const roleSpec = memberRoleSpec(dataDir, member);
-        const readOnly = roleSpec.accessMode !== "workspace_write";
+        const readOnly = point.remoteReadOnly || roleSpec.accessMode !== "workspace_write";
         updateRun(dataDir, runId, {
           currentStep: stepIndex,
           activeMemberId: String(member.id),
@@ -1773,6 +1781,8 @@ async function runPipeline(opts: {
           ? findUnexpectedChanges(beforeSnap, snapshotWorkspaceChanges(workspacePath))
           : [];
         if (violations.length > 0) {
+          subRes.ok = false;
+          subRes.error = "只读期间工作区变化";
           logWarn(
             "agent.readonly_violation",
             {
@@ -2307,13 +2317,27 @@ export function getChatState(dataDir: string, params: Data): Data {
   const group = getGroup(dataDir, { id: groupId });
   return withDb(dataDir, (db) => {
     ensureChatTables(db);
-    const msgRows = db
-      .prepare(
-        `SELECT id, group_id, sender_kind, member_id, member_name, role, content,
-                status, run_id, mode, verdict, diff_text, error, images_json, created_at, updated_at
-         FROM group_messages WHERE group_id = ? ORDER BY created_at ASC`,
-      )
-      .all(groupId) as unknown as MessageRow[];
+    const limit = typeof params.limit === "number" && Number.isSafeInteger(params.limit)
+      ? Math.min(200,Math.max(1,params.limit)) : 80;
+    const before = Number(params.before) || 0;
+    const after = Number(params.after) || 0;
+    const refresh = Array.isArray(params.refresh) ? params.refresh.map(String).slice(0,10) : [];
+    const lightweight = typeof params._remoteWrite === "boolean" || params.preview === true;
+    const fields = `rowid AS cursor,id,group_id,sender_kind,member_id,member_name,role,content,
+        status,run_id,mode,verdict,error,created_at,updated_at,
+        ${lightweight ? "'' AS diff_text,'[]' AS images_json" : "diff_text,images_json"}`;
+    const msgRows = db.prepare(`SELECT ${fields} FROM group_messages WHERE group_id=?
+      AND rowid ${after ? ">" : "<"} ? ORDER BY rowid ${after ? "ASC" : "DESC"} LIMIT ?`)
+      .all(groupId,after || before || Number.MAX_SAFE_INTEGER,limit+1) as unknown as MessageRow[];
+    const more = msgRows.length > limit;
+    if (more) msgRows.pop();
+    if (!after) msgRows.reverse();
+    if (after && refresh.length) {
+      const updated = db.prepare(`SELECT ${fields} FROM group_messages WHERE group_id=? AND rowid<=?
+        AND id IN (${refresh.map(()=>"?").join(",")}) ORDER BY rowid`).all(groupId,after,...refresh);
+      msgRows.unshift(...updated as unknown as MessageRow[]);
+    }
+    if (params.preview === true) return {group,messages:msgRows.map(rowToMessage),activeRun:null};
     const runRow = db
       .prepare(
         `SELECT id, group_id, control_epoch, state, mode, pipeline_kind, requirement, round,
@@ -2337,6 +2361,7 @@ export function getChatState(dataDir: string, params: Data): Data {
     return {
       group,
       messages: msgRows.map(rowToMessage),
+      hasOlder: !after && more,
       activeRun: runRow
         ? { ...rowToRun(runRow), steps: stepRows.map(rowToRunStep),
             version: point?.version?.digest, workspace:point?.workspace, test:point?.test,
@@ -2468,6 +2493,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   });
 
   const point: Checkpoint = {
+    remoteReadOnly: params._remoteWrite === false,
     revision: Number(group.revision), targets: targets.map(t => String(t.id)), images, round: 1,
   };
   if (mode === "repair_review" || mode === "review_once") {
@@ -2744,6 +2770,18 @@ function reviewControl(dir: string, params: Data): Data {
 }
 
 export function chatDispatch(dataDir: string, method: string, params: Data): Data {
+  if (params._remoteWrite === false) {
+    if (method === "chat.send" && ["team","repair_review"].includes(String(params.mode ?? "").trim()))
+      throw new Error("桌面端未开启远程写入");
+    if (method === "chat.resume" && !readCheckpoint(dataDir,validText(params.runId,128)).remoteReadOnly)
+      throw new Error("请在桌面端恢复此任务");
+    if (method === "chat.reviewControl" || method === "chat.accept")
+      throw new Error("需在桌面端授权后操作");
+  }
+  if (typeof params._remoteWrite === "boolean" && ["chat.stop","chat.pause","chat.resume","chat.accept"].includes(method)) {
+    const run = getRun(dataDir,validText(params.runId,128));
+    if (!run || params.epoch !== run.controlEpoch) throw new Error("任务已更新，请刷新");
+  }
   if (method === "chat.preview") {
     const group = getGroup(dataDir, {id:params.groupId});
     return snapshot(String(group.workspacePath)) as unknown as Data;

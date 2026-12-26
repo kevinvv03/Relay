@@ -26,6 +26,7 @@ import {
   pairWithDesktop,
   pairWithTunnelUri,
   sendRemoteGroupMessage,
+  remoteReviewScope,
   UnauthorizedError,
 } from "./services/relayBridge";
 import {
@@ -42,9 +43,12 @@ import type {
   PairedHostConfig,
   RemoteGroupSummary,
   RemoteMessage,
+  RemoteMode,
   RemoteRun,
 } from "./types";
 
+const modes = {chat:"对话",review_once:"仅审查",repair_review:"修复与复审",team:"团队协作"} as const;
+const states = {running:"执行中",paused:"已暂停",awaiting_accept:"待验收",accepted:"已验收",failed:"失败",stopped:"已终止"};
 type TabKey = "remote" | "chat" | "settings";
 
 export default function App() {
@@ -60,6 +64,12 @@ export default function App() {
   const [remoteMessages, setRemoteMessages] = useState<RemoteMessage[]>([]);
   const [activeRun, setActiveRun] = useState<RemoteRun | null>(null);
   const [remoteInput, setRemoteInput] = useState("");
+  const [mode,setMode] = useState<RemoteMode>("chat");
+  const [canWrite,setCanWrite] = useState(false);
+  const [scope,setScope] = useState<{digest:string;size:number} | null>(null);
+  const pending = useRef<{id:string;key:string}|null>(null);
+  const cache = useRef<RemoteMessage[]>([]);
+  const [hasOlder,setHasOlder] = useState(false);
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [controlBusy, setControlBusy] = useState(false);
   const pollSeqRef = useRef(0);
@@ -143,15 +153,25 @@ export default function App() {
   }, [host, handleUnpair, notify]);
 
   const refreshActiveChat = useCallback(
-    async (groupId: string, force = false) => {
+    async (groupId: string, force = false, older = false) => {
       if (!host) return;
       if (!force && pollInFlightRef.current) return;
       pollInFlightRef.current = true;
       const seq = ++pollSeqRef.current;
       try {
-        const st = await fetchRemoteChatState(host, groupId);
+        const current = cache.current;
+        const after = older ? undefined : current[current.length-1]?.cursor;
+        const st = await fetchRemoteChatState(host, groupId,{
+          after,before:older ? current[0]?.cursor : undefined,
+          refresh:current.filter(m=>m.status === "running").map(m=>m.id),
+        });
         if (seq !== pollSeqRef.current) return;
-        setRemoteMessages(st.messages);
+        const entries = new Map(current.map(m=>[m.id,m]));
+        for (const m of st.messages) entries.set(m.id,m);
+        cache.current = [...entries.values()].sort((a,b)=>(a.cursor ?? 0)-(b.cursor ?? 0));
+        if (!after) setHasOlder(st.hasOlder);
+        setRemoteMessages(cache.current);
+        setCanWrite(Boolean(st.allowRemoteWrite));
         setActiveRun(st.activeRun);
       } catch (err) {
         if (seq !== pollSeqRef.current) return;
@@ -176,6 +196,11 @@ export default function App() {
   useEffect(() => {
     if (!host || !activeGroup || tab !== "remote") return;
     const gid = activeGroup.id;
+    cache.current=[];
+    setMode("chat");
+    setCanWrite(false);
+    setScope(null);
+    setHasOlder(false);
     pollSeqRef.current += 1;
     pollInFlightRef.current = false;
     setRemoteMessages([]);
@@ -282,14 +307,22 @@ export default function App() {
     if (!host || !activeGroup || !remoteInput.trim() || remoteBusy) return;
     setRemoteBusy(true);
     try {
-      // Always default mobile messages to safe read-only "chat" mode.
-      await sendRemoteGroupMessage(host, activeGroup.id, remoteInput.trim(), "chat");
+      if (mode === "review_once" && !scope) {
+        setScope(await remoteReviewScope(host,activeGroup.id));
+        return;
+      }
+      const key = JSON.stringify([activeGroup.id,mode,scope?.digest,remoteInput]);
+      if (pending.current?.key !== key) pending.current={key,id:Date.now().toString(36)+"-"+Math.random().toString(36).slice(2)};
+      await sendRemoteGroupMessage(host, activeGroup.id, remoteInput.trim(),mode,pending.current.id,scope?.digest);
+      pending.current=null;
+      setScope(null);
       setRemoteInput("");
       await refreshActiveChat(activeGroup.id);
     } catch (err) {
       if (err instanceof UnauthorizedError) {
         await handleUnpair("授权已失效，请重新配对");
       } else {
+        setScope(null);
         notify(err instanceof Error ? err.message : "发送失败");
       }
     } finally {
@@ -297,11 +330,12 @@ export default function App() {
     }
   };
 
-  const handleControl = async (action: "stop" | "pause" | "resume" | "accept") => {
+  const handleControl = async (action: "stop" | "pause" | "resume" | "accept" | "return" | "takeover" | "handback") => {
     if (!host || !activeRun || !activeGroup || controlBusy) return;
     setControlBusy(true);
     try {
-      await controlRemoteRun(host, action, activeRun.id);
+      await controlRemoteRun(host, action, activeRun,remoteInput.trim());
+      if (action === "return") setRemoteInput("");
       await refreshActiveChat(activeGroup.id);
     } catch (err) {
       if (err instanceof UnauthorizedError) {
@@ -529,7 +563,9 @@ export default function App() {
                   ["running", "paused", "awaiting_accept"].includes(activeRun.state) && (
                     <View style={styles.runBar}>
                       <Text style={styles.runText}>
-                        状态：{activeRun.state} · 第 {activeRun.round} 轮
+                        {activeRun.takeover ? "人工接管" : states[activeRun.state]} · {modes[activeRun.mode]} {activeRun.version?.slice(0,8)}
+                        {activeRun.latestVerdict === "approved" ? " · 审查通过" : activeRun.latestVerdict === "needs_info" ? " · 待补充" : activeRun.latestVerdict === "changes_required" ? " · 需返修" : ""}
+                        {activeRun.testStatus === "passed" ? " · 测试通过" : activeRun.testStatus === "waived" ? " · 免测" : activeRun.mode === "repair_review" ? " · 请在电脑核对测试" : ""}
                       </Text>
                       <View style={styles.rowGap}>
                         {activeRun.state === "running" && (
@@ -550,7 +586,7 @@ export default function App() {
                             </Pressable>
                           </>
                         )}
-                        {activeRun.state === "paused" && (
+                        {activeRun.state === "paused" && !activeRun.takeover && (
                           <Pressable
                             style={styles.smallBtn}
                             disabled={controlBusy}
@@ -559,7 +595,16 @@ export default function App() {
                             <Text style={styles.smallBtnText}>恢复</Text>
                           </Pressable>
                         )}
-                        {activeRun.state === "awaiting_accept" && (
+                        {canWrite && activeRun.mode !== "chat" && activeRun.mode !== "team" && activeRun.state !== "running" &&
+                          <Pressable style={styles.smallBtn} disabled={controlBusy} onPress={()=>void handleControl(activeRun.takeover?"handback":"takeover")}>
+                            <Text style={styles.smallBtnText}>{activeRun.takeover ? "交还重审":"接管"}</Text>
+                          </Pressable>}
+                        {canWrite && activeRun.state === "awaiting_accept" && activeRun.mode !== "team" &&
+                          <Pressable style={styles.smallBtn} disabled={controlBusy || !remoteInput.trim()} onPress={()=>void handleControl("return")}>
+                            <Text style={styles.smallBtnText}>{remoteInput.trim()?"退回":"填写退回意见"}</Text>
+                          </Pressable>}
+                        {canWrite && activeRun.state === "awaiting_accept" && (activeRun.mode === "team" ||
+                          (activeRun.latestVerdict === "approved" && (activeRun.mode !== "repair_review" || ["passed","waived"].includes(activeRun.testStatus ?? "")))) && (
                           <Pressable
                             style={styles.primarySmallBtn}
                             disabled={controlBusy}
@@ -576,6 +621,9 @@ export default function App() {
                   style={styles.feed}
                   contentContainerStyle={{ padding: 14, gap: 10 }}
                 >
+                  {hasOlder && activeGroup && <Pressable style={styles.smallBtn} onPress={()=>void refreshActiveChat(activeGroup.id,true,true)}>
+                    <Text style={styles.smallBtnText}>加载更早消息</Text>
+                  </Pressable>}
                   {remoteMessages.map((m) => (
                     <View
                       key={m.id}
@@ -593,12 +641,25 @@ export default function App() {
                   ))}
                 </ScrollView>
 
+                <View style={{paddingHorizontal:12,gap:8}}>
+                  <Text style={styles.runText}>{scope ? "确认分享本机当前差异 · "+scope.size+" 字符 · "+scope.digest.slice(0,8) : canWrite ? "已允许远程写入" : "只读连接 · 写入需在桌面授权"}</Text>
+                  <View style={{flexDirection:"row",flexWrap:"wrap",gap:6}}>
+                    {(Object.keys(modes) as RemoteMode[]).map(key=>{
+                      const locked = !canWrite && ["repair_review","team"].includes(key);
+                      return <Pressable key={key} disabled={locked} accessibilityState={{selected:key===mode,disabled:locked}}
+                        style={[styles.chip,key===mode && styles.chipActive,locked && {opacity:0.45}]}
+                        onPress={()=>{setMode(key); setScope(null);}}>
+                        <Text style={[styles.chipText,key===mode && styles.chipTextActive]}>{modes[key]}</Text>
+                      </Pressable>;
+                    })}
+                  </View>
+                </View>
                 <View style={styles.composer}>
                   <TextInput
                     style={[styles.input, styles.composerInput]}
                     value={remoteInput}
                     onChangeText={setRemoteInput}
-                    placeholder="发送普通对话消息或 @ 成员…"
+                    placeholder={mode==="chat" ? "@ 成员，输入消息…" : "输入任务要求…"}
                     multiline
                   />
                   <Pressable
@@ -609,7 +670,7 @@ export default function App() {
                     {remoteBusy ? (
                       <ActivityIndicator color="#fff" />
                     ) : (
-                      <Text style={styles.primaryBtnText}>发送</Text>
+                      <Text style={styles.primaryBtnText}>{scope?"确认":mode==="review_once"?"核对":"发送"}</Text>
                     )}
                   </Pressable>
                 </View>

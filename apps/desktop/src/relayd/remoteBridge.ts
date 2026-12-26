@@ -13,7 +13,7 @@ import {
   isPlainObject,
   REMOTE_RPC_ALLOWLIST,
   sanitizeRemoteResponse,
-  stripInternalParams,
+  remoteParams,
   validateRemoteChatSendMode,
 } from "./remoteRpcPolicy.js";
 
@@ -486,7 +486,7 @@ export async function startRemoteBridge(
               return sendJson(res, 403, { error: `远程端禁止调用此方法：${safeMethod}` });
             }
             const rawParams = isPlainObject(body.params) ? body.params : {};
-            const params = stripInternalParams(rawParams);
+            const params = remoteParams(rawParams,method,bridge.allowRemoteWrite);
 
             if (method === "chat.send") {
               const check = validateRemoteChatSendMode(params, bridge.allowRemoteWrite);

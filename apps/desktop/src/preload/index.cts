@@ -53,8 +53,8 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "group.pin", { id, pinned }),
   removeGroup: (id: string) =>
     ipcRenderer.invoke("relay", "group.remove", { id }),
-  chatState: (groupId: string) =>
-    ipcRenderer.invoke("relay", "chat.state", { groupId }),
+  chatState: (groupId: string, page: object = {}) =>
+    ipcRenderer.invoke("relay", "chat.state", { ...page, groupId }),
   chatSend: (params: unknown) =>
     ipcRenderer.invoke("relay", "chat.send", params),
   chatStop: (runId: string) =>
