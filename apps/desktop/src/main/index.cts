@@ -42,6 +42,7 @@ const allowed = new Set([
   "chat.state",
   "chat.send",
   "chat.stop",
+  "chat.reconcile",
   "chat.pause",
   "chat.resume",
   "review.next", "review.scope", "review.approve", "review.close",

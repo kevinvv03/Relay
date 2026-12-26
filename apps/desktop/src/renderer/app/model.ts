@@ -433,6 +433,7 @@ declare global {
         group: Group;
         messages: GroupMessage[];
         activeRun: GroupRun | null;
+        pendingWriter?: {runId: string; root: string; settling: boolean} | null;
       }>;
       chatSend(params: {
         sections?: number[];
@@ -449,6 +450,7 @@ declare global {
         targets: string[];
       }>;
       chatStop(runId: string): Promise<{ run: GroupRun }>;
+      chatReconcile(groupId: string, runId: string): Promise<{ok: boolean}>;
       chatPause(runId: string): Promise<{ run: GroupRun }>;
       chatResume(runId: string): Promise<{ run: GroupRun }>;
       chatPreview(groupId: string): Promise<{diff:string;digest:string;sections:string[]}>;

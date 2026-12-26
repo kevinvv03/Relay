@@ -1,6 +1,6 @@
 import { saveAgent } from "./agents.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -213,4 +213,94 @@ it("does not rebind a replaced connection to a late host thread", async () => {
   gate.resolve({ ...ok("done"), threadId: "obsolete" });
   await t.idle();
   expect(t.db.prepare("SELECT session_id FROM group_members WHERE agent_id='d'").get()?.session_id).toBe("");
+});
+
+it("excludes aliases and ancestor paths but permits siblings and read-only turns", async () => {
+  const t = fixture();
+  const child = join(t.repo, "child");
+  const sibling = t.repo + "-other";
+  const alias = join(t.dir, "alias");
+  mkdirSync(child);
+  mkdirSync(sibling);
+  symlinkSync(t.repo, alias, "dir");
+  const gate = Promise.withResolvers<ReturnType<typeof ok>>();
+  t.turn.mockImplementationOnce(() => gate.promise);
+  t.send({ mode: "chat" });
+  for (const workspace of [t.repo, alias, child, t.dir]) {
+    expect(() => t.send({ mode: "chat", groupId: t.group(workspace) })).toThrow(/写入/);
+  }
+  t.send({ mode: "chat", groupId: t.group(t.repo), _remoteWrite: false });
+  t.send({ mode: "chat", groupId: t.group(sibling) });
+  expect(t.turn.mock.calls.map(([o]) => o.readOnly)).toEqual([false, true, false]);
+  gate.resolve(ok("done"));
+  await t.idle();
+  expect(t.db.prepare("SELECT * FROM workspace_writers").all()).toHaveLength(0);
+});
+
+it("holds the workspace after stop until the outstanding host call settles", async () => {
+  const t = fixture();
+  const gate = Promise.withResolvers<ReturnType<typeof ok>>();
+  t.turn.mockImplementationOnce(() => gate.promise);
+  const first = t.send({ mode: "chat" });
+  t.call("stop", { runId: first.id });
+  expect(t.state().state).toBe("stopped");
+  expect(() => t.send({ mode: "chat" })).toThrow(/写入/);
+  expect(() => t.call("reconcile", { runId: first.id })).toThrow();
+  expect(t.turn).toHaveBeenCalledTimes(1);
+  gate.resolve(ok("late"));
+  await expect.poll(() => t.call("state").pendingWriter).toBeNull();
+  expect(t.state().state).toBe("stopped");
+  t.send({ mode: "chat" });
+  expect((await t.idle()).state).toBe("accepted");
+  expect(t.turn).toHaveBeenCalledTimes(2);
+});
+
+it("keeps unknown writes fenced across restart until local reconciliation", async () => {
+  const t = fixture();
+  t.turn.mockResolvedValueOnce({ ...ok(""), ok: false, error: "unconfirmed", unconfirmed: true });
+  const { id: runId } = t.send({ mode: "chat" });
+  await t.idle();
+  closeDatabase(t.dir);
+  recoverStaleRuns(t.dir);
+  expect(t.call("state").pendingWriter).toMatchObject({ runId, settling: false });
+  expect(() => t.send({ mode: "chat" })).toThrow(/写入/);
+  expect(() => t.call("reconcile", { runId, _remoteWrite: true })).toThrow();
+  t.call("reconcile", { runId });
+  expect(() => t.call("reconcile", { runId })).toThrow();
+  t.send({ mode: "chat" });
+  expect((await t.idle()).state).toBe("accepted");
+});
+
+it.each([true, false])("requires the matching terminal event after a Codex interrupt (terminal=%s)", async terminal => {
+  const controller = new AbortController();
+  const interrupted = Promise.withResolvers<void>();
+  vi.spyOn(codex.CodexWsClient, "connect").mockImplementation(async (_path, _timeout, emit) => ({
+    close() {},
+    async rpc(method: string) {
+      if (method === "turn/start") {
+        controller.abort();
+        return { turn: { id: "current" } };
+      }
+      if (method === "turn/interrupt") {
+        emit?.({ method: "turn/completed", params: {
+          threadId: "thread", turn: { id: terminal ? "current" : "unrelated", status: "interrupted" },
+        } });
+        interrupted.resolve();
+        return {};
+      }
+      return { thread: { id: "thread" } };
+    },
+  }) as unknown as codex.CodexWsClient);
+  vi.useFakeTimers();
+  try {
+    const response = codex.runCodexDesktopTurn({
+      socketPath: "fixture", workspacePath: "", prompt: "fixture", threadTitle: "test",
+      ephemeral: true, readOnly: false, signal: controller.signal,
+    });
+    await interrupted.promise;
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(await response).toMatchObject({ ok: false, unconfirmed: !terminal });
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -92,6 +92,7 @@ export function GroupChat({
 }) {
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [activeRun, setActiveRun] = useState<GroupRun | null>(null);
+  const [pendingWriter, setPendingWriter] = useState<{runId:string; root:string; settling:boolean} | null>(null);
   const [mode, setMode] = useState<ChatMode>("chat");
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -201,6 +202,7 @@ export function GroupChat({
         onMessagesChange?.(group.id, next);
       }
       setActiveRun(state.activeRun);
+      setPendingWriter(state.pendingWriter ?? null);
     } catch (error) {
       if (older) console.warn(String(error));
     }
@@ -208,6 +210,7 @@ export function GroupChat({
 
   useEffect(() => {
     page.current = [];
+    setPendingWriter(null);
     setMode("chat");
     setNote("");
     setInput("");
@@ -614,6 +617,23 @@ export function GroupChat({
           </form>
         </dialog>
         {/* Active Task Status / Acceptance Bar */}
+        {pendingWriter && (
+          <div className="run-banner paused" role="status">
+            <div className="run-banner-meta">
+              <strong>{pendingWriter.settling ? "等待宿主停止" : "请核对写入结果"}</strong>
+              <small title={pendingWriter.root}>已暂时限制此目录的写入</small>
+            </div>
+            {!pendingWriter.settling && (
+              <button className="run-btn" onClick={async () => {
+                if (!window.confirm(`请确认宿主已停止写入，并已核对目录中的改动。\n${pendingWriter.root}\n\n确认解除写入限制？`)) return;
+                try {
+                  await window.relay.chatReconcile(group.id, pendingWriter.runId);
+                  await refresh();
+                } catch (error) { onNotify(String(error)); }
+              }}>核对并解除限制</button>
+            )}
+          </div>
+        )}
         {activeRun &&
           ["running", "paused", "awaiting_accept", "failed"].includes(
             activeRun.state,
