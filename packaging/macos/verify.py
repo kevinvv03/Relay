@@ -35,6 +35,9 @@ for path in root.rglob("*"):
     } or path.suffix in {".db", ".sqlite", ".sqlite3", ".log", ".pem"}:
         raise SystemExit(f"Unexpected payload: {path}")
 relay_bin = bundle / "Contents/MacOS/Relay"
+for module in ("main/index.cjs", "main/processIO.cjs", "preload/index.cjs"):
+    if not (root / "app/dist" / module).is_file():
+        raise SystemExit(f"Missing desktop module: {module}")
 relayd_entry = root / "relayd/main.js"
 if not relayd_entry.is_file():
     raise SystemExit(f"Missing relayd entry: {relayd_entry}")

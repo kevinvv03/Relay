@@ -296,7 +296,8 @@ export type GroupRun = {
   takeover?: boolean;
   version?: string;
   workspace?: string;
-  test?: {status:"passed"|"waived"|"failed";detail:string};
+  canExtend?: boolean;
+  test?: {status:"passed"|"waived"|"failed"|"error"|"not_run";detail:string};
   blocking?: string[];
   id: string;
   groupId: string;

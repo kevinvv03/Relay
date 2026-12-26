@@ -46,12 +46,16 @@ export function hostReview(dir:string,method:string,p:Data):Data {
     const workspace = realpathSync(validText(p.workspace,4096));
     const requirement = validText(p.requirement,8000);
     if (prior) {
+      if (p.expectedDigest !== undefined && p.expectedDigest !== prior.digest)
+        throw new Error("请求与预授权的审查版本不符");
       if (workspace !== prior.workspace || requirement !== prior.requirement)
         throw new Error("请求标识冲突，请为新任务使用新标识");
       if (prior.delivered) return {id:prior.id,state:"delivered"};
       return {id:prior.id,state:prior.state,report:prior.report};
     }
     const version = snapshot(workspace);
+    if (p.expectedDigest !== undefined && p.expectedDigest !== version.digest)
+      throw new Error("当前改动与预授权的审查版本不符");
     const id = randomUUID();
     db.prepare("INSERT INTO host_reviews (id,owner,workspace,requirement,digest,state) VALUES (?,?,?,?,?,'pending')")
       .run(id,owner,workspace,requirement,version.digest);

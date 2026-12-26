@@ -69,6 +69,8 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
             target_dir = app / folder
             target_dir.mkdir(parents=True)
             shutil.copy2(desktop / folder / "index.cjs", target_dir)
+            if folder == "dist/main":
+                shutil.copy2(desktop / folder / "processIO.cjs", target_dir)
         else:
             shutil.copytree(desktop / folder, app / folder)
     (app / "package.json").write_text(

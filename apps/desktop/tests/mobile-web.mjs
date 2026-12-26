@@ -32,6 +32,7 @@ try {
     const uri = buildTunnelPairUri({relayUrl:"wss://relay.test",roomId,key});
     let attempts = 0;
     let seq = 0;
+    let testStatus;
     await page.routeWebSocket("wss://relay.test/**", socket => {
       const offline = ++attempts === 1;
       socket.onMessage(frame => {
@@ -40,7 +41,10 @@ try {
         const {id,method} = JSON.parse(plaintext);
         const result = method === "group.list"
           ? {groups:["Alpha","Beta"].map(name=>({id:name,name,members:[{id:"1",displayName:"Dev"}]}))}
-          : {messages:[],activeRun:null,allowRemoteWrite:false};
+          : {messages:[],allowRemoteWrite:Boolean(testStatus),activeRun:testStatus ? {
+              id:"run", mode:"repair_review", state:"awaiting_accept",
+              latestVerdict:"approved", testStatus, version:"current", steps:[],
+            } : null};
         const response = JSON.stringify({id,ok:true,result});
         socket.send(JSON.stringify(encryptEnvelopeV2(key,response,{roomId,dir:"h2c",seq:++seq})));
       });
@@ -68,6 +72,12 @@ try {
     await page.waitForFunction(()=>document.querySelector("textarea")?.value==="");
     assert.equal(await draft.inputValue(),"");
     assert.equal(attempts,2);
+    for (const [status,label] of [["error","环境故障，待处理"],["not_run","未执行，待验证"],["failed","测试失败"],["passed","测试通过"]]) {
+      testStatus = status;
+      await page.getByText(label,{exact:false}).first().waitFor({timeout:12000});
+      assert.equal(await page.getByText("验收通过",{exact:true}).count(),status === "passed" ? 1 : 0);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), label);
+    }
     await page.getByRole("tab",{name:"私聊"}).click();
     await visible("与模型直接对话");
     await page.getByRole("tab",{name:"设置"}).click();

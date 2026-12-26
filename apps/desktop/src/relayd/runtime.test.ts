@@ -149,6 +149,11 @@ describe("relayd runtime helpers", () => {
       }) as typeof process.send;
       expect(await resolveGroupSecrets(dir,"chat.resume",{runId:"r1",groupId:"spoof"}))
         .toEqual({a1:"fixture"});
+      process.send = ((message: {request:string}) => {
+        process.emit("message", {request:message.request,unavailable:true}, undefined);
+        return true;
+      }) as typeof process.send;
+      await expect(resolveGroupSecrets(dir,"chat.resume",{runId:"r1"})).rejects.toThrow("系统安全存储不可用");
     } finally {
       process.send = original;
     }

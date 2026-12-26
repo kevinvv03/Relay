@@ -615,7 +615,9 @@ export default function App() {
                       <Text style={styles.runText}>
                         {activeRun.takeover ? "人工接管" : states[activeRun.state]} · {modes[activeRun.mode]} {activeRun.version?.slice(0,8)}
                         {activeRun.latestVerdict === "approved" ? " · 审查通过" : activeRun.latestVerdict === "needs_info" ? " · 待补充" : activeRun.latestVerdict === "changes_required" ? " · 需返修" : ""}
-                        {activeRun.testStatus === "passed" ? " · 测试通过" : activeRun.testStatus === "waived" ? " · 免测" : activeRun.mode === "repair_review" ? " · 请在电脑核对测试" : ""}
+                        {activeRun.testStatus === "passed" ? " · 测试通过" : activeRun.testStatus === "waived" ? " · 免测" : activeRun.testStatus === "error" ? " · 环境故障，待处理" :
+                          activeRun.testStatus === "not_run" ? " · 未执行，待验证" : activeRun.testStatus === "failed" ? " · 测试失败" :
+                          activeRun.mode === "repair_review" && activeRun.latestVerdict === "approved" ? " · 请在电脑核对测试" : ""}
                       </Text>
                       <View style={styles.rowGap}>
                         {activeRun.state === "running" && (
@@ -649,11 +651,11 @@ export default function App() {
                           <Pressable style={styles.smallBtn} disabled={controlBusy} onPress={()=>void handleControl(activeRun.takeover?"handback":"takeover")}>
                             <Text style={styles.smallBtnText}>{activeRun.takeover ? "交还重审":"接管"}</Text>
                           </Pressable>}
-                        {canWrite && activeRun.state === "awaiting_accept" && activeRun.mode !== "team" &&
+                        {canWrite && !activeRun.takeover && activeRun.state === "awaiting_accept" && activeRun.mode !== "team" &&
                           <Pressable style={styles.smallBtn} disabled={controlBusy || !remoteInput.trim()} onPress={()=>void handleControl("return")}>
                             <Text style={styles.smallBtnText}>{remoteInput.trim()?"退回":"填写退回意见"}</Text>
                           </Pressable>}
-                        {canWrite && activeRun.state === "awaiting_accept" && (activeRun.mode === "team" ||
+                        {canWrite && !activeRun.takeover && activeRun.state === "awaiting_accept" && (activeRun.mode === "team" ||
                           (activeRun.latestVerdict === "approved" && (activeRun.mode !== "repair_review" || ["passed","waived"].includes(activeRun.testStatus ?? "")))) && (
                           <Pressable
                             style={styles.primarySmallBtn}
