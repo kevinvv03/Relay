@@ -3,6 +3,8 @@ import { useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import {
   ActivityIndicator,
+  Alert,
+  Linking,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -16,6 +18,7 @@ import {
   View,
   useColorScheme,
 } from "react-native";
+import { routePairingScan } from "./services/pairingScan";
 import { useProviderChats } from "./useProviderChats";
 import { QrScannerModal } from "./components/QrScannerModal";
 import {
@@ -103,6 +106,7 @@ export default function App() {
   const [deviceName, setDeviceName] = useState("我的手机");
   const [pairBusy, setPairBusy] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const browserLan = Platform.OS === "android" && pairMode === "lan";
 
   // Direct API chat state
   const [selectedProviderId, setSelectedProviderId] = useState("");
@@ -268,41 +272,29 @@ export default function App() {
   const handleScannedQr = async (raw: string) => {
     if (pairBusy) return;
     setScannerOpen(false);
-    const trimmed = raw.trim();
-    if (trimmed.startsWith("relay://pair?")) {
-      setPairBusy(true);
-      try {
-        await connectTunnel(trimmed);
-      } catch (err) {
-        notify(err instanceof Error ? err.message : "无效的配对二维码");
-      } finally {
-        setPairBusy(false);
-      }
-      return;
-    }
-    try {
-      const obj = JSON.parse(trimmed) as { url?: string; code?: string };
-      if (obj.url && obj.code) {
+    await routePairingScan(raw, Platform.OS, {
+      busy: setPairBusy,
+      tunnel: connectTunnel,
+      native: async (url, code) => {
         setPairMode("lan");
-        setPairUrl(obj.url);
-        setPairCode(obj.code);
-        setPairBusy(true);
-        const paired = await pairWithDesktop({
-          url: obj.url,
-          code: obj.code,
-          deviceName,
-        });
+        setPairUrl(url);
+        setPairCode("");
+        const paired = await pairWithDesktop({url, code, deviceName});
         await savePairedHost(paired);
         setHost(paired);
-        setPairCode("");
         notify("扫码成功，已连接局域网桌面端");
         setTab("remote");
-        return;
-      }
-    } catch {
-      /* fall through to invalid notice */
-    }
-    notify("未识别到有效的 Relay 配对二维码");
+      },
+      confirmBrowser: (address, link) => {
+        Alert.alert("在浏览器中连接？", "电脑地址为 "+address+"。仅在可信 Wi-Fi 下继续，局域网连接未加密。", [
+          {text:"取消",style:"cancel"},
+          {text:"打开浏览器",onPress:()=>{
+            void Linking.openURL(link).catch(()=>notify("请使用系统相机重新扫码"));
+          }},
+        ]);
+      },
+      explain: notify,
+    });
   };
 
   const handlePair = async () => {
@@ -525,7 +517,13 @@ export default function App() {
                   ))}
                 </View>}
                 <View style={styles.form}>
-                {pairMode === "cloud" ? (
+                {browserLan ? <>
+                  <Text style={styles.hint}>在电脑上打开「手机远程控制」，选择「浏览器扫码」。请在同一可信 Wi-Fi 下使用手机相机扫码，也可以在这里扫码后确认打开浏览器。</Text>
+                  <Pressable accessibilityRole="button" style={styles.primaryBtn} disabled={pairBusy}
+                    onPress={()=>setScannerOpen(true)}>
+                    <Text style={styles.primaryBtnText}>扫描网页二维码</Text>
+                  </Pressable>
+                </> : pairMode === "cloud" ? (
                   <>
                     <Text style={styles.hint}>
                       在电脑上打开「设置 → 手机远程控制」，添加设备并复制配对链接。
@@ -579,6 +577,7 @@ export default function App() {
                     />
                   </>
                 )}
+                {!browserLan && <>
                 <Text style={styles.label}>设备名称</Text>
                 <TextInput placeholderTextColor={muted}
                   style={styles.input}
@@ -601,6 +600,7 @@ export default function App() {
                     </Text>
                   )}
                 </Pressable>
+                </>}
                 </View>
                 <View style={styles.note}>
                   <Feather name={pairMode==="cloud"?"lock":"info"} size={14} color={muted}/>
