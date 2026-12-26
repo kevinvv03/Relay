@@ -1,9 +1,10 @@
+import { saveAgent } from "./agents.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { chatDispatch, ensureChatTables } from "./chat.js";
+import { chatDispatch, ensureChatTables, recoverStaleRuns } from "./chat.js";
 import { closeDatabase, openDatabase, type Data } from "./db.js";
 import { createGroup } from "./groups.js";
 import * as codex from "./nativeCodex.js";
@@ -114,4 +115,102 @@ it("never treats a test record as permission to write in review-only mode", asyn
     runId, epoch: review.controlEpoch, version, action: "test", status: "failed", detail: "failure",
   })).toThrow();
   expect(t.turn.mock.calls.map(([o]) => o.readOnly)).toEqual([true]);
+});
+
+it("invalidates a paused review if the connection changes under the same ID", async () => {
+  const t = fixture();
+  const runId = t.send().id;
+  t.call("pause", { runId });
+  await expect.poll(() => t.state().version).toBeTruthy();
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("", { status: 400 }));
+  await saveAgent(t.dir, {
+    id: "r", name: "replaced", kind: "openai_compat", model: "test", endpoint: "http://127.0.0.1:9",
+  });
+  expect(() => t.call("resume", { runId })).toThrow(/变化/);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(t.turn).toHaveBeenCalledTimes(1);
+  expect(t.state().state).toBe("paused");
+});
+
+it("checks member authority again between development and automatic review", async () => {
+  const t = fixture();
+  t.send();
+  t.db.prepare("UPDATE agent_connections SET endpoint='other' WHERE id='r'").run();
+  expect((await t.idle()).state).toBe("failed");
+  expect(t.turn).toHaveBeenCalledTimes(1);
+});
+
+function interruptAfterCommit(t: ReturnType<typeof fixture>, options: Data = {}) {
+  const exec = t.db.exec.bind(t.db);
+  const spy = vi.spyOn(t.db, "exec").mockImplementation((sql) => {
+    exec(sql);
+    if (sql === "COMMIT") throw new Error("interrupted after commit");
+  });
+  const cmd = { commandId: "recovery", ...options };
+  expect(() => t.send(cmd)).toThrow();
+  spy.mockRestore();
+  expect(t.turn).not.toHaveBeenCalled();
+  closeDatabase(t.dir);
+  return cmd;
+}
+
+it("claims committed unsent work once after restart and refreshes its receipt", async () => {
+  const t = fixture();
+  const cmd = interruptAfterCommit(t);
+  const before = t.state();
+  recoverStaleRuns(t.dir);
+  const final = await t.idle();
+  expect(final.state).toBe("awaiting_accept");
+  expect(final.id).toBe(before.id);
+  expect(t.turn).toHaveBeenCalledTimes(2);
+  recoverStaleRuns(t.dir);
+  expect(t.send(cmd)).toMatchObject({ id: before.id, state: final.state });
+  expect(t.turn).toHaveBeenCalledTimes(2);
+});
+
+it("never redispatches an uncertain write or returns a stale running receipt", async () => {
+  const t = fixture();
+  t.turn.mockImplementationOnce(() => new Promise(() => {}));
+  const cmd = { commandId: "uncertain" };
+  const first = t.send(cmd);
+  expect(t.turn).toHaveBeenCalledTimes(1);
+  closeDatabase(t.dir);
+  recoverStaleRuns(t.dir);
+  expect(t.send(cmd)).toMatchObject({ id: first.id, state: "stopped" });
+  expect(t.turn).toHaveBeenCalledTimes(1);
+});
+
+it("rejects stale authority when recovering a committed request", () => {
+  const t = fixture();
+  const cmd = interruptAfterCommit(t);
+  openDatabase(t.dir).exec("UPDATE groups SET revision=revision+1");
+  recoverStaleRuns(t.dir);
+  expect(t.state().state).not.toBe("running");
+  expect(t.send(cmd).state).toBe(t.state().state);
+  expect(t.turn).not.toHaveBeenCalled();
+});
+
+it("requires confirmation before recovering remote work or local credentials", () => {
+  const t = fixture();
+  const cmd = interruptAfterCommit(t, { _remoteWrite: true, _secrets: { d: "private-fixture" } });
+  recoverStaleRuns(t.dir);
+  expect(t.send(cmd).state).toBe("paused");
+  const {id, controlEpoch} = t.state();
+  expect(() => t.call("resume", {runId: id, epoch: controlEpoch, _remoteWrite: true})).toThrow(/桌面/);
+  const db = openDatabase(t.dir);
+  expect(JSON.stringify(db.prepare("SELECT * FROM run_checkpoints").all())).not.toContain("private-fixture");
+  expect(t.turn).not.toHaveBeenCalled();
+});
+
+it("does not rebind a replaced connection to a late host thread", async () => {
+  const t = fixture();
+  const gate = Promise.withResolvers<ReturnType<typeof ok> & { threadId: string }>();
+  t.turn.mockImplementationOnce(() => gate.promise);
+  t.send({ mode: "chat" });
+  await saveAgent(t.dir, {
+    id: "d", name: "new", kind: "openai_compat", model: "test", endpoint: "http://127.0.0.1:9",
+  });
+  gate.resolve({ ...ok("done"), threadId: "obsolete" });
+  await t.idle();
+  expect(t.db.prepare("SELECT session_id FROM group_members WHERE agent_id='d'").get()?.session_id).toBe("");
 });

@@ -755,19 +755,27 @@ export function recoverStaleRuns(dataDir: string): {
   runsRecovered: number;
   messagesRecovered: number;
 } {
-  return withTx(dataDir, (db) => {
+  const recovered = withTx(dataDir, (db) => {
     ensureChatTables(db);
     const now = nowIso();
+    // Only a durable marker with no attempted step proves that this request never left Relay.
+    const pending = db.prepare(`
+      SELECT g.id, g.group_id FROM group_runs g JOIN run_checkpoints c ON c.run_id=g.id
+      WHERE g.state='running'
+        AND CASE WHEN json_valid(c.payload) THEN json_type(c.payload,'$.pendingEpoch')='integer' END
+        AND NOT EXISTS (SELECT 1 FROM run_steps WHERE run_id=g.id)
+        AND NOT EXISTS (SELECT 1 FROM group_messages WHERE run_id=g.id AND sender_kind='agent')
+    `).all();
     const runInfo = db
       .prepare(
         `UPDATE group_runs
          SET state = 'stopped', active_member_id = '', updated_at = ?
-         WHERE state = 'running' OR (state = 'paused' AND (
+         WHERE (state = 'running' AND id NOT IN (SELECT value FROM json_each(?))) OR (state = 'paused' AND (
            EXISTS (SELECT 1 FROM run_steps WHERE run_id = group_runs.id AND status = 'running') OR
            EXISTS (SELECT 1 FROM group_messages WHERE run_id = group_runs.id AND status = 'running')
          ))`,
       )
-      .run(now);
+      .run(now, JSON.stringify(pending.map(row => row.id)));
     db.prepare("UPDATE run_steps SET status='cancelled', error='应用重启，需核对执行结果', updated_at=? WHERE status='running'").run(now);
     const msgInfo = db
       .prepare(
@@ -779,10 +787,24 @@ export function recoverStaleRuns(dataDir: string): {
       )
       .run(now);
     return {
-      runsRecovered: Number(runInfo.changes),
+      pending,
+      runsRecovered: Number(runInfo.changes) + pending.length,
       messagesRecovered: Number(msgInfo.changes),
     };
   });
+  for (const row of recovered.pending) {
+    const runId = String(row.id);
+    try {
+      startPrepared(dataDir, runId, {}, true);
+    } catch (err) {
+      withTx(dataDir, () => {
+        updateRun(dataDir, runId, { state: "failed", activeMemberId: "" });
+        insertMessage(dataDir, { groupId: String(row.group_id), runId, senderKind: "system",
+          content: "恢复校验失败，未派发：" + String(err) });
+      });
+    }
+  }
+  return { runsRecovered: recovered.runsRecovered, messagesRecovered: recovered.messagesRecovered };
 }
 
 function killProcessGroup(proc: ChildProcess): void {
@@ -1027,6 +1049,10 @@ async function executeMember(opts: {
   secrets: Record<string, string>;
   onDelta?: (text: string) => void;
 }): Promise<{ ok: boolean; reply: string; error: string }> {
+  const point = readCheckpoint(opts.dataDir, opts.runId);
+  const current = getRun(opts.dataDir, opts.runId);
+  if (!current || opts.ctx.controller.signal.aborted) throw new Error("任务已失效");
+  assertBinding(opts.dataDir, getGroup(opts.dataDir, { id: current.groupId }), point);
   const agent = loadAgentForMember(opts.dataDir, String(opts.member.agentId));
   const kind = String(agent.kind);
   if (opts.readOnly && !["codex_desktop","codex_cli","openai_compat"].includes(kind)) {
@@ -1096,7 +1122,7 @@ async function executeMember(opts: {
       onThreadCreated: (newTid) => {
         if (opts.ephemeral) return;
         opts.member.sessionId = newTid;
-        updateMemberSession(opts.dataDir, String(opts.member.id), newTid);
+        updateMemberSession(opts.dataDir, String(opts.member.id), newTid, point.revision);
       },
       onDelta: opts.onDelta,
       signal: opts.ctx.controller.signal,
@@ -1105,7 +1131,7 @@ async function executeMember(opts: {
     });
     if (!opts.ephemeral && res.threadId && res.threadId !== existingThreadId) {
       opts.member.sessionId = res.threadId;
-      updateMemberSession(opts.dataDir, String(opts.member.id), res.threadId);
+      updateMemberSession(opts.dataDir, String(opts.member.id), res.threadId, point.revision);
     }
     return recordFinish({ ok: res.ok, reply: res.reply, error: res.error });
   }
@@ -1140,7 +1166,7 @@ async function executeMember(opts: {
         onConversationCreated: (newSid) => {
           opts.ctx.agSession = { sessionId: newSid, promptText: fullPrompt };
           if (!opts.ephemeral) {
-            updateMemberSession(opts.dataDir, String(opts.member.id), newSid);
+            updateMemberSession(opts.dataDir, String(opts.member.id), newSid, point.revision);
           }
         },
       });
@@ -1178,7 +1204,7 @@ async function executeMember(opts: {
           for (const ev of parser.pushChunk(slice)) {
             if (ev.type === "session" && !opts.ephemeral) {
               opts.member.sessionId = ev.sessionId;
-              updateMemberSession(opts.dataDir, String(opts.member.id), ev.sessionId);
+              updateMemberSession(opts.dataDir, String(opts.member.id), ev.sessionId, point.revision);
             } else if (ev.type === "delta" || ev.type === "message") {
               opts.onDelta?.(ev.text);
             }
@@ -1188,7 +1214,7 @@ async function executeMember(opts: {
       for (const ev of parser.flush()) {
         if (ev.type === "session" && !opts.ephemeral) {
           opts.member.sessionId = ev.sessionId;
-          updateMemberSession(opts.dataDir, String(opts.member.id), ev.sessionId);
+          updateMemberSession(opts.dataDir, String(opts.member.id), ev.sessionId, point.revision);
         }
       }
       if (res.ok && parser.lastMessage) {
@@ -1249,7 +1275,7 @@ async function executeMember(opts: {
     const res = await runOnce(prevSession);
     if (!opts.ephemeral && res.ok && res.sessionId && res.sessionId !== prevSession) {
       opts.member.sessionId = res.sessionId;
-      updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId);
+      updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId, point.revision);
     }
     return recordFinish(res);
   }
@@ -1275,7 +1301,7 @@ async function executeMember(opts: {
     const res = await runOnce(prevSession);
     if (!opts.ephemeral && res.ok && res.sessionId && res.sessionId !== prevSession) {
       opts.member.sessionId = res.sessionId;
-      updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId);
+      updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId, point.revision);
     }
     return recordFinish(res);
   }
@@ -1325,7 +1351,7 @@ async function executeMember(opts: {
     }
     if (!opts.ephemeral && res.ok && res.sessionId && res.sessionId !== prevSession) {
       opts.member.sessionId = res.sessionId;
-      updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId);
+      updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId, point.revision);
     }
     return recordFinish({ ok: res.ok, reply: res.reply, error: res.error });
   }
@@ -1375,6 +1401,10 @@ function isReviewerMember(member: Data): boolean {
 }
 
 interface Checkpoint {
+  binding: string;
+  pendingEpoch?: number;
+  confirmOnRestart?: boolean;
+  needsDesktop?: boolean;
   remoteReadOnly?: boolean;
   workspace?: string;
   base?: string;
@@ -1406,6 +1436,63 @@ function readCheckpoint(dir: string, id: string): Checkpoint {
   return JSON.parse(row.payload);
 }
 
+function binding(dir: string, group: Data): string {
+  const members = (group.members as Data[]).map(m => {
+    const agent = loadAgentForMember(dir, String(m.agentId));
+    const role = memberRoleSpec(dir, m);
+    return [m.id, agent.id, agent.kind, agent.endpoint, agent.model, agent.protocol,
+      role.id, role.accessMode, role.effectivePrompt, role.structuredVerdict];
+  });
+  return createHash("sha256").update(JSON.stringify([group.workspacePath, members])).digest("hex");
+}
+
+function assertBinding(dir: string, group: Data, point: Checkpoint) {
+  if (group.revision !== point.revision || point.binding !== binding(dir, group))
+    throw new Error("群组、角色或连接已变化，请重新确认并发起任务");
+}
+
+function startPrepared(dir: string, runId: string, secrets: Record<string, string>, recovery: boolean) {
+  const launch = withTx(dir, () => {
+    const run = getRun(dir, runId);
+    if (!run || run.state !== "running") return;
+    const point = readCheckpoint(dir, runId);
+    if (point.pendingEpoch === undefined) return;
+    const groupId = String(run.groupId);
+    const group = getGroup(dir, { id: groupId });
+    assertBinding(dir, group, point);
+    if (point.pendingEpoch !== run.controlEpoch || point.takeover)
+      throw new Error("控制权已变化，未派发");
+    const targets = point.targets.map(id => {
+      const member = (group.members as Data[]).find(m => m.id === id);
+      if (!member) throw new Error("原成员已移除");
+      return member;
+    });
+    const workspacePath = String(group.workspacePath ?? "");
+    if (recovery && point.version) assertVersion(workspacePath, point.version);
+    // Claim before any host call. Missing markers never imply permission to retry.
+    delete point.pendingEpoch;
+    if (recovery && point.confirmOnRestart) point.needsDesktop = true;
+    persistCheckpoint(dir, runId, point);
+    if (point.needsDesktop) {
+      updateRun(dir, runId, { state: "paused", controlEpoch: Number(run.controlEpoch) + 1 });
+      insertMessage(dir, { groupId, runId, senderKind: "system",
+        content: "请求尚未派发，重启后请在桌面核对授权并恢复任务。" });
+      return;
+    }
+    const ctx: ActiveRunCtx = { controller: new AbortController(), paused: false };
+    return () => {
+      activeRuns.set(runId, ctx);
+      logInfo("chat.send", { groupId, runId, mode: run.mode, recovery,
+        imageCount: point.images.length, targets: targets.map(m => m.id) }, dir);
+      void runPipeline({
+        point, dataDir: dir, groupId, runId, mode: String(run.mode),
+        requirement: String(run.requirement), images: point.images, targets, workspacePath, secrets, ctx,
+      });
+    };
+  });
+  launch?.();
+}
+
 async function runPipeline(opts: {
   point: Checkpoint;
   dataDir: string;
@@ -1435,7 +1522,9 @@ async function runPipeline(opts: {
       null;
 
     if (mode === "repair_review" && !point.workspace) {
-      point.base = baseline(workspacePath);
+      if (point.base && baseline(workspacePath) !== point.base)
+        throw new Error("工作区基线已变化，请重新发起任务");
+      point.base ??= baseline(workspacePath);
       const wt = createRunWorktree({dataDir, repoPath:workspacePath, runId, baseRef:point.base});
       workspacePath = point.workspace = wt.worktreePath;
       checkpoint();
@@ -2398,7 +2487,14 @@ export function sendChat(dataDir: string, params: Data): Data {
         .get(groupId, command) as {fingerprint:string;receipt:string} | undefined;
       if (prior) {
         if (prior.fingerprint !== fingerprint) throw new Error("请求标识已用于其他消息");
-        return JSON.parse(prior.receipt);
+        const receipt = JSON.parse(prior.receipt);
+        if (receipt.run) {
+          const current = getRun(dataDir, receipt.run.id);
+          if (!current) throw new Error("任务记录已失效");
+          if (current.state !== receipt.run.state || current.controlEpoch !== receipt.run.controlEpoch)
+            receipt.run = current;
+        }
+        return receipt;
       }
     }
     const result = prepareChat(dataDir, params, start => { launch = start; });
@@ -2506,6 +2602,10 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   });
 
   const point: Checkpoint = {
+    binding: binding(dataDir, group), pendingEpoch: 1,
+    confirmOnRestart: typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
+      withDb(dataDir, db => Boolean(db.prepare(`SELECT 1 FROM group_members m
+        JOIN agent_connections a ON a.id=m.agent_id WHERE m.group_id=? AND a.has_secret=1`).get(groupId))),
     remoteReadOnly: params._remoteWrite === false,
     revision: Number(group.revision), targets: targets.map(t => String(t.id)), images, round: 1,
   };
@@ -2523,40 +2623,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
     }
   }
   persistCheckpoint(dataDir, runId, point);
-  schedule(() => {
-    const ctx: ActiveRunCtx = { controller: new AbortController(), paused: false };
-    activeRuns.set(runId, ctx);
-    logInfo(
-      "chat.send",
-      {
-        groupId,
-        runId,
-        mode,
-        imageCount: images.length,
-        targets: targets.map((m) => ({
-          id: m.id,
-          displayName: m.displayName,
-          role: m.role,
-        })),
-        requirement: summarizeText(effectiveRequirement),
-      },
-      dataDir,
-    );
-    void runPipeline({
-      point,
-      dataDir,
-      groupId,
-      runId,
-      mode,
-      requirement: effectiveRequirement,
-      images,
-      targets,
-      workspacePath: String(group.workspacePath ?? ""),
-      secrets,
-      ctx,
-    });
-
-  });
+  schedule(() => startPrepared(dataDir, runId, secrets, false));
   return {
     message: userMsg,
     run: getRun(dataDir, runId),
@@ -2630,8 +2697,10 @@ export function resumeRun(dataDir: string, params: Data): Data {
   }
   const point = readCheckpoint(dataDir, runId);
   if (point.takeover) throw new Error("请先交还任务");
+  if (point.needsDesktop && typeof params._remoteWrite === "boolean")
+    throw new Error("重启后请在桌面核对授权并恢复任务");
   const group = getGroup(dataDir, { id: String(run.groupId) });
-  if (point.revision !== group.revision) throw new Error("群组配置已变化，请重新发起任务");
+  assertBinding(dataDir, group, point);
   const active = activeRuns.get(runId);
   if (active) {
     active.paused = false;
@@ -2663,6 +2732,10 @@ export function resumeRun(dataDir: string, params: Data): Data {
     return member;
   });
   const nextRound = point.round;
+  if (point.needsDesktop) {
+    delete point.needsDesktop;
+    persistCheckpoint(dataDir, runId, point);
+  }
   updateRun(dataDir, runId, {
     state: "running",
     controlEpoch: Number(run.controlEpoch) + 1,
@@ -2705,7 +2778,8 @@ function acceptVersion(dataDir: string, params: Data): Data {
   }
   const point = readCheckpoint(dataDir, runId);
   const group = getGroup(dataDir, {id:run.groupId});
-  if (group.revision !== point.revision || point.takeover) throw new Error("配置或控制权已变更");
+  assertBinding(dataDir, group, point);
+  if (point.takeover) throw new Error("配置或控制权已变更");
   if (run.mode === "repair_review" || run.mode === "review_once") {
     if (run.latestVerdict !== "approved") throw new Error("审查未通过，请补充信息或退回");
     if (!point.version || params.version !== point.version.digest) throw new Error("验收版本不匹配");
@@ -2733,8 +2807,10 @@ function reviewControl(dir: string, params: Data): Data {
       !["awaiting_accept","paused"].includes(String(run.state)) || activeRuns.has(runId))
     throw new Error("请在交接暂停后操作");
   const point = readCheckpoint(dir,runId);
+  if (point.needsDesktop) throw new Error("重启后请在桌面核对授权并恢复任务");
   const group = getGroup(dir,{id:run.groupId});
-  if (group.revision !== point.revision || params.epoch !== run.controlEpoch)
+  assertBinding(dir, group, point);
+  if (params.epoch !== run.controlEpoch)
     throw new Error("任务已更新，请刷新");
   const workspace = point.workspace ?? String(group.workspacePath);
   const action = params.action;
