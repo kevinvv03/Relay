@@ -96,6 +96,7 @@ export function GroupChat({
   const [mode, setMode] = useState<ChatMode>("chat");
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [liveGroup, setLiveGroup] = useState(group);
   const [showRightPanel, setShowRightPanel] = useState(() => {
     if (typeof window === "undefined") return true;
     try {
@@ -201,6 +202,7 @@ export function GroupChat({
         setMessages(next);
         onMessagesChange?.(group.id, next);
       }
+      if (state.group) setLiveGroup(state.group);
       setActiveRun(state.activeRun);
       setPendingWriter(state.pendingWriter ?? null);
     } catch (error) {
@@ -318,6 +320,7 @@ export function GroupChat({
   const send = async (
     attachments: AttachedSnippet[],
     images: ImageAttachment[],
+    native?: { desktopThread: string; desktopMember: string },
   ) => {
     const parts: string[] = [];
     if (replyTarget) {
@@ -336,10 +339,11 @@ export function GroupChat({
     try {
       const confirmed = mode === "review_once" ? await confirmScope() : undefined;
       if (mode === "review_once" && !confirmed) return false;
-      const key = JSON.stringify([group.id, mode, confirmed, content, images.map(img => img.dataUrl)]);
+      const key = JSON.stringify([group.id, mode, confirmed, native, content, images.map(img => img.dataUrl)]);
       if (pending.current?.key !== key) pending.current = { key, id: crypto.randomUUID() };
       const res = await window.relay.chatSend({
         ...confirmed,
+        ...native,
         commandId: pending.current.id,
         body: input.trim(),
         groupId: group.id,
@@ -1054,7 +1058,7 @@ export function GroupChat({
 
         {/* Bottom Composer */}
         <MessageComposer
-          members={group.members}
+          members={liveGroup.id === group.id && liveGroup.revision === group.revision ? liveGroup.members : group.members}
           input={input}
           onInputChange={setInput}
           mode={mode}

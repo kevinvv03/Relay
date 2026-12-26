@@ -1550,6 +1550,20 @@ kbd {
   gap: 4px;
 }
 
+.composer-native-send {
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--text-secondary);
+  background: transparent;
+  padding: 6px 9px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.composer-native-send:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
 .composer-tool-btn {
   width: 30px;
   height: 30px;

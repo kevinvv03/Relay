@@ -444,6 +444,8 @@ declare global {
         groupId: string;
         content: string;
         mode: ChatMode;
+        desktopThread?: string;
+        desktopMember?: string;
         images?: string[];
       }): Promise<{
         message: GroupMessage;

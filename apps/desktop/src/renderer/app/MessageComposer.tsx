@@ -43,7 +43,7 @@ export function MessageComposer({
   isRunning: boolean;
   replyTarget: { id: string; sender: string; snippet: string } | null;
   onClearReply: () => void;
-  onSend: (attachments: AttachedSnippet[], images: ImageAttachment[]) => Promise<void | boolean>;
+  onSend: (attachments: AttachedSnippet[], images: ImageAttachment[], native?: {desktopThread: string; desktopMember: string}) => Promise<void | boolean>;
   onStop: () => void;
   onNotify: (msg: string) => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -179,13 +179,21 @@ export function MessageComposer({
 
   const hasContent = Boolean(input.trim() || attachments.length > 0 || images.length > 0);
 
-  const submit = async () => {
+  const desktop = mode === "chat" && !replyTarget && !images.length && !attachments.length
+    ? members.find(m => m.agentKind === "codex_desktop" && m.sessionId && input.trimStart().startsWith("@" + m.displayName + " "))
+    : undefined;
+  const submit = async (viaDesktop = false) => {
     if (!hasContent || sending || isRunning) return;
     const currentAttachments = attachments;
     const currentImages = images;
     setShowEmoji(false);
     setMentionRange(null);
-    const ok = await onSend(currentAttachments, currentImages);
+    if (viaDesktop && desktop?.sessionId && !window.confirm(
+      "发送到 @" + desktop.displayName + " 的 Codex 原会话？本条沿用桌面的模型、工具与权限，可能修改项目。Relay 的角色只读限制不适用，回复不计入审查。"
+    )) return;
+    const ok = viaDesktop && desktop?.sessionId
+      ? await onSend(currentAttachments, currentImages, {desktopMember: desktop.id, desktopThread: desktop.sessionId})
+      : await onSend(currentAttachments, currentImages);
     if (ok !== false) {
       setAttachments([]);
       setImages([]);
@@ -454,6 +462,11 @@ export function MessageComposer({
             </div>
 
             <div className="composer-tools-right">
+              {desktop && !isRunning && (
+                <button type="button" disabled={sending} className="composer-native-send"
+                  title="使用 Codex 桌面的模型和权限发送本条消息"
+                  onClick={() => void submit(true)}>发到原会话</button>
+              )}
               {isRunning && (
                 <button
                   type="button"
