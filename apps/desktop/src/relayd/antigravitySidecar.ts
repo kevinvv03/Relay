@@ -87,7 +87,7 @@ export function prepareSidecar(dataDir: string, path: string) {
   }
   return {
     name,
-    detail: "请在 Antigravity → Automations 启用「" + name + "」，再重新检测",
+    detail: "在 Antigravity 的 Automations 中核对并启用「" + name + "」。Relay 会自动检查连接。",
   };
 }
 
@@ -293,7 +293,17 @@ export function connectSidecar(dir: string, uri: string): Channel {
     });
 }
 
-export async function hasSidecar(dataDir: string) {
+export async function hasSidecar(dataDir: string, workspace?: string) {
+  if (workspace !== undefined) {
+    const uri = workspaceUri(workspace);
+    const dir = sidecarPath(dataDir, workspace);
+    try {
+      checkDir(dir);
+      return (await connectSidecar(dir, uri)({ op: "probe" })) === protocol;
+    } catch {
+      return false;
+    }
+  }
   let ids: string[];
   try {
     ids = readdirSync(root()).filter((id) => id.startsWith(prefix(dataDir)));

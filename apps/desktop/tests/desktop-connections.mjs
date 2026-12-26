@@ -27,6 +27,7 @@ try {
   await see("本机已连接");
   await button("打开设置").click();
   await button("添加连接").click();
+  await see("自定义 API");
   const key = label("API Key");
   const model = label("添加模型");
   const address = label("连接地址");
@@ -75,10 +76,15 @@ try {
   await page.getByRole("button", { name: /已添加.*1.*测试通过.*0/ }).waitFor();
   await page.getByRole("button", { name: /^本机检测/ }).click();
   await page.locator(".detect-row").first().waitFor({ timeout: 30000 });
+  assert.equal(await page.getByText("待验证登录").count(), 0);
+  for (const row of await page.locator(".detect-row").filter({hasText:/已找到程序/}).all()) {
+    assert.equal(await row.locator(".detect-col-status").innerText(), "已检测到");
+    assert.ok(await row.locator(".detect-col-action button").count());
+  }
   const host = page.locator(".detect-row").filter({ hasText: "Antigravity" }).filter({ hasText: "Automations" });
   if (await host.count()) {
     await host.getByText("设置项目连接").waitFor();
-    await host.getByText("设置私聊连接").waitFor();
+    await host.getByText(/设置私聊连接|私聊已连接/).waitFor();
     assert.equal(await host.getByText("未就绪").count(), 0);
     await shot("host-setup");
     console.log("Antigravity setup actions verified");

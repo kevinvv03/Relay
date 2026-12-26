@@ -8,15 +8,18 @@ and supplies its own `agentapi` environment. Relay does not need the `agy` CLI.
 
 1. In Relay, open **设置 → Agent 连接 → 本机检测**. An installed app with
    no connected Sidecar is shown as **待启用**.
-2. Choose **配置项目** and select the group's exact project directory, or
-   **配置私聊** for a separate connection with no workspace. Relay writes
+2. Choose **设置项目连接** and select the group's exact project directory, or
+   **设置私聊连接** for a separate connection with no workspace. Relay writes
    `~/.gemini/config/sidecars/relay-<profile>-<scope>/sidecar.json`.
    It leaves activation and global configuration to the host.
 3. In Antigravity **Automations**, review the requested permissions and
    enable the exact **Relay · … · …** name shown in Relay.
-4. In Relay, choose **重新检测** and then **接入**. For an existing connection,
-   run its connection test. A successful probe checks the worker handshake.
-   Each conversation still needs its own matching scope.
+4. Keep the detection panel open. Relay checks that scope for two minutes.
+   Choose **接入** once connected. Use **重新检测** if you closed the panel.
+   A private connection cannot grant project access, and a project connection
+   cannot authorize private messages. Reusing a live scope skips setup.
+   A Relay process already launched in a managed environment uses the host
+   directly and validates conversation metadata before sending.
 
 A repair run creates an isolated worktree. After the source project is
 connected, Relay prepares a separate entry for that worktree and waits up

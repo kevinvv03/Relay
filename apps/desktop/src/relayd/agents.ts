@@ -18,11 +18,13 @@ import {
   inspectDeepseekDesktop,
   probeDeepseekCli,
   resolveDeepseekBinary,
+  runDeepseekTurn,
 } from "./nativeDeepseek.js";
 import {
   inspectZcodeDesktop,
   probeZcodeCli,
   resolveZcodeInvocation,
+  runZcodeTurn,
 } from "./nativeZcode.js";
 import {
   normalizeProviderBaseUrl,
@@ -35,6 +37,8 @@ import {
   probeProviderConnection,
 } from "./transports/httpSse.js";
 import { parseAcpCommand, probeAcpEndpoint } from "./transports/acp.js";
+
+const responseTests = new Set(["zcode_cli", "zcode_desktop", "deepseek_cli", "deepseek_desktop"]);
 
 const VALID_KINDS = new Set([
   "codex_desktop",
@@ -276,7 +280,7 @@ export async function detectLocalAgents(dataDir: string): Promise<Data[]> {
       name: "ZCode 原生应用",
       endpoint: String(zcInfo.endpoint),
       model: "",
-      status: String(zcInfo.status),
+      status: zcInfo.status === "available" ? "detected" : String(zcInfo.status),
       detail: String(zcInfo.detail),
       found: Boolean((zcInfo.diagnostics as Data)?.appInstalled),
       iconDataUrl: iconForKind("zcode_desktop"),
@@ -293,7 +297,7 @@ export async function detectLocalAgents(dataDir: string): Promise<Data[]> {
       name: "ZCode CLI",
       endpoint: zcBin ?? "zcode",
       model: "",
-      status: zcCli.status,
+      status: zcCli.status === "available" ? "detected" : zcCli.status,
       detail: zcCli.detail,
       found: Boolean(zcBin),
       iconDataUrl: iconForKind("zcode_cli"),
@@ -306,7 +310,7 @@ export async function detectLocalAgents(dataDir: string): Promise<Data[]> {
       name: "DeepSeek Harness 原生应用",
       endpoint: String(dsInfo.endpoint),
       model: "",
-      status: String(dsInfo.status),
+      status: dsInfo.status === "available" ? "detected" : String(dsInfo.status),
       detail: String(dsInfo.detail),
       found: Boolean((dsInfo.diagnostics as Data)?.appInstalled),
       iconDataUrl: iconForKind("deepseek_desktop"),
@@ -323,7 +327,7 @@ export async function detectLocalAgents(dataDir: string): Promise<Data[]> {
       name: "DeepSeek Harness CLI",
       endpoint: dshBin ?? "dsh",
       model: "",
-      status: dsCli.status,
+      status: dsCli.status === "available" ? "detected" : dsCli.status,
       detail: dsCli.detail,
       found: Boolean(dshBin),
       iconDataUrl: iconForKind("deepseek_cli"),
@@ -499,6 +503,7 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
     }
   }
 
+  if (responseTests.has(kind) && status === "available") status = "detected";
   const now = nowIso();
   return withTx(dataDir, (db) => {
     const existing = db
@@ -570,6 +575,32 @@ export function removeAgent(dataDir: string, params: Data): Data {
     if (info.changes === 0) throw new Error("找不到该 Agent 连接");
   });
   return { removed: true, id };
+}
+
+// A version check is enough to add a connection. Only an explicit test runs
+// the model. Do not put its raw output or local diagnostics in the database.
+async function verifyResponse(kind: string, endpoint: string) {
+  const workspacePath = mkdtempSync(join(tmpdir(), "relay-probe-"));
+  const marker = "RELAY_" + randomUUID().slice(0, 8);
+  const options = {
+    workspacePath, endpoint,
+    prompt: "Connection test. Do not use tools. Reply with exactly " + marker,
+    signal: AbortSignal.timeout(20000),
+    maxTimeoutMs: 20000,
+  };
+  try {
+    const result = kind.startsWith("zcode_")
+      ? await runZcodeTurn({ ...options, readOnly: true })
+      : await runDeepseekTurn(options);
+    if (result.ok && result.reply.trim() === marker)
+      return { status: "available", detail: "已收到模型的测试回复" };
+    const detail = result.error?.startsWith("ZCode 尚未选择模型") ? "请在 ZCode 中使用 /model 选择模型"
+      : result.error?.startsWith("DeepSeek Harness 缺少模型凭据") ? "请在 DeepSeek Harness 中配置模型凭据"
+      : "未收到预期回复，请在应用中检查模型、网络和授权";
+    return { status: "error", detail };
+  } finally {
+    rmSync(workspacePath, { recursive: true, force: true });
+  }
 }
 
 export async function testAgent(dataDir: string, params: Data): Promise<Data> {
@@ -649,10 +680,17 @@ export async function testAgent(dataDir: string, params: Data): Promise<Data> {
     }
   }
 
+  if (responseTests.has(row.kind) && status === "available") {
+    if (params.verifyResponse === true)
+      ({status, detail} = await verifyResponse(row.kind, row.endpoint));
+    else status = "detected";
+  }
+
   return withDb(dataDir, (db) => {
-    db.prepare(
-      "UPDATE agent_connections SET status = ?, detail = ?, models_json = ?, checked_at = ? WHERE id = ?",
-    ).run(status, detail, modelsJson, nowIso(), id);
+    const updatedRow = db.prepare(
+      "UPDATE agent_connections SET status = ?, detail = ?, models_json = ?, checked_at = ? WHERE id = ? AND kind = ? AND endpoint = ? AND checked_at = ?",
+    ).run(status, detail, modelsJson, nowIso(), id, row.kind, row.endpoint, row.checked_at);
+    if (!updatedRow.changes) throw new Error("连接已变更，请重新测试");
     const updated = db
       .prepare(
         `SELECT id, name, kind, endpoint, model, protocol, models_json, has_secret, status, detail, checked_at, created_at

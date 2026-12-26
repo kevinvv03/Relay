@@ -118,7 +118,7 @@ export function probeDeepseekCli(endpoint: string): { status: string; detail: st
   }
   return {
     status: "available",
-    detail: `dsh ${line || "unknown"} · 已检测到（未验证登录状态）`,
+    detail: `dsh ${line || "unknown"} · 已检测到，尚未调用模型`,
   };
 }
 

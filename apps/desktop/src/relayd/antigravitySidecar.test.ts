@@ -21,6 +21,7 @@ import {
 } from "./antigravitySidecar.js";
 import {
   inspectAntigravityDesktop,
+  checkAntigravityScope,
   runAntigravityDesktopTurn,
   transcriptPath,
   bindConversation,
@@ -142,6 +143,32 @@ function options(home: string, project: string) {
 }
 
 describe("Scoped native conversation", () => {
+  it("reuses the exact authorized scope without turning a polling check into a grant", async () => {
+    const { home, project } = fixture();
+    const api = vi.fn(() => "unexpected");
+    expect((await checkAntigravityScope(home, "", true)).ready).toBe(false);
+    expect(existsSync(sidecarPath(home, ""))).toBe(false);
+    const setup = await checkAntigravityScope(home, project, false);
+    expect(setup.ready).toBe(false);
+    expect(setup.detail).toContain("自动检查");
+    await startWorker(home, project, api);
+    expect((await checkAntigravityScope(home, project, true)).ready).toBe(true);
+    expect((await checkAntigravityScope(home, "", true)).ready).toBe(false);
+    expect((await inspectAntigravityDesktop(home)).diagnostics).toMatchObject({ directConnected: false });
+    await startWorker(home, "", api);
+    expect((await checkAntigravityScope(home, "", false)).ready).toBe(true);
+    expect((await inspectAntigravityDesktop(home)).diagnostics).toMatchObject({ directConnected: true });
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it("reuses a managed launch without writing a second manifest", async () => {
+    const { home, project } = fixture();
+    vi.stubEnv("ANTIGRAVITY_LS_ADDRESS", "managed");
+    expect((await checkAntigravityScope(home, project, false)).ready).toBe(true);
+    expect((await inspectAntigravityDesktop(home)).diagnostics).toMatchObject({ lsAddressPresent: true, handshakeOk: false });
+    expect(existsSync(sidecarPath(home, project))).toBe(false);
+  });
+
   it("handshakes only with a live worker for this Relay profile", async () => {
     const { home, project } = fixture();
     const api = vi.fn(() => {

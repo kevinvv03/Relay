@@ -1,4 +1,5 @@
 import { mkdirSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { saveAgent, testAgent, listAgents } from "./agents.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { vi, afterEach, describe, expect, it } from "vitest";
@@ -63,6 +64,27 @@ describe("ZCode and DeepSeek Harness adapters (hardened)", () => {
         prompt: "-flag-like",
       }),
     ).toEqual(["headless", "--session-id", "session-valid_123", "--", "-flag-like"]);
+  });
+
+  it.each(["zcode_cli", "deepseek_cli"])("distinguishes detection from an attested reply for %s", async kind => {
+    const dir = makeTmp();
+    const endpoint = join(dir, "probe");
+    const write = (valid: boolean) => writeFileSync(endpoint, `#!/usr/bin/env node
+if (process.argv.includes("--version")) console.log("1.2.3");
+else {
+  const input = process.argv.join(" ") + require("node:fs").readFileSync(0, "utf8");
+  console.log(${valid} ? input.match(/RELAY_[a-f0-9]+/)?.[0] : "unexpected response");
+}
+`, { mode: 0o755 });
+    write(true);
+    const {id, status} = await saveAgent(dir, {kind, name:"Local", endpoint});
+    expect(status).toBe("detected");
+    expect((await testAgent(dir, {id})).status).toBe("detected");
+    expect((await testAgent(dir, {id, verifyResponse:true})).status).toBe("available");
+    expect(listAgents(dir)[0]?.detail).toContain("测试回复");
+    write(false);
+    expect((await testAgent(dir, {id, verifyResponse:true})).status).toBe("error");
+    expect(listAgents(dir)[0]?.detail).not.toContain("unexpected response");
   });
 
   it("extracts session IDs only from explicit header lines, never prose", () => {

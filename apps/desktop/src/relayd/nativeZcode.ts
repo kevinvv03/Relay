@@ -173,7 +173,7 @@ export function probeZcodeCli(endpoint: string): { status: string; detail: strin
   }
   return {
     status: "available",
-    detail: `zcode ${line || "unknown"} · 已检测到（未验证登录状态）`,
+    detail: `zcode ${line || "unknown"} · 已检测到，尚未调用模型`,
   };
 }
 
