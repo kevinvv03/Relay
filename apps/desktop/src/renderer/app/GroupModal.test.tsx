@@ -89,7 +89,8 @@ it("renders configured agent status and never echoes API secrets", () => {
   );
   expect(html).toContain("Local Codex");
   expect(html).toContain("可用");
-  expect(html).toContain("已连接");
+  expect(html).toContain("已添加");
+  expect(html).toContain("测试通过");
   expect(html).toContain("本机检测");
   expect(html).toContain("/usr/local/bin/codex");
 });

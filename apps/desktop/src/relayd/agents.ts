@@ -26,6 +26,7 @@ import {
 } from "./nativeZcode.js";
 import {
   normalizeProviderBaseUrl,
+  validProviderUrl,
   PROVIDER_PRESETS,
   type ApiProtocol,
 } from "./providerPresets.js";
@@ -423,8 +424,8 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
   let detail = "已保存配置，请点击测试验证";
 
   if (kind === "openai_compat") {
-    if (!endpoint.startsWith("http://") && !endpoint.startsWith("https://")) {
-      throw new Error("API 地址必须以 http:// 或 https:// 开头");
+    if (!validProviderUrl(endpoint)) {
+      throw new Error("API 地址必须以 http:// 或 https:// 开头，并包含有效主机名");
     }
     const normalized = normalizeProviderBaseUrl(endpoint, protocol);
     endpoint = normalized.locked ? `${normalized.baseUrl}#` : normalized.baseUrl;

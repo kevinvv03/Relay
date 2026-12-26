@@ -152,3 +152,14 @@ export function buildAnthropicMessagesUrl(rawUrl: string): string {
   if (locked || VERSION_SEGMENT_RE.test(baseUrl)) return `${baseUrl}/messages`;
   return `${baseUrl}/v1/messages`;
 }
+
+export function validProviderUrl(input: string): boolean {
+  const raw = input.trim();
+  if (!/^https?:\/\/[^/?#\\\s]/i.test(raw) || /\s/.test(raw)) return false;
+  try {
+    const url = new URL(raw);
+    return Boolean(url.hostname && !url.username && !url.password && !url.hash);
+  } catch {
+    return false;
+  }
+}
