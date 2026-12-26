@@ -291,6 +291,11 @@ export type GroupMessage = {
 };
 
 export type GroupRun = {
+  takeover?: boolean;
+  version?: string;
+  workspace?: string;
+  test?: {status:"passed"|"waived"|"failed";detail:string};
+  blocking?: string[];
   id: string;
   groupId: string;
   controlEpoch: number;
@@ -423,6 +428,7 @@ declare global {
         activeRun: GroupRun | null;
       }>;
       chatSend(params: {
+        version?: string;
         commandId?: string;
         body?: string;
         groupId: string;
@@ -437,7 +443,9 @@ declare global {
       chatStop(runId: string): Promise<{ run: GroupRun }>;
       chatPause(runId: string): Promise<{ run: GroupRun }>;
       chatResume(runId: string): Promise<{ run: GroupRun }>;
-      chatAccept(runId: string): Promise<{ run: GroupRun }>;
+      chatPreview(groupId: string): Promise<{diff:string;digest:string}>;
+      chatReviewControl(params: {runId:string;action:string;epoch:number;version?:string;status?:string;detail?:string}): Promise<{run:GroupRun}>;
+      chatAccept(runId: string, version?: string): Promise<{ run: GroupRun }>;
       listDirectThreads(): Promise<{ threads: DirectThread[] }>;
       createDirectThread(params: {
         agentId: string;

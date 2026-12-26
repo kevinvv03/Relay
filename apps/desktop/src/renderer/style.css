@@ -4181,3 +4181,30 @@ select:focus {
   width: 100%;
   margin-top: 2px;
 }
+
+.review-preview {
+  background: var(--bg-surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  color: var(--text-primary);
+  padding: 24px;
+  width: min(700px, 90vw);
+}
+.review-preview::backdrop { background: rgb(13 17 28 / 38%); }
+.review-preview pre {
+  padding: 16px;
+  max-height: 50vh;
+  overflow: auto;
+  border-radius: 10px;
+  background: var(--bg-code);
+}
+.review-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.review-actions input { flex: 1 1 200px; }
+.review-actions select { width: auto; background: var(--bg-surface); }

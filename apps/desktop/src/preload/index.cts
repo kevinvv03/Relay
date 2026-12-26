@@ -63,8 +63,10 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "chat.pause", { runId }),
   chatResume: (runId: string) =>
     ipcRenderer.invoke("relay", "chat.resume", { runId }),
-  chatAccept: (runId: string) =>
-    ipcRenderer.invoke("relay", "chat.accept", { runId }),
+  chatAccept: (runId: string, version?: string) =>
+    ipcRenderer.invoke("relay", "chat.accept", { runId, version }),
+  chatPreview: (groupId: string) => ipcRenderer.invoke("relay", "chat.preview", {groupId}),
+  chatReviewControl: (params: unknown) => ipcRenderer.invoke("relay","chat.reviewControl",params),
   listDirectThreads: () => ipcRenderer.invoke("relay", "direct.list", {}),
   createDirectThread: (params: unknown) =>
     ipcRenderer.invoke("relay", "direct.create", params),
