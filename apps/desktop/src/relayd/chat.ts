@@ -1,8 +1,8 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { CodexCliStreamState } from "./adapters/codexCliParser.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
@@ -317,18 +317,26 @@ export function findUnexpectedChanges(
 
 export function captureWorkspaceDiff(workspacePath: string): string {
   if (!workspacePath || !existsSync(workspacePath)) return "";
+  let rootReal: string;
   try {
     if (!statSync(workspacePath).isDirectory()) return "";
+    rootReal = realpathSync(resolve(workspacePath));
   } catch {
     return "";
   }
-  const status = spawnSync("git", ["status", "--short"], {
+  const statusShort = spawnSync("git", ["status", "--short"], {
     cwd: workspacePath,
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
     timeout: 10_000,
   });
-  if (status.status !== 0) return "";
+  if (statusShort.status !== 0) return "";
+  const statusZ = spawnSync("git", ["status", "--porcelain=v1", "-z"], {
+    cwd: workspacePath,
+    stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf8",
+    timeout: 10_000,
+  });
   const diff = spawnSync("git", ["diff", "HEAD"], {
     cwd: workspacePath,
     stdio: ["ignore", "pipe", "pipe"],
@@ -336,24 +344,42 @@ export function captureWorkspaceDiff(workspacePath: string): string {
     timeout: 10_000,
   });
   const parts: string[] = [];
-  const statusOut = (status.stdout ?? "").trim();
+  const statusOut = (statusShort.stdout ?? "").trim();
   const diffOut = (diff.stdout ?? "").trim();
   if (statusOut) parts.push(`# git status --short\n${statusOut}`);
   if (diffOut) parts.push(diffOut);
-  for (const line of statusOut.split("\n")) {
-    if (!line.startsWith("?? ")) continue;
-    const rel = line.slice(3).trim();
-    const target = join(workspacePath, rel);
+  const rawEntries = (statusZ.status === 0 ? statusZ.stdout ?? "" : "").split("\0");
+  for (let i = 0; i < rawEntries.length; i++) {
+    const entry = rawEntries[i] ?? "";
+    if (!entry.startsWith("?? ")) continue;
+    const rel = entry.slice(3);
+    if (!rel) continue;
+    const candidate = resolve(rootReal, rel);
     try {
-      const st = statSync(target);
-      if (st.isFile() && st.size <= 16_384) {
-        parts.push(`# untracked: ${rel}\n${readFileSync(target, "utf8")}`);
+      const targetReal = realpathSync(candidate);
+      const relInside = relative(rootReal, targetReal);
+      if (!relInside || relInside.startsWith("..") || isAbsolute(relInside)) {
+        parts.push(`# untracked skipped (outside workspace): ${rel}`);
+        continue;
       }
+      const st = statSync(targetReal);
+      if (!st.isFile() || st.size > 16_384) continue;
+      const buf = readFileSync(targetReal);
+      const probe = buf.subarray(0, Math.min(buf.length, 512));
+      if (probe.includes(0)) {
+        parts.push(`# untracked binary skipped: ${rel} (${st.size} bytes)`);
+        continue;
+      }
+      parts.push(`# untracked: ${rel}\n${buf.toString("utf8")}`);
     } catch {
-      /* skip unreadable untracked file */
+      /* skip unreadable or dangling untracked file */
     }
   }
-  return parts.join("\n\n").slice(0, 12_000);
+  const combined = parts.join("\n\n");
+  if (combined.length > 12_000) {
+    return `${combined.slice(0, 12_000)}\n\n# …（差异输出已截断，总长度 ${combined.length} 字符，请分批审查）`;
+  }
+  return combined;
 }
 
 interface MessageRow {

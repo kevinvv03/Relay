@@ -274,9 +274,13 @@ function connect() {
       return result.filePaths[0];
     }
     if (method === "copy.export") {
-      const copy = params as { name: string; source: string };
+      const copy =
+        params && typeof params === "object"
+          ? (params as { name?: unknown; source?: unknown })
+          : null;
       if (
         !windowRef ||
+        !copy ||
         typeof copy.name !== "string" ||
         typeof copy.source !== "string" ||
         Buffer.byteLength(copy.source) > 65536
@@ -311,14 +315,22 @@ function connect() {
           ? raw.id.trim()
           : randomUUID().replaceAll("-", "");
       raw.id = agentId;
+      if (apiKey) raw.hasSecret = true;
+      else if (clearSecret) raw.hasSecret = false;
+      const saved = await callBackend(method, raw, 25000);
       if (apiKey) {
-        saveSecret(agentId, apiKey);
-        raw.hasSecret = true;
+        try {
+          saveSecret(agentId, apiKey);
+        } catch (err) {
+          await callBackend("agent.save", { ...raw, hasSecret: false }, 15000).catch(
+            () => undefined,
+          );
+          throw err;
+        }
       } else if (clearSecret) {
         deleteSecret(agentId);
-        raw.hasSecret = false;
       }
-      return callBackend(method, raw, 25000);
+      return saved;
     }
     if (method === "agent.test" || method === "agent.fetchModels") {
       const raw =
@@ -326,8 +338,22 @@ function connect() {
           ? { ...(params as Record<string, unknown>) }
           : {};
       const id = typeof raw.id === "string" ? raw.id.trim() : "";
-      const secret = id ? loadSecret(id) : "";
-      if (secret && !raw.apiKey) raw._secret = secret;
+      if (id && !raw.apiKey) {
+        const secret = loadSecret(id);
+        if (secret) {
+          if (method === "agent.fetchModels" && typeof raw.endpoint === "string" && raw.endpoint.trim()) {
+            const listRes = (await callBackend("agent.list", {}, 10000)) as {
+              agents?: Array<{ id?: string; endpoint?: string }>;
+            };
+            const existing = (listRes.agents ?? []).find((a) => a.id === id);
+            const norm = (u: string) => u.trim().replace(/\/+$/, "");
+            if (!existing || norm(existing.endpoint ?? "") !== norm(raw.endpoint)) {
+              throw new Error("修改端点地址后请重新填写 API Key 再拉取模型");
+            }
+          }
+          raw._secret = secret;
+        }
+      }
       return callBackend(method, raw, 30000);
     }
     if (method === "direct.send" || method === "direct.regenerate") {
@@ -369,30 +395,27 @@ function connect() {
         params && typeof params === "object"
           ? { ...(params as Record<string, unknown>) }
           : {};
+      const groupId = typeof raw.groupId === "string" ? raw.groupId.trim() : "";
+      if (!groupId) {
+        throw new Error("缺少群组标识，无法校验成员权限");
+      }
+      const groupRes = (await callBackend(
+        "group.get",
+        { id: groupId },
+        10000,
+      )) as { group?: { members?: Array<{ agentId?: string }> } };
+      if (!Array.isArray(groupRes.group?.members)) {
+        throw new Error("无法校验群组成员，已拒绝下发密钥");
+      }
+      const allowedAgentIds = new Set(
+        groupRes.group.members
+          .map((m) => String(m.agentId ?? "").trim())
+          .filter(Boolean),
+      );
       const secretsMap = readSecrets();
       const decrypted: Record<string, string> = {};
-      const groupId = typeof raw.groupId === "string" ? raw.groupId.trim() : "";
-      let allowedAgentIds: Set<string> | null = null;
-      if (groupId) {
-        try {
-          const groupRes = (await callBackend(
-            "group.get",
-            { id: groupId },
-            10000,
-          )) as { group?: { members?: Array<{ agentId?: string }> } };
-          if (Array.isArray(groupRes.group?.members)) {
-            allowedAgentIds = new Set(
-              groupRes.group.members
-                .map((m) => String(m.agentId ?? "").trim())
-                .filter(Boolean),
-            );
-          }
-        } catch {
-          allowedAgentIds = null;
-        }
-      }
       for (const id of Object.keys(secretsMap)) {
-        if (allowedAgentIds && !allowedAgentIds.has(id)) continue;
+        if (!allowedAgentIds.has(id)) continue;
         const val = loadSecret(id);
         if (val) decrypted[id] = val;
       }
@@ -433,7 +456,17 @@ function openWindow() {
     },
   });
   windowRef = win;
-  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        void shell.openExternal(url);
+      }
+    } catch {
+      /* ignore invalid URL */
+    }
+    return { action: "deny" };
+  });
   win.webContents.on("will-navigate", (event) => event.preventDefault());
   win.on("close", (event) => {
     if (!quitting) {

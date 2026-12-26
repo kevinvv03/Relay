@@ -1,7 +1,12 @@
 import type { Data } from "./db.js";
 import { decryptEnvelope, encryptEnvelope } from "./e2ee.js";
 import { logInfo, logWarn } from "./logger.js";
-import { REMOTE_RPC_ALLOWLIST } from "./remoteBridge.js";
+import {
+  REMOTE_RPC_ALLOWLIST,
+  sanitizeRemoteResponse,
+  stripInternalParams,
+  validateRemoteChatSendMode,
+} from "./remoteRpcPolicy.js";
 
 export const DEFAULT_CLOUD_RELAY_URL =
   "wss://relay-cloud-relay.yb0119yb.workers.dev";
@@ -28,21 +33,30 @@ interface TunnelRpcRequest {
   params?: Data;
 }
 
-function stripInternalParams(raw: Data): Data {
-  const out: Data = {};
-  for (const [k, v] of Object.entries(raw)) {
-    if (k.startsWith("_")) continue;
-    out[k] = v;
-  }
-  return out;
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
 }
 
-function toWebSocketUrl(relayUrl: string, roomId: string): string {
+export function toWebSocketUrl(relayUrl: string, roomId: string): string {
   const base = relayUrl.trim().replace(/\/+$/, "");
-  const wsBase = base
-    .replace(/^https:\/\//i, "wss://")
-    .replace(/^http:\/\//i, "ws://");
-  return `${wsBase}/ws/${encodeURIComponent(roomId)}?role=host`;
+  const parsed = new URL(base);
+  if (parsed.protocol === "http:" || parsed.protocol === "ws:") {
+    if (!isLoopbackHost(parsed.hostname)) {
+      throw new Error("非本机云中继地址必须使用 wss:// 或 https://");
+    }
+    parsed.protocol = "ws:";
+  } else if (parsed.protocol === "https:" || parsed.protocol === "wss:") {
+    parsed.protocol = "wss:";
+  } else {
+    throw new Error("不支持的云中继协议");
+  }
+  parsed.search = "";
+  parsed.hash = "";
+  const pathname = parsed.pathname.replace(/\/+$/, "");
+  parsed.pathname = `${pathname}/ws/${encodeURIComponent(roomId)}`;
+  parsed.searchParams.set("role", "host");
+  return parsed.toString();
 }
 
 /**
@@ -168,18 +182,20 @@ export class RelayTunnelClient {
     }
     const cleanParams = stripInternalParams(req.params ?? {});
     if (req.method === "chat.send") {
-      const mode = String(cleanParams.mode ?? "chat");
-      if ((mode === "repair_review" || mode === "team") && !this.opts.allowRemoteWrite) {
-        this.sendEncrypted(ws, {
-          id: req.id,
-          ok: false,
-          error: "桌面端未开启远程修改代码权限",
-        });
+      const check = validateRemoteChatSendMode(cleanParams, this.opts.allowRemoteWrite);
+      if (!check.ok) {
+        this.sendEncrypted(ws, { id: req.id, ok: false, error: check.error });
         return;
       }
+      cleanParams.mode = check.mode;
     }
     try {
-      const result = await this.opts.dispatch(this.opts.dataDir, req.method, cleanParams);
+      const rawResult = await this.opts.dispatch(this.opts.dataDir, req.method, cleanParams);
+      const result = sanitizeRemoteResponse(req.method, cleanParams, rawResult, {
+        transport: "e2ee-wss",
+        encrypted: true,
+        allowRemoteWrite: this.opts.allowRemoteWrite,
+      });
       this.sendEncrypted(ws, { id: req.id, ok: true, result });
     } catch (err) {
       this.sendEncrypted(ws, {

@@ -1,0 +1,153 @@
+import { basename } from "node:path";
+import type { Data } from "./db.js";
+
+/**
+ * Strictly allowlisted RPC methods exposed to paired mobile devices.
+ * Credentials, agent management, filesystem ops and remote.* admin RPCs are
+ * intentionally excluded so desktop API keys can never leave the host.
+ */
+export const REMOTE_RPC_ALLOWLIST = new Set([
+  "system.status",
+  "group.list",
+  "group.get",
+  "chat.state",
+  "chat.send",
+  "chat.stop",
+  "chat.pause",
+  "chat.resume",
+  "chat.accept",
+]);
+
+export const ALLOWED_REMOTE_MODES = new Set([
+  "chat",
+  "review_once",
+  "repair_review",
+  "team",
+]);
+
+export const REMOTE_WRITE_MODES = new Set(["repair_review", "team"]);
+
+export const DEFAULT_CHAT_LIMIT = 100;
+
+export function isPlainObject(value: unknown): value is Data {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Strip all underscore-prefixed internal keys (e.g. _secret, _secrets)
+ * so remote callers can never inject or override internal credential params.
+ */
+export function stripInternalParams(raw: Data): Data {
+  const out: Data = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (k.startsWith("_")) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+export function validateRemoteChatSendMode(
+  params: Data,
+  allowRemoteWrite: boolean,
+): { ok: true; mode: string } | { ok: false; status: 400 | 403; error: string } {
+  const rawMode = params.mode;
+  const mode = rawMode === undefined ? "chat" : rawMode;
+  if (typeof mode !== "string" || !ALLOWED_REMOTE_MODES.has(mode)) {
+    return { ok: false, status: 400, error: "不支持的协作模式" };
+  }
+  if (REMOTE_WRITE_MODES.has(mode) && !allowRemoteWrite) {
+    return {
+      ok: false,
+      status: 403,
+      error: "桌面端未开启远程写代码权限，请使用普通对话或只读模式",
+    };
+  }
+  return { ok: true, mode };
+}
+
+export function sanitizeRemoteGroup(group: Data): Data {
+  const members = Array.isArray(group.members)
+    ? group.members.map((raw) => {
+        const m = isPlainObject(raw) ? raw : {};
+        return {
+          id: m.id,
+          displayName: m.displayName,
+          role: m.role,
+          roleName: m.roleName,
+          agentName: m.agentName,
+          agentKind: m.agentKind,
+          agentStatus: m.agentStatus,
+        };
+      })
+    : [];
+  const rawWs = typeof group.workspacePath === "string" ? group.workspacePath : "";
+  return {
+    id: group.id,
+    name: group.name,
+    workspacePath: rawWs ? basename(rawWs) : "",
+    description: group.description,
+    pinned: Boolean(group.pinned),
+    revision: group.revision,
+    members,
+  };
+}
+
+export function sanitizeRemoteChatState(state: Data, limit: number): Data {
+  const rawMessages = Array.isArray(state.messages) ? state.messages : [];
+  const sliced = rawMessages.slice(-limit).map((raw) => {
+    const m = isPlainObject(raw) ? raw : {};
+    return {
+      id: m.id,
+      senderKind: m.senderKind,
+      memberId: m.memberId,
+      memberName: m.memberName,
+      role: m.role,
+      content: m.content,
+      status: m.status,
+      error: m.error,
+      createdAt: m.createdAt,
+    };
+  });
+  const activeRun = isPlainObject(state.activeRun)
+    ? {
+        id: state.activeRun.id,
+        state: state.activeRun.state,
+        round: state.activeRun.round,
+        maxRounds: state.activeRun.maxRounds,
+        requirement: state.activeRun.requirement,
+        activeMemberId: state.activeRun.activeMemberId,
+      }
+    : null;
+  return { messages: sliced, activeRun };
+}
+
+export function sanitizeRemoteResponse(
+  method: string,
+  params: Data,
+  result: Data,
+  securityMeta: {
+    transport: "http" | "e2ee-wss";
+    encrypted: boolean;
+    allowRemoteWrite: boolean;
+    recommendedTunnel?: string;
+  },
+): Data {
+  if (method === "group.list" && Array.isArray(result.groups)) {
+    return { groups: result.groups.map((g) => sanitizeRemoteGroup(g as Data)) };
+  }
+  if (method === "group.get" && isPlainObject(result.group)) {
+    return { group: sanitizeRemoteGroup(result.group) };
+  }
+  if (method === "chat.state") {
+    const rawLimit = typeof params.limit === "number" ? params.limit : DEFAULT_CHAT_LIMIT;
+    const limit = Math.max(1, Math.min(200, Math.floor(rawLimit)));
+    return sanitizeRemoteChatState(result, limit);
+  }
+  if (method === "system.status") {
+    return {
+      ...result,
+      remoteSecurity: securityMeta,
+    };
+  }
+  return result;
+}
