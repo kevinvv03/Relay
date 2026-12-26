@@ -10,6 +10,7 @@ import {
   processImageFile,
   type ImageAttachment,
 } from "./imageAttachments";
+import { memberLabel } from "./memberLabel";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
 import { roleLabels, type ChatMode, type GroupMember } from "./model";
 
@@ -239,7 +240,7 @@ export function MessageComposer({
                 />
                 <div className="mention-meta">
                   <b>{m.displayName}</b>
-                  <small>{m.roleName || roleLabels[m.role] || m.role}</small>
+                  <small>{memberLabel(m)}</small>
                 </div>
               </button>
             ))}
@@ -483,8 +484,8 @@ export function MessageComposer({
                 <button
                   type="button"
                   className="stop-btn"
-                  aria-label="停止执行"
-                  title="停止当前执行"
+                  aria-label="停止任务"
+                  title="停止任务，冻结后续交接"
                   onClick={onStop}
                 >
                   <Square size={13} />

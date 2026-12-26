@@ -1,0 +1,190 @@
+import { _electron as electron } from "playwright-core";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve, join } from "node:path";
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { createConnection } from "node:net";
+import { createServer } from "node:http";
+import { execFileSync } from "node:child_process";
+
+const profile = mkdtempSync(join(tmpdir(), "relay-ui-"));
+const app = await electron.launch({
+  executablePath: resolve(process.argv[2] || "build/Relay.app/Contents/MacOS/Relay"),
+  args: ["--user-data-dir=" + profile],
+  timeout: 20000,
+});
+try {
+  const page = await app.firstWindow();
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  const button = name => page.getByRole("button", { name, exact: true }).first();
+  const label = name => page.getByLabel(name, { exact: true }).first();
+  const see = text => page.getByText(text, { exact: true }).first().waitFor();
+  const shot = async name => {
+    if (process.env.RELAY_UI_SHOTS) {
+      await page.screenshot({ path: join(process.env.RELAY_UI_SHOTS, name + ".png") });
+    }
+  };
+  await see("本机已连接");
+  const workspace = mkdtempSync(join(tmpdir(), "relay-review-"));
+  const git = (...args) => execFileSync("git", args, {cwd:workspace});
+  git("init","-q");
+  git("-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","initial","--allow-empty");
+  writeFileSync(join(workspace,"one.md"), "one");
+  writeFileSync(join(workspace,"two.md"), "two");
+  // Use the review client protocol against this fresh profile. No reviewer is invoked.
+  await new Promise((resolve, reject) => {
+    const socket = createConnection(join(profile, "relayd.sock"));
+    socket.on("error", reject);
+    socket.setTimeout(5000, () => socket.destroy(new Error("Review client timeout")));
+    socket.on("connect", () => socket.write(JSON.stringify({
+      id: 1, method: "review.request", params: {
+        token: randomBytes(32).toString("hex"), workspace, requirement: "Select a subset",
+      },
+    }) + "\n"));
+    let buffer = "";
+    socket.setEncoding("utf8");
+    socket.on("data", chunk => {
+      buffer += chunk;
+      if (!buffer.includes("\n")) return;
+      socket.end();
+      const response = JSON.parse(buffer);
+      if (response.error) reject(new Error(response.error.message));
+      else resolve();
+    });
+  });
+  await button("核对外部审查请求").click();
+  await label("分享片段 1").uncheck();
+  await label("分享片段 2").uncheck();
+  assert.ok(await button("确认并审查").isDisabled());
+  await label("分享片段 1").check();
+  assert.ok(await button("确认并审查").isEnabled());
+  await button("拒绝").click();
+  let groupId, deliver = true, slow = false, calls = 0;
+  const state = () => page.evaluate(id => window.relay.chatState(id), groupId);
+  const server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    calls++;
+    if (slow) return;
+    const reviewer = JSON.parse(raw).messages?.[0]?.content.includes("代码评审者");
+    if (!reviewer && deliver) {
+      const {activeRun} = await state();
+      writeFileSync(join(activeRun.workspace, "plan.md"), "version " + calls);
+    }
+    const reply = reviewer ? JSON.stringify({verdict:"approved",blocking:[],summary:"Checked"}) : "Finished";
+    res.setHeader("Content-Type","application/json");
+    res.end(JSON.stringify({choices:[{message:{content:reply}}]}));
+  });
+  await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
+  try {
+    groupId = await page.evaluate(async ({port,workspace}) => {
+      const { agent } = await window.relay.saveAgent({
+        name:"Example", kind:"openai_compat", model:"demo", endpoint:"http://127.0.0.1:" + port + "/v1",
+      });
+      const { group } = await window.relay.createGroup({
+        name:"Review group", workspacePath:workspace, members:[
+          { displayName:"开发者", role:"developer", agentId:agent.id },
+          { displayName:"代码评审者", role:"code_reviewer", agentId:agent.id },
+        ],
+      });
+      return group.id;
+    }, {port:server.address().port, workspace});
+    await page.reload();
+    await see("Review group");
+    const member = page.locator(".member-shortcut").first();
+    assert.match(await member.getAttribute("title"), /demo/);
+    assert.equal((await member.innerText()).split("开发者").length, 2);
+    const send = async (name, text) => {
+      await page.locator(".mode-trigger").click();
+      await page.getByRole("option").filter({hasText:name}).first().click();
+      await label("群聊消息").fill(text);
+      await button("发送消息").click();
+    };
+    await send("仅审查","Review selected changes");
+    const share = button("确认并审查");
+    const first = label("分享片段 1"), second = label("分享片段 2");
+    await first.uncheck();
+    await second.uncheck();
+    assert.ok(await share.isDisabled());
+    assert.equal(calls, 0);
+    await first.check();
+    await share.click();
+    await button("接管").click();
+    await button("交还并重审").click();
+    await share.waitFor();
+    await see("已选 1 / 2 个片段");
+    assert.ok(await first.isChecked());
+    assert.ok(!await second.isChecked());
+    await shot("retained-approval");
+    await button("取消").click();
+    writeFileSync(join(workspace,"one.md"), "new");
+    await button("交还并重审").click();
+    await share.waitFor();
+    await see("已选 0 / 2 个片段");
+    assert.ok(!await first.isChecked());
+    assert.ok(!await second.isChecked());
+    assert.ok(await share.isDisabled());
+    await first.check();
+    await share.click();
+    await button("确认验收").click();
+    await page.setViewportSize({width:390,height:620});
+    await send("修复与复审","Write a plan");
+    await see("待验证");
+    assert.equal(await button("确认验收").count(), 0);
+    const artifacts = (await state()).messages.filter(m => m.mode === "repair_review" && m.patchId);
+    assert.equal(artifacts.length, 2);
+    assert.equal(artifacts[0].patchId, artifacts[1].patchId);
+    assert.equal(artifacts[0].deliveryRound, 1);
+    assert.ok(await page.locator(".chat-canvas").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    const delivery = page.locator(".delivery-location").last();
+    await delivery.locator("summary").click();
+    assert.ok(await delivery.locator("code").isVisible());
+    assert.ok(await page.locator(".chat-canvas").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await delivery.locator("summary").click();
+    await shot("compact-review");
+    await page.locator(".review-record summary").click();
+    assert.equal(await label("测试结果").inputValue(), "");
+    await label("测试证据").fill("Service offline");
+    assert.ok(await button("记录").isDisabled());
+    assert.equal(await label("退回要求").inputValue(), "");
+    await label("测试结果").selectOption("error");
+    await button("记录").click();
+    await see("环境故障，待处理");
+    assert.equal(await label("测试结果").inputValue(), "");
+    assert.equal(await button("确认验收").count(), 0);
+    await label("测试结果").selectOption("passed");
+    await label("测试证据").fill("Validated generated plan");
+    await button("记录").click();
+    await button("确认验收").click();
+    await page.setViewportSize({width:1200,height:820});
+    deliver = false;
+    await send("修复与复审","Do not write anything");
+    await page.locator(".run-failure").waitFor();
+    assert.equal(await page.getByText(/已派发给/).count(), 0);
+    await shot("review-failure");
+    slow = true;
+    await send("团队协作","Stop planning");
+    await button("停止任务").first().click();
+    await page.getByText(/已停止任务，保留/).first().waitFor();
+    assert.equal(await page.getByText(/正在拆解任务/).count(), 0);
+    assert.ok(await page.locator(".review-card.approved").count() > 0);
+    slow = false;
+    await send("对话", "@代码评审者 Acknowledge the message");
+    const reply = page.locator(".chat-row.agent .role-response").last();
+    await reply.getByText("Checked", {exact:true}).waitFor();
+    assert.equal(await reply.locator(".review-badge").count(), 0);
+    await reply.getByText("查看原始输出").click();
+    await reply.locator("pre").filter({hasText:"approved"}).waitFor();
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+  assert.deepEqual(errors, []);
+  console.log("Desktop interaction assertions passed");
+} finally {
+  await app.close();
+}

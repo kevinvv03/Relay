@@ -6,7 +6,7 @@ import { MarkdownView } from "./MarkdownView";
 export function ReviewCard({
   verdict,
 }: {
-  verdict: ParsedVerdict;
+  verdict: ParsedVerdict & { independent: boolean };
 }) {
   const [showDetails, setShowDetails] = useState(verdict.verdict === "changes_required");
   const [showRaw, setShowRaw] = useState(false);
@@ -40,19 +40,23 @@ export function ReviewCard({
     verdict.blocking.length > 0 || verdict.suggestions.length > 0;
 
   return (
-    <div className={`review-card ${meta.cls}`}>
+    <div className={verdict.independent ? `review-card ${meta.cls}` : "role-response"}>
       {verdict.prose && (
         <div className="review-prose">
           <MarkdownView content={verdict.prose} />
         </div>
       )}
-      <div className="review-card-head">
+      {verdict.independent && <div className="review-card-head">
         <span className="review-badge">
           {meta.icon}
           <strong>{meta.label}</strong>
         </span>
-      </div>
-      <p className="review-summary">{verdict.summary || meta.fallback}</p>
+      </div>}
+      {verdict.independent ? (
+        <p className="review-summary">{verdict.summary || meta.fallback}</p>
+      ) : !verdict.prose && (
+        <MarkdownView content={verdict.summary || "角色回复"} />
+      )}
 
       <div className="review-actions">
         {hasDetailItems && (
@@ -65,7 +69,7 @@ export function ReviewCard({
               size={14}
               className={showDetails ? "rotated" : undefined}
             />
-            {showDetails ? "收起审查详情" : "查看审查详情"}
+            {showDetails ? "收起详情" : "查看详情"}
           </button>
         )}
         <button

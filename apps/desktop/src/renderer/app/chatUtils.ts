@@ -79,6 +79,7 @@ export function parseVerdictMessage(
   content: string,
   hasMsgVerdict = false,
 ): ParsedVerdict | null {
+  if (!hasMsgVerdict) return null;
   // 1. Check standalone raw JSON object
   const direct = tryExtractVerdictObject(content);
   if (direct) {
@@ -90,13 +91,22 @@ export function parseVerdictMessage(
   const m = content.match(fenceRe);
   if (m && m[1]) {
     const parsed = tryExtractVerdictObject(m[1]);
-    if (parsed && (hasMsgVerdict || /"blocking"|"summary"|"verdict"/.test(m[1]))) {
+    if (parsed) {
       const prose = (content.slice(0, m.index) + content.slice((m.index ?? 0) + m[0].length))
         .trim();
       return { ...parsed, prose };
     }
   }
   return null;
+}
+
+// A role may append structured feedback even in an ordinary conversation.
+// Only a completed review with a matching persisted decision earns a badge.
+export function messageVerdict(msg: GroupMessage, body = msg.content) {
+  if (msg.senderKind !== "agent" || msg.status !== "succeeded" || !msg.verdict) return null;
+  const parsed = parseVerdictMessage(body, true);
+  if (!parsed || parsed.verdict !== msg.verdict) return null;
+  return { ...parsed, independent: msg.mode === "review_once" || msg.mode === "repair_review" };
 }
 
 export interface ReplyQuote {
@@ -146,21 +156,22 @@ function byteLength(text: string): number {
 
 export function extractMessageArtifacts(
   msg: GroupMessage,
-  roundIndex = 1,
 ): ChatArtifact[] {
   const artifacts: ChatArtifact[] = [];
+  const round = msg.deliveryRound ? "第 " + msg.deliveryRound + " 轮 · " : "";
 
   if (msg.diffText && msg.diffText.trim()) {
     const fileMatch = msg.diffText.match(/^(?:\+\+\+|diff --git a\/[\S]+ b\/)\s*(?:b\/)?([^\s]+)/m);
-    const title = fileMatch?.[1]
+    const untracked = msg.diffText.match(/^# untracked: "([^"]+)"/m);
+    const title = untracked?.[1] ? untracked[1].split("/").pop() + ".diff" : fileMatch?.[1]
       ? `${fileMatch[1].split("/").pop()}.diff`
-      : `变更补丁-v${roundIndex}.diff`;
+      : `变更补丁.diff`;
     artifacts.push({
-      id: `${msg.id}-diff`,
+      id: (msg.runId || msg.id) + ":" + (msg.patchId || msg.id),
       messageId: msg.id,
       title,
       kind: "diff",
-      version: `v${roundIndex}.0`,
+      version: round + (msg.patchId || msg.id).slice(0, 8),
       sizeBytes: byteLength(msg.diffText),
       content: msg.diffText,
       authorName: msg.memberName,
@@ -172,7 +183,7 @@ export function extractMessageArtifacts(
   const headingCount = (msg.content.match(/^#{1,3}\s+/gm) || []).length;
   const isLongMarkdown =
     msg.senderKind === "agent" &&
-    !parseVerdictMessage(msg.content, Boolean(msg.verdict)) &&
+    !messageVerdict(msg) &&
     (msg.content.length > 900 || (headingCount >= 2 && msg.content.length > 500));
 
   if (isLongMarkdown) {
@@ -187,7 +198,7 @@ export function extractMessageArtifacts(
       messageId: msg.id,
       title,
       kind: "markdown",
-      version: `v${roundIndex}.0`,
+      version: round + msg.id.slice(0, 8),
       sizeBytes: byteLength(msg.content),
       content: msg.content,
       authorName: msg.memberName,
@@ -281,8 +292,10 @@ export function shouldCollapseMessage(prev?: GroupMessage, curr?: GroupMessage):
 }
 
 export function formatMessageSnippet(msg: GroupMessage): string {
-  const verdict = parseVerdictMessage(msg.content, Boolean(msg.verdict));
-  if (verdict) {
+  const quote = parseReplyQuote(msg.content);
+  const body = quote ? quote.body : msg.content;
+  const verdict = messageVerdict(msg, body);
+  if (verdict?.independent) {
     const label =
       verdict.verdict === "approved"
         ? "审查通过"
@@ -291,8 +304,7 @@ export function formatMessageSnippet(msg: GroupMessage): string {
           : "待补充";
     return verdict.summary ? `${label}：${verdict.summary}` : label;
   }
-  const quote = parseReplyQuote(msg.content);
-  const raw = quote ? quote.body : msg.content;
+  const raw = verdict ? verdict.prose || verdict.summary || "角色回复" : body;
   return raw.replace(/[#*`>]/g, "").replace(/\s+/g, " ").trim().slice(0, 48);
 }
 
@@ -304,4 +316,17 @@ export function hashString(input: string): number {
     hash = Math.imul(hash, 0x01000193);
   }
   return hash >>> 0;
+}
+
+export function collectArtifacts(messages: GroupMessage[]) {
+  const unique = new Map<string, ChatArtifact>();
+  for (const message of messages) {
+    for (const artifact of extractMessageArtifacts(message)) {
+      const existing = unique.get(artifact.id);
+      if (!existing) unique.set(artifact.id, artifact);
+      else if (artifact.authorName && !existing.authorName.split("、").includes(artifact.authorName))
+        existing.authorName += "、" + artifact.authorName;
+    }
+  }
+  return [...unique.values()];
 }

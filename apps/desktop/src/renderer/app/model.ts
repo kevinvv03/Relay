@@ -284,6 +284,8 @@ export type GroupMessage = {
   runId: string;
   mode: ChatMode;
   verdict: "" | "approved" | "changes_required" | "needs_info";
+  deliveryRound?: number;
+  patchId?: string;
   diffText: string;
   error: string;
   images?: string[];
@@ -292,6 +294,7 @@ export type GroupMessage = {
 };
 
 export type GroupRun = {
+  approvedSections?: string[];
   partial?: boolean;
   takeover?: boolean;
   version?: string;
