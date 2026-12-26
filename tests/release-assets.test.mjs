@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { installers, projectVersion, verifyFiles, verifyPublished } from "../scripts/release-assets.mjs";
+import { installers, projectVersion, verifyApk, verifyFiles, verifyPublished } from "../scripts/release-assets.mjs";
 
 function scratch(t) {
   const path = mkdtempSync(join(tmpdir(), "relay-assets-"));
@@ -48,19 +49,39 @@ test("a desktop-only release must flag the missing Android download and checksum
   assert.throws(check, /apk.sha256/);
 });
 
+function apkFixture(root, name, bundle) {
+  mkdirSync(join(root, "assets"), { recursive: true });
+  writeFileSync(join(root, "assets/app.config"), "{}");
+  if (bundle !== undefined) writeFileSync(join(root, "assets/index.android.bundle"), bundle);
+  execFileSync("zip", ["-q", "-r", name, "assets"], { cwd: root });
+  return join(root, name);
+}
+
+test("an intact Android archive must include the standalone application bundle", t => {
+  const root = scratch(t);
+  const debug = apkFixture(root, "debug.apk");
+  assert.throws(() => verifyApk(debug), /index.android.bundle/);
+  const empty = apkFixture(root, "empty.apk", "");
+  assert.throws(() => verifyApk(empty), /Empty/);
+  verifyApk(apkFixture(root, "preview.apk", "sample"));
+});
+
 test("require nonempty binaries and matching SHA-256 values and filenames", async t => {
   const root = scratch(t);
   const check = () => verifyFiles(root, "1.2.3");
-  const digest = createHash("sha256").update("installer").digest("hex");
   for (const name of installers("1.2.3")) {
-    writeFileSync(join(root, name), "installer");
+    if (name.endsWith(".apk")) apkFixture(root, name, "sample");
+    else writeFileSync(join(root, name), "installer");
+    const digest = createHash("sha256").update(readFileSync(join(root, name))).digest("hex");
     writeFileSync(join(root, name + ".sha256"), digest + "  " + name + "\n");
   }
   await check();
   const apk = join(root, "Relay-Mobile-v1.2.3.apk");
+  const original = readFileSync(apk);
+  const digest = createHash("sha256").update(original).digest("hex");
   writeFileSync(apk, "modified");
   await assert.rejects(check, /checksum/);
-  writeFileSync(apk, "installer");
+  writeFileSync(apk, original);
   writeFileSync(apk + ".sha256", digest + "  app-debug.apk\n");
   await assert.rejects(check, /filename/);
   writeFileSync(apk, "");

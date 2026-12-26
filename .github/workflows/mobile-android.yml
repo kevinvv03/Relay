@@ -60,22 +60,25 @@ jobs:
           pnpm --dir apps/desktop exec tsc -p tsconfig.relayd.json
           node apps/desktop/tests/mobile-web.mjs apps/mobile/dist-web
 
-      - name: Generate Android project & build debug APK
+      # The generated release variant embeds JS and uses Expo's preview debug key.
+      - name: Build standalone Android preview
         run: |
           npx expo prebuild --platform android --non-interactive
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Stage versioned debug APK and checksum
+      - name: Verify the embedded app and stage the signed preview
         run: |
           mkdir -p build
-          cp android/app/build/outputs/apk/debug/app-debug.apk "build/$APK"
+          cp android/app/build/outputs/apk/release/app-release.apk "build/$APK"
+          node ../../scripts/release-assets.mjs apk "build/$APK"
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          "$apksigner" verify "build/$APK"
           cd build
-          test -s "$APK"
           sha256sum "$APK" > "$APK.sha256"
           sha256sum --check "$APK.sha256"
-          echo "Temporary debug APK ($APK) in relay-mobile-android-debug-apk. Available for 30 days as a workflow artifact. Release attachments are verified separately." >> "$GITHUB_STEP_SUMMARY"
+          echo "Standalone preview ($APK, debug signed) in relay-mobile-android-debug-apk. Available for 30 days as a workflow artifact. Release attachments are verified separately." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
