@@ -4255,3 +4255,17 @@ button:focus-visible, [role="option"]:focus-visible {
   .welcome-actions { flex-direction: column; width: 100%; max-width: 300px; }
   .settings-content-body { padding: 14px; }
 }
+
+.scope-list { margin-block: 16px; max-height: 50vh; overflow: auto; }
+.scope-row { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
+.scope-row input { margin-top: 14px; width: 18px; height: 18px; flex-shrink: 0; accent-color: var(--accent); }
+.scope-row pre { flex: 1; margin: 0; }
+.scope-row:has(input:not(:checked)) pre { opacity: .55; }
+
+.inbox-trigger {
+  position: fixed; top: 66px; right: 16px; z-index: 45; background: var(--bg-popover);
+  color: var(--accent); box-shadow: var(--shadow-popover); border: 1px solid var(--accent-border);
+  padding: 10px 15px; height: auto; border-radius: 12px;
+}
+.review-preview p { overflow-wrap: anywhere; margin-top: 8px; }
+.review-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; }

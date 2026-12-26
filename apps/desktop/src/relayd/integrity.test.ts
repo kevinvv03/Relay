@@ -67,6 +67,7 @@ it("binds early events to the requested turn and carries explicit resume setting
     socketPath: "local",
     workspacePath: dir,
     prompt: "input",
+    outputSchema:{type:"object"},
     threadId: "thread",
     threadTitle: "",
     readOnly: true,
@@ -74,6 +75,7 @@ it("binds early events to the requested turn and carries explicit resume setting
     signal: new AbortController().signal,
   });
   expect(res.reply).toBe("current");
+  expect(calls.find(c=>c.method==="turn/start")?.params.outputSchema).toEqual({type:"object"});
   expect(calls[0].params).toMatchObject({
     cwd: dir,
     sandbox: "read-only",

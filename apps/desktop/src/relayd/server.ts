@@ -1,3 +1,4 @@
+import { hostReview } from "./hostReview.js";
 import { randomUUID } from "node:crypto";
 import { getGroup } from "./groups.js";
 import { chmodSync, existsSync, unlinkSync } from "node:fs";
@@ -12,6 +13,9 @@ import { logError, logInfo, readRecentLogs } from "./logger.js";
 import { remoteDispatch } from "./remoteBridge.js";
 import { roleDispatch } from "./roles.js";
 import { workspaceDispatch } from "./workspace.js";
+
+let reviewKey = "";
+export function bindReviewChannel(key:string) { reviewKey = key; }
 
 export async function resolveGroupSecrets(dir:string, method:string, params:Data) {
   const groupId = method === "chat.send" ? params.groupId : chatDispatch(dir,"chat.owner",params).groupId;
@@ -54,7 +58,11 @@ export async function dispatch(
   const startedAt = Date.now();
   try {
     let result: Data;
-    if (method.startsWith("agent.")) {
+    if (method.startsWith("review.")) {
+      if (!["review.request","review.ack"].includes(method) && (!reviewKey || params._reviewKey !== reviewKey))
+        throw new Error("只允许桌面端确认审查");
+      result = hostReview(dataDir, method, params);
+    } else if (method.startsWith("agent.")) {
       result = await agentDispatch(dataDir, method, params);
     } else if (method.startsWith("chat.")) {
       if (typeof params._remoteWrite === "boolean" && ["chat.send","chat.resume","chat.reviewControl"].includes(method))

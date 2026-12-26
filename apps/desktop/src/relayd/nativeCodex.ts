@@ -540,6 +540,7 @@ export async function runCodexDesktopTurn(opts: {
   readOnly: boolean;
   ephemeral: boolean;
   threadTitle: string;
+  outputSchema?: Data;
   model?: string;
   images?: string[];
   systemPrompt?: string;
@@ -697,6 +698,7 @@ export async function runCodexDesktopTurn(opts: {
     starting = true;
     const turnRes = await client.rpc("turn/start", {
       threadId,
+      ...(opts.outputSchema ? {outputSchema:opts.outputSchema} : {}),
       input: [{ type: "text", text: opts.prompt }, ...(opts.images ?? []).map(url => ({type:"image",url}))],
     });
     const turn = turnRes.turn as Data | undefined;

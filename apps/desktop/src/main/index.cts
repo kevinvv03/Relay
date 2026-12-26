@@ -44,6 +44,7 @@ const allowed = new Set([
   "chat.stop",
   "chat.pause",
   "chat.resume",
+  "review.next", "review.scope", "review.approve", "review.close",
   "chat.accept",
   "chat.preview",
   "chat.reviewControl",
@@ -177,6 +178,8 @@ function connect() {
     }
     child.send({request:msg.request,secrets}, () => {});
   });
+  const reviewKey = randomUUID();
+  child.send({reviewKey});
   let next = 0;
   let offline = false;
   let socket: Socket | null = null;
@@ -275,6 +278,9 @@ function connect() {
       event.senderFrame !== windowRef?.webContents.mainFrame
     ) {
       throw new Error("Request denied");
+    }
+    if (method.startsWith("review.")) {
+      return callBackend(method, {...(params as object), _reviewKey:reviewKey});
     }
     if (method === "system.openLogsDir") {
       const dir = join(app.getPath("userData"), "logs");

@@ -295,8 +295,22 @@ export function GroupChat({
 
   const [note, setNote] = useState("");
   const [testStatus, setTestStatus] = useState("passed");
-  const [preview, setPreview] = useState("");
+  const [preview, setPreview] = useState<string[]>([]);
   const previewDialog = useRef<HTMLDialogElement>(null);
+  const confirmScope = async () => {
+    const scope = await window.relay.chatPreview(group.id);
+    setPreview(scope.sections);
+    const dialog = previewDialog.current;
+    if (!dialog) return;
+    dialog.querySelector("form")?.reset();
+    dialog.returnValue = "";
+    dialog.showModal();
+    await new Promise<void>(done => dialog.addEventListener("close", () => done(), {once:true}));
+    if (dialog.returnValue !== "share") return;
+    const sections = [...dialog.querySelectorAll<HTMLInputElement>("input:checked")].map(el=>Number(el.value));
+    if (!sections.length) throw new Error("请选择要审查的片段");
+    return { version:scope.digest, sections };
+  };
   const pending = useRef<{ key: string; id: string } | null>(null);
   const send = async (
     attachments: AttachedSnippet[],
@@ -317,22 +331,12 @@ export function GroupChat({
     if ((!content && images.length === 0) || sending) return false;
     setSending(true);
     try {
-      let version: string | undefined;
-      if (mode === "review_once") {
-        const scope = await window.relay.chatPreview(group.id);
-        setPreview(scope.diff);
-        const dialog = previewDialog.current;
-        if (!dialog) return false;
-        dialog.returnValue = "";
-        dialog.showModal();
-        await new Promise<void>(done => dialog.addEventListener("close", () => done(), {once:true}));
-        if (dialog.returnValue !== "share") return false;
-        version = scope.digest;
-      }
-      const key = JSON.stringify([group.id, mode, version, content, images.map(img => img.dataUrl)]);
+      const confirmed = mode === "review_once" ? await confirmScope() : undefined;
+      if (mode === "review_once" && !confirmed) return false;
+      const key = JSON.stringify([group.id, mode, confirmed, content, images.map(img => img.dataUrl)]);
       if (pending.current?.key !== key) pending.current = { key, id: crypto.randomUUID() };
       const res = await window.relay.chatSend({
-        version,
+        ...confirmed,
         commandId: pending.current.id,
         body: input.trim(),
         groupId: group.id,
@@ -369,8 +373,11 @@ export function GroupChat({
       else if (action === "resume") await window.relay.chatResume(activeRun.id);
       else if (action === "accept") await window.relay.chatAccept(activeRun.id, activeRun.version);
       else {
+        const reselect = action === "handback" && activeRun.partial;
+        const confirmed = reselect ? await confirmScope() : undefined;
+        if (reselect && !confirmed) return;
         await window.relay.chatReviewControl({
-          runId:activeRun.id,version:activeRun.version,epoch:activeRun.controlEpoch,
+          runId:activeRun.id,version:activeRun.version,epoch:activeRun.controlEpoch,...confirmed,
           action,status:testStatus,detail:note.trim(),
         });
         setNote("");
@@ -594,8 +601,13 @@ export function GroupChat({
         <dialog ref={previewDialog} className="review-preview">
           <form method="dialog">
             <h3>确认审查范围</h3>
-            <p>将当前仓库相对 HEAD 的变更和未跟踪文本发送给审查者。请检查是否包含敏感信息。</p>
-            <pre>{preview}</pre>
+            <p>仅将勾选的改动片段发送给审查者。请检查是否包含敏感信息。</p>
+            <div className="scope-list">
+              {preview.map((part,index)=><label key={index} className="scope-row">
+                <input type="checkbox" aria-label={"分享片段 "+(index+1)} value={index} defaultChecked/>
+                <pre>{part}</pre>
+              </label>)}
+            </div>
             <button className="run-btn" value="cancel">取消</button>
             <button className="run-btn primary" value="share">确认并审查</button>
           </form>
@@ -610,6 +622,7 @@ export function GroupChat({
                 <span className={`run-dot ${activeRun.state}`} />
                 <strong>{activeRun.takeover ? "人工接管" : activeRun.latestVerdict === "changes_required" ? "需返修" :
                   activeRun.latestVerdict === "needs_info" ? "待补充" : runStateLabels[activeRun.state]}</strong>
+                {activeRun.partial && <small>部分片段</small>}
                 {activeRun.version && <code title={activeRun.workspace}>{activeRun.version.slice(0,8)}</code>}
                 {activeRun.round > 0 && (
                   <span>

@@ -1,3 +1,4 @@
+import { ReviewInbox } from "./ReviewInbox";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Menu, MessageSquare, PanelLeft, Plus, Settings, X, UsersRound, ArrowUpRight } from "lucide-react";
 import {
@@ -488,6 +489,7 @@ export function App() {
     >
       <div className="veil" onClick={() => slide("")} />
 
+      <ReviewInbox />
       <AppSidebar
         groups={groups}
         filteredGroups={filteredGroups}
