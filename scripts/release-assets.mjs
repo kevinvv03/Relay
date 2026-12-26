@@ -6,6 +6,18 @@ import { fileURLToPath } from "node:url";
 
 const json = path => JSON.parse(readFileSync(path, "utf8"));
 
+// Match packaging/macos/bundle_version.py and reserve two digits per minor and patch.
+export function mobileBuildNumbers(version) {
+  const [major, minor, patch] = version.split(".").map(Number);
+  if (major > 9995 || minor > 99 || patch > 99) {
+    throw new Error("Version does not fit the native build number");
+  }
+  return {
+    buildNumber: [major + 4, minor, patch].join("."),
+    versionCode: (major + 4) * 10000 + minor * 100 + patch,
+  };
+}
+
 export function projectVersion(root) {
   const version = json(join(root, "package.json")).version;
   if (typeof version !== "string" || !/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(version)) {
@@ -14,13 +26,18 @@ export function projectVersion(root) {
   for (const path of [
     "apps/desktop/package.json",
     "apps/mobile/package.json",
-    "apps/mobile/app.json",
     "services/cloud-relay/package.json",
   ]) {
     const metadata = json(join(root, path));
-    if ((path.endsWith("/app.json") ? metadata.expo?.version : metadata.version) !== version) {
+    if (metadata.version !== version) {
       throw new Error("Version mismatch in " + path + ", expected " + version);
     }
+  }
+  const { expo } = json(join(root, "apps/mobile/app.json"));
+  const { buildNumber, versionCode } = mobileBuildNumbers(version);
+  if (expo?.version !== version || expo.ios?.buildNumber !== buildNumber ||
+      expo.android?.versionCode !== versionCode) {
+    throw new Error(`Version mismatch in apps/mobile/app.json, expected ${version}, iOS ${buildNumber}, Android ${versionCode}`);
   }
   const required = [
     ["apps/desktop/src/relayd/version.ts", /^export const RELAY_VERSION = "([^"]+)";$/m],

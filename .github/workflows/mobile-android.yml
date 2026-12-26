@@ -75,6 +75,11 @@ jobs:
           node ../../scripts/release-assets.mjs apk "build/$APK"
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           "$apksigner" verify "build/$APK"
+          "${apksigner%/*}/aapt" dump badging "build/$APK" > build/badging.txt
+          package=$(node -p "require('./app.json').expo.android.package")
+          code=$(node -p "require('./app.json').expo.android.versionCode")
+          version=$(node -p "require('./app.json').expo.version")
+          grep -F "package: name='$package' versionCode='$code' versionName='$version'" build/badging.txt
           cd build
           sha256sum "$APK" > "$APK.sha256"
           sha256sum --check "$APK.sha256"

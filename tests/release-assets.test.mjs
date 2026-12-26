@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { installers, projectVersion, verifyApk, verifyFiles, verifyPublished } from "../scripts/release-assets.mjs";
+import { installers, mobileBuildNumbers, projectVersion, verifyApk, verifyFiles, verifyPublished } from "../scripts/release-assets.mjs";
 
 function scratch(t) {
   const path = mkdtempSync(join(tmpdir(), "relay-assets-"));
@@ -22,7 +22,11 @@ test("a stable version must agree across all application manifests", t => {
   const expo = join(root, "apps/mobile/app.json");
   writeFileSync(expo, '{"expo":{"version":"1.2.2"}}');
   assert.throws(() => projectVersion(root), /apps\/mobile\/app.json/);
-  writeFileSync(expo, '{"expo":{"version":"1.2.3"}}');
+  for (const [buildNumber, versionCode] of [["5.2.3", 1], ["1", 50203], ["5.2.3", "50203"]]) {
+    writeFileSync(expo, JSON.stringify({ expo: { version: "1.2.3", ios: { buildNumber }, android: { versionCode } } }));
+    assert.throws(() => projectVersion(root), /apps\/mobile\/app.json/);
+  }
+  writeFileSync(expo, '{"expo":{"version":"1.2.3","ios":{"buildNumber":"5.2.3"},"android":{"versionCode":50203}}}');
   mkdirSync(join(root, "apps/desktop/src/relayd"), { recursive: true });
   const client = join(root, "apps/desktop/src/relayd/version.ts");
   writeFileSync(client, 'export const RELAY_VERSION = "0.1.0";\n');
@@ -37,6 +41,16 @@ test("a stable version must agree across all application manifests", t => {
   assert.equal(projectVersion(root), "1.2.3");
   writeFileSync(join(root, "package.json"), '{"version":"01.2.3"}');
   assert.throws(() => projectVersion(root), /stable/);
+});
+
+test("mobile build numbers increase across patch, minor and major releases", () => {
+  assert.deepEqual(mobileBuildNumbers("0.4.0"), { buildNumber: "4.4.0", versionCode: 40400 });
+  const versions = ["0.3.99", "0.4.0", "0.4.1", "0.99.99", "1.0.0"];
+  const codes = versions.map(v => mobileBuildNumbers(v).versionCode);
+  assert.deepEqual(codes, [40399, 40400, 40401, 49999, 50000]);
+  for (const version of ["0.0.100", "0.100.0", "9996.0.0"]) {
+    assert.throws(() => mobileBuildNumbers(version), /native build number/);
+  }
 });
 
 test("a desktop-only release must flag the missing Android download and checksum", () => {
