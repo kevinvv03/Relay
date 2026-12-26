@@ -435,7 +435,7 @@ declare global {
         group: Group;
         messages: GroupMessage[];
         activeRun: GroupRun | null;
-        pendingWriter?: {runId: string; root: string; settling: boolean} | null;
+        pendingWriter?: {runId: string; root: string; settling: boolean; antigravity?: "unknown" | "conflict" | "reply" | "pending"} | null;
       }>;
       chatSend(params: {
         sections?: number[];

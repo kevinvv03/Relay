@@ -92,7 +92,7 @@ export function GroupChat({
 }) {
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [activeRun, setActiveRun] = useState<GroupRun | null>(null);
-  const [pendingWriter, setPendingWriter] = useState<{runId:string; root:string; settling:boolean} | null>(null);
+  const [pendingWriter, setPendingWriter] = useState<{runId:string; root:string; settling:boolean; antigravity?: "unknown" | "conflict" | "reply" | "pending"} | null>(null);
   const [mode, setMode] = useState<ChatMode>("chat");
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -625,7 +625,14 @@ export function GroupChat({
           <div className="run-banner paused" role="status">
             <div className="run-banner-meta">
               <strong>{pendingWriter.settling ? "等待宿主停止" : "请核对写入结果"}</strong>
-              <small title={pendingWriter.root}>已暂时限制此目录的写入</small>
+              <small title={pendingWriter.root}>{pendingWriter.antigravity
+                ? ({
+                    reply: "Antigravity 已有迟到回复，尚未采纳。请核对会话和文件。",
+                    pending: "Antigravity 已接收本轮输入，尚未确认结束。请勿重复派发。",
+                    unknown: "暂时无法确认 Antigravity 的执行状态，目录仍受保护。",
+                    conflict: "Antigravity 会话有其他输入，请先核对实际写入。",
+                  })[pendingWriter.antigravity]
+                : "已暂时限制此目录的写入"}</small>
             </div>
             {!pendingWriter.settling && (
               <button className="run-btn" onClick={async () => {

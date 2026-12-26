@@ -12,7 +12,7 @@ import { CodexCliStreamState } from "./adapters/codexCliParser.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { getGroup, updateMemberSession } from "./groups.js";
 import { logError, logInfo, logWarn, summarizeText } from "./logger.js";
-import { runAntigravityDesktopTurn, setCancelMarker } from "./nativeAntigravity.js";
+import { observeAntigravityTurn, runAntigravityDesktopTurn, setCancelMarker } from "./nativeAntigravity.js";
 import {
   findBinary,
   findCodexBinary,
@@ -93,6 +93,10 @@ export function ensureChatTables(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS workspace_writers (
       run_id TEXT PRIMARY KEY, root TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS antigravity_writes (
+      run_id TEXT PRIMARY KEY REFERENCES workspace_writers(run_id) ON DELETE CASCADE,
+      session TEXT NOT NULL, start_line INTEGER NOT NULL, prompt_hash TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS chat_commands (
       group_id TEXT NOT NULL, command_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
@@ -1184,9 +1188,6 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
       : String(opts.member.sessionId ?? "").trim();
     const groupId = getRun(opts.dataDir, opts.runId)?.groupId;
     const fullPrompt = opts.systemPrompt + "\n\n" + opts.prompt;
-    if (sessionId) {
-      opts.ctx.agSession = { sessionId, promptText: fullPrompt };
-    }
     try {
       const res = await runAntigravityDesktopTurn({
         dataDir: opts.dataDir,
@@ -1199,16 +1200,20 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
         sourceProject: point.workspace
           ? String(getGroup(opts.dataDir, { id: groupId }).workspacePath)
           : undefined,
-        beforeSend: () => {
+        beforeSend: (sid, offset, digest) => {
           if (opts.ctx.paused || getRun(opts.dataDir, opts.runId)?.state !== "running")
             throw new Error("任务已暂停或失效");
           assertBinding(opts.dataDir, getGroup(opts.dataDir, { id: groupId }), point);
+          if (!opts.readOnly) withTx(opts.dataDir, db => {
+            db.prepare("INSERT INTO antigravity_writes (run_id, session, start_line, prompt_hash) VALUES (?, ?, ?, ?)")
+              .run(opts.runId, sid, offset, digest);
+          });
+          opts.ctx.agSession = { sessionId: sid, promptText: fullPrompt };
         },
         idleTimeoutMs: DEFAULT_TIMEOUT_MS,
         maxTimeoutMs: DEFAULT_MAX_TIMEOUT_MS,
         onDelta: opts.onDelta,
         onConversationCreated: (newSid) => {
-          opts.ctx.agSession = { sessionId: newSid, promptText: fullPrompt };
           if (!opts.ephemeral) {
             updateMemberSession(opts.dataDir, String(opts.member.id), newSid, point.revision);
           }
@@ -2532,13 +2537,17 @@ export function getChatState(dataDir: string, params: Data): Data {
           .all(runRow.id) as unknown as RunStepRow[])
       : [];
     const activeRun = runRow ? rowToRun(runRow) : null;
-    const writer = db.prepare(`SELECT w.run_id, w.root FROM workspace_writers w
+    const writer = db.prepare(`SELECT w.run_id, w.root, a.session, a.start_line, a.prompt_hash
+      FROM workspace_writers w LEFT JOIN antigravity_writes a ON a.run_id=w.run_id
       JOIN group_runs g ON g.id=w.run_id WHERE g.group_id=? AND g.state IN ('stopped','failed')
       LIMIT 1`).get(groupId);
     return {
       group,
       pendingWriter: writer ? {
         runId: writer.run_id, root: writer.root, settling: activeRuns.has(String(writer.run_id)),
+        antigravity: writer.session && typeof params._remoteWrite !== "boolean"
+          ? observeAntigravityTurn(String(writer.session), Number(writer.start_line), String(writer.prompt_hash))
+          : undefined,
       } : null,
       messages: msgRows.map(rowToMessage),
       hasOlder: !after && more,

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   agentApi,
@@ -240,6 +240,61 @@ function formatAntigravityEvent(step: Data): string {
   return "";
 }
 
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+
+function matchesPrompt(content: unknown, digest: string) {
+  if (typeof content !== "string") return false;
+  if (hash(content) === digest) return true;
+  const start = "<USER_REQUEST>\n";
+  const from = content.indexOf(start);
+  const end = content.lastIndexOf("\n</USER_REQUEST>");
+  return from >= 0 && end > from && hash(content.slice(from + start.length, end)) === digest;
+}
+
+// Desktop emits a DONE progress reply while a command is still running.
+// Only the host's envelope (never command output) can settle its own task.
+function terminalReply(sid: string, steps: Data[]): string {
+  const last = steps.at(-1);
+  if (last?.type !== "PLANNER_RESPONSE" || last.status !== "DONE" ||
+      typeof last.content !== "string" || (Array.isArray(last.tool_calls) && last.tool_calls.length))
+    return "";
+  const pending = new Set<string>();
+  for (const step of steps) {
+    const text = typeof step.content === "string" ? step.content : "";
+    if (step.type === "GENERIC" && step.status === "RUNNING") {
+      const id = text.match(/^Tool is running as a background task with task id: (\S+)$/m)?.[1];
+      if (!id || !id.startsWith(sid + "/task-") || !/^\d+$/.test(id.slice(sid.length + 6)))
+        return "";
+      pending.add(id);
+    }
+    if (step.type === "SYSTEM_MESSAGE" && step.source === "SYSTEM" && step.status === "DONE") {
+      const envelope = text.split("\n").find(line => line.startsWith("[Message] "));
+      const completed = envelope?.match(
+        /^\[Message\] timestamp=\S+ sender=(\S+) priority=\S+ content=Task id "([^"]+)" finished with result:/,
+      );
+      if (completed && completed[1] === completed[2]) pending.delete(completed[1]);
+    }
+  }
+  return pending.size ? "" : last.content.trim();
+}
+
+// A late reply is evidence for a human reconciliation, never a second completion.
+export function observeAntigravityTurn(sid: string, offset: number, digest: string) {
+  if (!conversationIdPattern.test(sid) || !Number.isSafeInteger(offset) || offset < 0)
+    return "unknown";
+  try {
+    const steps = readTranscriptSteps(transcriptPath(sid), offset);
+    const inputs = steps.filter(s => s.type === "USER_INPUT");
+    if (!inputs.length) return "unknown";
+    if (inputs.length !== 1 || !matchesPrompt(inputs[0].content, digest)) return "conflict";
+    return terminalReply(sid, steps) ? "reply" : "pending";
+  } catch {
+    return "unknown";
+  }
+}
+
+class ReplyTimeout extends Error {}
+
 type Turn = {
   dataDir: string;
   runId: string;
@@ -249,7 +304,7 @@ type Turn = {
   prompt: string;
   signal: AbortSignal;
   sourceProject?: string;
-  beforeSend?: () => void;
+  beforeSend?: (sid: string, offset: number, digest: string) => void;
   onConversationCreated?: (sid: string) => void;
   onDelta?: (text: string) => void;
   idleTimeoutMs?: number;
@@ -295,6 +350,8 @@ async function waitForReply(
   const path = transcriptPath(sid);
   const idle = opts.idleTimeoutMs ?? 180000;
   const started = Date.now();
+  const expected = hash(input);
+  let warned = false;
   let activity = started,
     count = 0,
     previous = "";
@@ -312,6 +369,7 @@ async function waitForReply(
     if (signature !== previous) {
       previous = signature;
       activity = Date.now();
+      warned = false;
       for (const step of steps.slice(count)) {
         if (step.type === "PLANNER_RESPONSE" || step.type === "USER_INPUT")
           continue;
@@ -329,23 +387,26 @@ async function waitForReply(
       if (
         !(marker
           ? text.includes(marker)
-          : text === input ||
-            text.includes("<USER_REQUEST>\n" + input + "\n</USER_REQUEST>"))
+          : matchesPrompt(text, expected))
       )
         throw new Error("会话输入与本次任务不一致，请核对执行结果");
-      const last = tail;
-      if (last?.type === "PLANNER_RESPONSE" && last.status === "DONE") {
-        const reply = String(last.content ?? "").trim();
+      const reply = terminalReply(sid, steps);
+      if (reply) {
         if (marker && reply !== marker)
           throw new Error("Antigravity 会话初始化未确认");
-        if (reply) return reply;
+        return reply;
       }
     }
-    if (Date.now() - activity >= idle)
-      throw new Error("Antigravity 执行空闲超时");
+    if (Date.now() - activity >= idle) {
+      if (marker || !inputs.length) throw new ReplyTimeout("Antigravity 未确认接收本轮输入");
+      if (!warned) {
+        warned = true;
+        opts.onDelta?.("Antigravity 已接收任务，暂时没有新进展，仍在等待本轮结果…");
+      }
+    }
     await delay(500, undefined, { signal: opts.signal });
   }
-  throw new Error("Antigravity 执行超过总时长上限");
+  throw new ReplyTimeout("Antigravity 执行超过总时长上限");
 }
 
 export async function runAntigravityDesktopTurn(opts: Turn) {
@@ -374,9 +435,9 @@ export async function runAntigravityDesktopTurn(opts: Turn) {
     let start = 0;
     await call({ op: "send", id: sid, prompt: opts.prompt }, () => {
       opts.signal.throwIfAborted();
-      opts.beforeSend?.();
-      if (!opts.conversationId) opts.onConversationCreated?.(sid);
       start = countCompleteLines(transcriptPath(sid));
+      opts.beforeSend?.(sid, start, hash(opts.prompt));
+      if (!opts.conversationId) opts.onConversationCreated?.(sid);
       clearCancelMarker(opts.dataDir, sid);
       attempted = true;
     });
@@ -391,12 +452,12 @@ export async function runAntigravityDesktopTurn(opts: Turn) {
       unconfirmed: false,
     };
   } catch (error) {
-    if (attempted && opts.signal.aborted)
+    if (attempted && (opts.signal.aborted || error instanceof ReplyTimeout))
       setCancelMarker(
         opts.dataDir,
         sid,
         opts.runId,
-        "Relay 已终止本轮任务",
+        opts.signal.aborted ? "Relay 已终止本轮任务" : "Relay 等待本轮结果超时，请停止执行",
         opts.prompt,
       );
     return {

@@ -400,3 +400,122 @@ describe("Project and private desktop entry points", () => {
     ]);
   });
 });
+
+describe("confirmed input and late Antigravity writes", () => {
+  it("keeps a quiet accepted turn alive and sends only once", async () => {
+    const { home, project } = fixture();
+    const opts = options(home, project);
+    const onDelta = vi.fn();
+    const api = vi.fn((args: string[]) => {
+      if (args[0] === "send-message") {
+        writeSteps(transcript(opts.prompt, "working", "RUNNING"));
+        setTimeout(() => writeSteps(JSON.stringify({
+          type: "PLANNER_RESPONSE", status: "DONE", content: "late",
+        }) + "\n"), 800);
+      }
+      return metadata([pathToFileURL(project).href]);
+    });
+    await startWorker(home, project, api);
+    const result = await runAntigravityDesktopTurn({
+      ...opts, idleTimeoutMs: 150, maxTimeoutMs: 3500, onDelta,
+    });
+    expect(result).toMatchObject({ok: true, reply: "late", unconfirmed: false});
+    expect(onDelta).toHaveBeenCalledWith(expect.stringContaining("仍在等待"));
+    expect(api.mock.calls.filter(([args]) => args[0] === "send-message")).toHaveLength(1);
+    expect(existsSync(join(home, "antigravity_cancel.json"))).toBe(false);
+  });
+
+  it.each([true, false])("bounds the wait and requests cancellation for the exact input, seen=%s", async seen => {
+    const { home, project } = fixture();
+    const opts = options(home, project);
+    await startWorker(home, project, args => {
+      if (seen && args[0] === "send-message") writeSteps(transcript(opts.prompt, "working", "RUNNING"));
+      return metadata([pathToFileURL(project).href]);
+    });
+    const result = await runAntigravityDesktopTurn({...opts, idleTimeoutMs: 100, maxTimeoutMs: 800});
+    expect(result).toMatchObject({ok: false, unconfirmed: true, reply: ""});
+    expect(result.error).toContain(seen ? "总时长" : "未确认接收");
+    const markers = JSON.parse(readFileSync(join(home, "antigravity_cancel.json"), "utf8"));
+    expect(markers.cancelled[sid]).toMatchObject({runId: opts.runId, prompt: opts.prompt});
+  });
+
+  it("persists the exact turn before sending and reconciles late evidence after reopening", async () => {
+    const { home, project } = fixture();
+    const { closeDatabase, openDatabase } = await import("./db.js");
+    const { createGroup } = await import("./groups.js");
+    const { saveAgent } = await import("./agents.js");
+    const { chatDispatch, recoverStaleRuns } = await import("./chat.js");
+    const db = openDatabase(home);
+    let sent = 0, recorded = false;
+    writeSteps(transcript("older", "old"));
+    const api = (args: string[]) => {
+      if (args[0] === "send-message") {
+        sent++;
+        const row = db.prepare("SELECT * FROM antigravity_writes").get();
+        recorded = row?.session === sid && row.start_line === 2 && !JSON.stringify(row).includes("private request");
+        writeSteps(transcript(args.at(-1)!, "partial", "RUNNING"));
+      }
+      return metadata([pathToFileURL(project).href]);
+    };
+    await startWorker(home, project, api);
+    try {
+      const agent = await saveAgent(home, { kind: "antigravity_desktop", name: "Desktop" });
+      const groupId = createGroup(home, {name: "test", workspacePath: project,
+        members: [{displayName: "Dev", role: "developer", agentId: agent.id, sessionId: sid}]}).id;
+      const call = (method: string, data: Record<string, unknown> = {}) =>
+        chatDispatch(home, "chat." + method, { groupId, ...data });
+      const msg = {mode: "chat", content: "@Dev private request"};
+      const runId = (call("send", msg).run as {id: string}).id;
+      await expect.poll(() => sent).toBe(1);
+      expect(recorded).toBe(true);
+      call("stop", {runId});
+      await expect.poll(() => call("state").pendingWriter).toMatchObject({
+        runId, settling: false, antigravity: "pending",
+      });
+      closeDatabase(home);
+      recoverStaleRuns(home);
+      expect(call("state").pendingWriter).toMatchObject({antigravity: "pending"});
+      writeSteps(JSON.stringify({type:"PLANNER_RESPONSE",status:"DONE",content:"late"}) + "\n");
+      expect(call("state").pendingWriter).toMatchObject({antigravity: "reply"});
+      expect(call("state").activeRun).toMatchObject({state:"stopped"});
+      expect(() => call("send",msg)).toThrow(/写入/);
+      expect(() => call("reconcile", {runId,_remoteWrite:true})).toThrow();
+      writeSteps(transcript("someone else", "other"));
+      expect(call("state").pendingWriter).toMatchObject({antigravity:"conflict"});
+      call("reconcile",{runId});
+      expect(openDatabase(home).prepare("SELECT * FROM antigravity_writes").all()).toHaveLength(0);
+      expect(sent).toBe(1);
+    } finally {
+      closeDatabase(home);
+    }
+  });
+});
+
+it("waits for all native background jobs and a final reply after their exact host receipts", async () => {
+  const { home, project } = fixture();
+  const opts = options(home, project);
+  const emit = (type: string, status: string, content: string, source = "MODEL") =>
+    writeSteps(JSON.stringify({type, status, content, source}) + "\n");
+  const task = (n: number) => sid + "/task-" + n;
+  const receipt = (n: number) =>
+    '[Message] timestamp=now sender=' + task(n) + ' priority=HIGH content=Task id "' + task(n) + '" finished with result:';
+  await startWorker(home, project, args => {
+    if (args[0] === "send-message") {
+      emit("USER_INPUT", "DONE", opts.prompt);
+      for (const n of [1,2])
+        emit("GENERIC", "RUNNING", "Tool is running as a background task with task id: " + task(n));
+      emit("SYSTEM_MESSAGE", "DONE", receipt(1) + "\n" + receipt(2), "SYSTEM");
+      emit("SYSTEM_MESSAGE", "DONE", receipt(2), "MODEL");
+      emit("SYSTEM_MESSAGE", "DONE", receipt(3), "SYSTEM");
+      emit("PLANNER_RESPONSE", "DONE", "waiting for job two");
+      setTimeout(() => {
+        emit("SYSTEM_MESSAGE", "DONE", receipt(2), "SYSTEM");
+        writeSteps(JSON.stringify({type:"PLANNER_RESPONSE",status:"DONE",content:"one more tool",tool_calls:[{}]})+"\n");
+      }, 300);
+      setTimeout(() => emit("PLANNER_RESPONSE", "DONE", "final"), 840);
+    }
+    return metadata([pathToFileURL(project).href]);
+  });
+  expect(await runAntigravityDesktopTurn({...opts, maxTimeoutMs: 3400}))
+    .toMatchObject({ok:true,reply:"final",unconfirmed:false});
+});
