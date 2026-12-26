@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-6549e9" alt="Release"></a>
+  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/release-v0.3.0-6549e9" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License: AGPL-3.0"></a>
   <img src="https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Android%20%7C%20iOS%20%7C%20PWA-1f2937" alt="Platform">
   <img src="https://img.shields.io/badge/runtime-Electron%20%2B%20Node.js%2024%20%7C%20Expo-339933" alt="Runtime">
@@ -71,13 +71,13 @@
 
 ## Download & Install
 
-Download the latest release from [Releases (v0.2.0)](https://github.com/kevinvv03/Relay/releases/tag/v0.2.0) (corresponding `.sha256` checksum files are attached on the release page):
+Download the latest release from [Releases (v0.3.0)](https://github.com/kevinvv03/Relay/releases/tag/v0.3.0) (corresponding `.sha256` checksum files are attached on the release page):
 
 | Platform | File | Size | Notes |
 | :--- | :--- | :--- | :--- |
-| macOS (Apple Silicon) | [Relay-0.2.0-arm64.dmg](https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-0.2.0-arm64.dmg) | 127 MB | Recommended; drag into Applications |
-| macOS (Apple Silicon) | [Relay-0.2.0-arm64.zip](https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-0.2.0-arm64.zip) | 116 MB | Standalone zipped app bundle |
-| Android | [Relay-Mobile-v0.2.0.apk](https://github.com/kevinvv03/Relay/releases/download/v0.2.0/Relay-Mobile-v0.2.0.apk) | 143 MB | CI debug-signed APK (`app-debug.apk`) for sideloading |
+| macOS (Apple Silicon) | [Relay-0.3.0-arm64.dmg](https://github.com/kevinvv03/Relay/releases/download/v0.3.0/Relay-0.3.0-arm64.dmg) | 126 MB | Recommended; drag into Applications |
+| macOS (Apple Silicon) | [Relay-0.3.0-arm64.zip](https://github.com/kevinvv03/Relay/releases/download/v0.3.0/Relay-0.3.0-arm64.zip) | 116 MB | Standalone zipped app bundle |
+| Android | [Relay-Mobile-v0.3.0.apk](https://github.com/kevinvv03/Relay/releases/download/v0.3.0/Relay-Mobile-v0.3.0.apk) | CI build | Debug-signed APK (`app-debug.apk`) for sideloading |
 | iOS | — | — | Signed `.ipa` / TestFlight requires a paid Apple Developer account; as a free option, host `relay-mobile-pwa-web` from Actions and use Safari **Add to Home Screen** |
 
 > macOS builds currently use ad-hoc signing (not notarized). If macOS warns that the developer cannot be verified on first launch, run:

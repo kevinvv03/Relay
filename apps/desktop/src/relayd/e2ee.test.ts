@@ -32,7 +32,10 @@ describe("E2EE envelope & zero-knowledge cloud relay routing", () => {
     expect(decryptEnvelope(key, env)).toBe('{"method":"group.list"}');
 
     expect(() => decryptEnvelope(otherKey, env)).toThrow();
-    expect(() => decryptEnvelope(key, { ...env, ct: `${env.ct.slice(0, -1)}A` })).toThrow();
+    const flippedChar = env.ct.endsWith("A") ? "B" : "A";
+    expect(() =>
+      decryptEnvelope(key, { ...env, ct: `${env.ct.slice(0, -1)}${flippedChar}` }),
+    ).toThrow();
     expect(() => decryptEnvelope(key, { ...env, v: 2 })).toThrow();
 
     const uri = buildTunnelPairUri({
