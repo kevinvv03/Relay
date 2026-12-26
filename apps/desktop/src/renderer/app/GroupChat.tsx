@@ -368,7 +368,7 @@ export function GroupChat({
     }
   };
 
-  const control = async (action: "stop" | "pause" | "resume" | "accept" | "takeover" | "handback" | "return" | "test") => {
+  const control = async (action: "stop" | "pause" | "resume" | "accept" | "takeover" | "handback" | "return" | "test" | "extend") => {
     if (!activeRun) return;
     try {
       if (action === "stop") await window.relay.chatStop(activeRun.id);
@@ -642,7 +642,10 @@ export function GroupChat({
               <div className="run-banner-meta">
                 <span className={`run-dot ${activeRun.state}`} />
                 <strong>{activeRun.takeover ? "人工接管" : activeRun.latestVerdict === "changes_required" ? "需返修" :
-                  activeRun.latestVerdict === "needs_info" ? "待补充" : runStateLabels[activeRun.state]}</strong>
+                  activeRun.latestVerdict === "needs_info" ? "待补充" :
+                  activeRun.mode === "repair_review" && activeRun.state === "awaiting_accept" && activeRun.latestVerdict === "approved"
+                    ? ({passed:"待验收", waived:"免测，待验收", failed:"测试失败", error:"环境故障，待处理", not_run:"待验证"} as const)[activeRun.test?.status ?? "not_run"]
+                    : runStateLabels[activeRun.state]}</strong>
                 {activeRun.partial && <small>部分片段</small>}
                 {activeRun.version && <code title={activeRun.workspace}>{activeRun.version.slice(0,8)}</code>}
                 {activeRun.round > 0 && (
@@ -701,9 +704,12 @@ export function GroupChat({
                 )}
                 {["paused","awaiting_accept"].includes(activeRun.state) && !activeRun.takeover && activeRun.mode !== "team" && activeRun.mode !== "chat" &&
                   <button className="run-btn" onClick={() => void control("takeover")}>接管</button>}
-                {activeRun.state === "awaiting_accept" && (activeRun.mode === "team" ||
+                {activeRun.canExtend && (
+                  <button className="run-btn primary" onClick={() => void control("extend")}>追加一次返修</button>
+                )}
+                {activeRun.state === "awaiting_accept" && !activeRun.takeover && (activeRun.mode === "team" ||
                   (activeRun.latestVerdict === "approved" && (activeRun.mode !== "repair_review" ||
-                  (activeRun.test && activeRun.test.status !== "failed")))) && (
+                  (activeRun.test && ["passed","waived"].includes(activeRun.test.status))))) && (
                   <button
                     type="button"
                     className="run-btn primary"
@@ -717,12 +723,14 @@ export function GroupChat({
             </div>
           )}
 
-        {activeRun?.state === "awaiting_accept" && activeRun.mode !== "team" &&
+        {activeRun?.state === "awaiting_accept" && !activeRun.takeover && activeRun.mode !== "team" &&
           <div className="review-actions">
             <input aria-label="测试证据或补充要求" placeholder="填写测试记录、免测原因或补充要求" value={note} onChange={e=>setNote(e.target.value)} />
             {activeRun.mode === "repair_review" && activeRun.latestVerdict === "approved" && <>
               <select aria-label="测试结果" value={testStatus} onChange={e=>setTestStatus(e.target.value)}>
-                <option value="passed">测试通过</option><option value="failed">测试失败</option><option value="waived">明确免测</option>
+                <option value="passed">测试通过</option><option value="failed">断言失败</option>
+                <option value="error">环境故障</option><option value="not_run">未执行</option>
+                <option value="waived">明确免测</option>
               </select>
               <button className="run-btn" disabled={!note.trim()} onClick={()=>void control("test")}>
                 {testStatus === "failed" && activeRun.round < activeRun.maxRounds ? "记录并返修" : "记录"}
