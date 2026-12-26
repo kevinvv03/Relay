@@ -81,6 +81,14 @@ export default function App() {
   const pollSeqRef = useRef(0);
   const pollInFlightRef = useRef(false);
 
+  const selection = useRef(0);
+  const groupRequest = useRef(0);
+  useEffect(() => {
+    selection.current++;
+    setRemoteInput("");
+    pending.current = null;
+  }, [host, activeGroup?.id]);
+
   // Pairing form
   const [pairMode, setPairMode] = useState<"cloud" | "lan">("cloud");
   const [pairUri, setPairUri] = useState("");
@@ -129,6 +137,7 @@ export default function App() {
 
   const handleUnpair = useCallback(
     async (reason?: string) => {
+      groupRequest.current++;
       disconnectRemoteTunnel();
       await clearPairedHost();
       setHost(null);
@@ -143,13 +152,16 @@ export default function App() {
 
   const refreshGroups = useCallback(async () => {
     if (!host) return;
+    const request = ++groupRequest.current;
     try {
       const list = await fetchRemoteGroups(host);
+      if (request !== groupRequest.current) return;
       setGroups(list);
       setActiveGroup((prev) =>
-        prev && list.some((g) => g.id === prev.id) ? prev : (list[0] ?? null),
+        list.find(g => g.id === prev?.id) ?? list[0] ?? null,
       );
     } catch (err) {
+      if (request !== groupRequest.current) return;
       if (err instanceof UnauthorizedError) {
         await handleUnpair("授权已失效，请重新配对");
         return;
@@ -220,18 +232,30 @@ export default function App() {
     };
   }, [host, activeGroup?.id, tab, refreshActiveChat]);
 
+  const connectTunnel = async (uri: string) => {
+    const paired = pairWithTunnelUri({ uri, deviceName });
+    try {
+      const list = await fetchRemoteGroups(paired);
+      await savePairedHost(paired);
+      setGroups(list);
+      setActiveGroup(list[0] ?? null);
+      setHost(paired);
+      setPairUri("");
+      setTab("remote");
+    } catch (error) {
+      disconnectRemoteTunnel();
+      throw error;
+    }
+  };
+
   const handleScannedQr = async (raw: string) => {
+    if (pairBusy) return;
     setScannerOpen(false);
     const trimmed = raw.trim();
     if (trimmed.startsWith("relay://pair?")) {
       setPairBusy(true);
       try {
-        const paired = pairWithTunnelUri({ uri: trimmed, deviceName });
-        await savePairedHost(paired);
-        setHost(paired);
-        setPairUri("");
-        notify("扫码成功，已建立端到端加密连接");
-        setTab("remote");
+        await connectTunnel(trimmed);
       } catch (err) {
         notify(err instanceof Error ? err.message : "无效的配对二维码");
       } finally {
@@ -273,12 +297,7 @@ export default function App() {
       }
       setPairBusy(true);
       try {
-        const paired = pairWithTunnelUri({ uri: pairUri, deviceName });
-        await savePairedHost(paired);
-        setHost(paired);
-        setPairUri("");
-        notify("已建立端到端加密连接");
-        setTab("remote");
+        await connectTunnel(pairUri);
       } catch (err) {
         notify(err instanceof Error ? err.message : "配对链接无效");
       } finally {
@@ -311,20 +330,24 @@ export default function App() {
 
   const handleSendRemote = async () => {
     if (!host || !activeGroup || !remoteInput.trim() || remoteBusy) return;
+    const target = selection.current;
     setRemoteBusy(true);
     try {
       if (mode === "review_once" && !scope) {
-        setScope(await remoteReviewScope(host,activeGroup.id));
+        const preview = await remoteReviewScope(host,activeGroup.id);
+        if (target === selection.current) setScope(preview);
         return;
       }
       const key = JSON.stringify([activeGroup.id,mode,scope?.digest,remoteInput]);
       if (pending.current?.key !== key) pending.current={key,id:Date.now().toString(36)+"-"+Math.random().toString(36).slice(2)};
       await sendRemoteGroupMessage(host, activeGroup.id, remoteInput.trim(),mode,pending.current.id,scope?.digest);
+      if (target !== selection.current) return;
       pending.current=null;
       setScope(null);
       setRemoteInput("");
       await refreshActiveChat(activeGroup.id);
     } catch (err) {
+      if (target !== selection.current) return;
       if (err instanceof UnauthorizedError) {
         await handleUnpair("授权已失效，请重新配对");
       } else {
@@ -338,12 +361,15 @@ export default function App() {
 
   const handleControl = async (action: "stop" | "pause" | "resume" | "accept" | "return" | "takeover" | "handback") => {
     if (!host || !activeRun || !activeGroup || controlBusy) return;
+    const target = selection.current;
     setControlBusy(true);
     try {
       await controlRemoteRun(host, action, activeRun,remoteInput.trim());
+      if (target !== selection.current) return;
       if (action === "return") setRemoteInput("");
       await refreshActiveChat(activeGroup.id);
     } catch (err) {
+      if (target !== selection.current) return;
       if (err instanceof UnauthorizedError) {
         await handleUnpair("授权已失效，请重新配对");
       } else {
@@ -462,7 +488,7 @@ export default function App() {
                   <Text style={styles.heading}>连接桌面端</Text>
                   <Text style={styles.hint}>在手机上查看进度、分配任务和审查改动</Text>
                 </View>
-                <View style={styles.switcher} accessibilityRole="tablist">
+                {Platform.OS !== "web" && <View style={styles.switcher} accessibilityRole="tablist">
                   {(["cloud","lan"] as const).map(id=>(
                     <Pressable key={id} accessibilityRole="tab" accessibilityState={{selected:id===pairMode}}
                       style={[styles.segment,id===pairMode && styles.selected]} onPress={()=>setPairMode(id)}>
@@ -470,7 +496,7 @@ export default function App() {
                       <Text style={[styles.chipText,id===pairMode && styles.chipTextActive]}>{id==="cloud"?"加密连接":"局域网"}</Text>
                     </Pressable>
                   ))}
-                </View>
+                </View>}
                 <View style={styles.form}>
                 {pairMode === "cloud" ? (
                   <>
@@ -490,6 +516,7 @@ export default function App() {
                     <TextInput placeholderTextColor={muted}
                       style={[styles.input,{minHeight:76,textAlignVertical:"top"}]}
                       accessibilityLabel="配对链接"
+                      editable={!pairBusy}
                       value={pairUri}
                       onChangeText={setPairUri}
                       placeholder="粘贴 relay:// 开头的链接"
@@ -678,7 +705,7 @@ export default function App() {
                   <View style={{flexDirection:"row",flexWrap:"wrap",gap:6}}>
                     {(Object.keys(modes) as RemoteMode[]).map(key=>{
                       const locked = !canWrite && ["repair_review","team"].includes(key);
-                      return <Pressable key={key} disabled={locked} accessibilityState={{selected:key===mode,disabled:locked}}
+                      return <Pressable key={key} disabled={locked || remoteBusy} accessibilityState={{selected:key===mode,disabled:locked}}
                         style={[styles.chip,key===mode && styles.chipActive,locked && {opacity:0.45}]}
                         onPress={()=>{setMode(key); setScope(null);}}>
                         <Text style={[styles.chipText,key===mode && styles.chipTextActive]}>{modes[key]}</Text>
@@ -689,14 +716,15 @@ export default function App() {
                 <View style={styles.composer}>
                   <TextInput placeholderTextColor={muted}
                     style={[styles.input, styles.composerInput]}
+                    editable={!remoteBusy && !controlBusy}
                     value={remoteInput}
                     onChangeText={setRemoteInput}
                     placeholder={mode==="chat" ? "@ 成员，输入消息…" : "输入任务要求…"}
                     multiline
                   />
                   <Pressable
-                    style={styles.primaryBtn}
-                    disabled={remoteBusy}
+                    style={[styles.primaryBtn, (!activeGroup || !remoteInput.trim()) && {opacity:0.5}]}
+                    disabled={remoteBusy || controlBusy || !activeGroup || !remoteInput.trim()}
                     onPress={() => void handleSendRemote()}
                   >
                     {remoteBusy ? (
