@@ -367,11 +367,14 @@ export function updateMemberSession(
   dataDir: string,
   memberId: string,
   sessionId: string,
+  revision: number,
 ): void {
   withDb(dataDir, (db) => {
-    db.prepare("UPDATE group_members SET session_id = ? WHERE id = ?").run(
+    db.prepare(`UPDATE group_members SET session_id = ? WHERE id = ?
+      AND EXISTS (SELECT 1 FROM groups WHERE id = group_members.group_id AND revision = ?)`).run(
       sessionId.trim(),
       memberId,
+      revision,
     );
   });
 }
