@@ -348,11 +348,16 @@ export function App() {
     }
   };
 
+  const groupsRef = useRef<Group[]>(groups);
+  useEffect(() => {
+    groupsRef.current = groups;
+  }, [groups]);
+
   const handleMessagesChange = useCallback(
     (groupId: string, messages: GroupMessage[]) => {
       const last = messages[messages.length - 1];
       if (!last) return;
-      const owner = groups.find((g) => g.id === groupId);
+      const owner = groupsRef.current.find((g) => g.id === groupId);
       const currentMember =
         last.senderKind === "agent"
           ? owner?.members.find((m) => m.id === last.memberId)
@@ -371,7 +376,7 @@ export function App() {
         },
       }));
     },
-    [groups],
+    [],
   );
 
   const handleDirectUpdated = useCallback((next: DirectThread) => {
