@@ -3,6 +3,7 @@ export { parseMentions };
 import { deliverCodexMessage } from "./codexQueue.js";
 import { availableRoot, releaseWriter, reserveWriter } from "./workspaceWriters.js";
 import { createRunWorktree } from "./worktree.js";
+import { assessmentPrompt, describePosition, nextPosition, parsePosition, positionSchema, type Agreement } from "./reviewAgreement.js";
 import { assertVersion, baseline, contentMap, reconcileFindings, reviewSchema, type Finding, resolvedAll, selectSections, snapshot, type ReviewSnapshot } from "./reviewEvidence.js";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -1027,6 +1028,7 @@ interface MemberCall {
   readOnly: boolean;
   ephemeral: boolean;
   structuredReview?:boolean;
+  assessmentSchema?: Data;
   secrets: Record<string, string>;
   onDelta?: (text: string) => void;
 }
@@ -1036,6 +1038,24 @@ async function executeMember(opts: MemberCall) {
   const current = getRun(opts.dataDir, opts.runId);
   if (!current || opts.ctx.controller.signal.aborted) throw new Error("任务已失效");
   assertBinding(opts.dataDir, getGroup(opts.dataDir, { id: current.groupId }), point);
+  if (opts.readOnly && opts.assessmentSchema && opts.member.agentKind === "antigravity_desktop") {
+    // The project connection can write. Send only the immutable evidence to
+    // a fresh conversation whose workspace list must be empty.
+    if (!opts.ephemeral || !point.version || !point.workspace) throw Error("核验必须绑定独立快照");
+    const promptText = opts.systemPrompt+"\n\n"+opts.prompt;
+    return runAntigravityDesktopTurn({
+      dataDir:opts.dataDir, runId:opts.runId, conversationId:"", workspacePath:"",
+      title:"Relay · 阻塞核验", prompt:promptText,
+      signal:opts.ctx.controller.signal,
+      beforeSend: sid => {
+        if (opts.ctx.paused || getRun(opts.dataDir, opts.runId)?.state !== "running")
+          throw Error("核验已暂停或失效");
+        assertBinding(opts.dataDir, getGroup(opts.dataDir,{id:current.groupId}), point);
+        assertVersion(opts.workspacePath, point.version!);
+        opts.ctx.agSession = {sessionId:sid, promptText};
+      },
+    }).finally(()=>{opts.ctx.agSession=undefined;});
+  }
   if (opts.readOnly) return invokeMember(opts, point);
   const root = reserveWriter(opts.dataDir, opts.runId, opts.workspacePath);
   // A transport exception cannot prove that the host has stopped writing.
@@ -1124,7 +1144,7 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
     }
     const res = await runCodexDesktopTurn({
       socketPath: sock,
-      outputSchema:opts.structuredReview ? reviewSchema : undefined,
+      outputSchema:opts.structuredReview ? reviewSchema : opts.assessmentSchema,
       workspacePath: opts.workspacePath,
       prompt: opts.prompt,
       systemPrompt: opts.systemPrompt,
@@ -1440,6 +1460,7 @@ interface Checkpoint {
   test?: {status: keyof typeof testLabels; detail:string; digest:string};
   lastRejection?: string;
   stalled?: boolean;
+  agreement?: Agreement;
   takeover?: boolean;
   supplement?: string;
   revision: number;
@@ -1531,7 +1552,7 @@ function startPrepared(dir: string, runId: string, secrets: Record<string, strin
   launch?.();
 }
 
-async function runPipeline(opts: {
+type PipelineOptions = {
   point: Checkpoint;
   dataDir: string;
   groupId: string;
@@ -1543,7 +1564,89 @@ async function runPipeline(opts: {
   workspacePath: string;
   secrets: Record<string, string>;
   ctx: ActiveRunCtx;
-}): Promise<void> {
+};
+
+async function verifyBlockers(
+  opts: PipelineOptions, developer: Data, reviewer: Data, requirement: string,
+): Promise<string | null> {
+  const { dataDir, runId, groupId, mode, point, ctx, secrets } = opts;
+  const version = point.version;
+  const workspacePath = point.workspace;
+  const pause = (reason: string) => {
+    if (!ctx.controller.signal.aborted) {
+      updateRun(dataDir, runId, {state:"awaiting_accept", latestVerdict:"needs_info", activeMemberId:""});
+      insertMessage(dataDir, {groupId, runId, mode, senderKind:"system",
+        content: reason + "。已暂停返修，未开始写入。请补充依据或接管后交还复审。"});
+    }
+    return null;
+  };
+  if (!version || !workspacePath) return pause("缺少可核验的交付版本");
+  const open = point.findings?.filter(f=>!f.closed) ??
+    (point.feedback ?? []).map((text,i)=>({id:"B"+(i+1),text,opened:version.digest}));
+  if (!open.length) return pause("阻塞记录不完整");
+  const issues = open.map(f=>f.id);
+  const state: Agreement = point.agreement ??= {version:version.digest,issues,exchanges:[]};
+  if (state.version !== version.digest || JSON.stringify(state.issues) !== JSON.stringify(issues))
+    return pause("核验对象已变化");
+  const validate = () => {
+    assertBinding(dataDir, getGroup(dataDir, {id:groupId}), point);
+    assertVersion(workspacePath, version);
+  };
+  while (!ctx.controller.signal.aborted && !ctx.paused) {
+    validate();
+    const next = nextPosition(state);
+    if (next.kind === "pause") return pause(next.reason);
+    if (next.kind === "agreed") {
+      const keep = open.filter(f => next.repairs.some(item=>item.id===f.id));
+      point.feedback = keep.map(f=>f.text);
+      point.findings = reconcileFindings(point.findings ?? open, version.digest, String(reviewer.id),
+        point.feedback, next.withdrawn);
+      if (!keep.length) {
+        // All items were withdrawn by the reviewer. Re-review the same version
+        // without granting a write or treating an objection as an approval.
+        point.delivered = {diff:version.diff, artifacts:collectWorkspaceArtifacts({
+          workspacePath, diffText:version.diff, replyText:"原版本独立复审",
+        })};
+      }
+      insertMessage(dataDir, { groupId, runId, mode, senderKind:"system",
+        content: `核验一致 · ${version.digest.slice(0,12)} · 确认 ${keep.length} 项，撤回 ${next.withdrawn.length} 项。`
+          + (keep.length ? "仅按确认的方案返修。" : "无需写入，重新独立审查。") });
+      return next.repairs.map(item=>item.id+" · "+item.plan).join("\n");
+    }
+    const {side} = next;
+    const member = side === "developer" ? developer : reviewer;
+    const title = side === "developer" ? "开发者独立核验" : "审查者复核处理方案";
+    updateRun(dataDir, runId, {activeMemberId:String(member.id)});
+    const msg = insertMessage(dataDir, {
+      groupId, runId, mode, senderKind:"agent", status:"running",
+      memberId:String(member.id), memberName:String(member.displayName), role:String(member.role),
+      content:title+"…",
+    });
+    const {prompt,system} = assessmentPrompt(side, state, open, requirement, version.diff);
+    const result = await executeMember({
+      dataDir,runId,ctx,member,workspacePath,prompt,systemPrompt:system,
+      secrets, readOnly:true, ephemeral:true, assessmentSchema:positionSchema(side, version.digest, issues),
+    });
+    if (ctx.controller.signal.aborted) return null;
+    validate();
+    const items = result.ok ? parsePosition(result.reply, side, state) : null;
+    if (!items) {
+      updateMessage(dataDir,String(msg.id),{status:"failed",content:title+"未完成",
+        error:result.ok ? "回复缺少本版逐项证据或格式不符" : result.error});
+      return pause(title+"未完成");
+    }
+    if (side === "developer") state.exchanges.push({developer:items});
+    else state.exchanges.at(-1)!.reviewer = items;
+    withTx(dataDir, () => {
+      updateMessage(dataDir, String(msg.id), {status:"succeeded",
+        content:`**${title} · ${version.digest.slice(0,12)}**\n\n` + describePosition(items)});
+      persistCheckpoint(dataDir, runId, point);
+    });
+  }
+  return null;
+}
+
+async function runPipeline(opts: PipelineOptions): Promise<void> {
   const { dataDir, groupId, runId, mode, images, secrets, ctx } =
     opts;
   const { point } = opts;
@@ -2108,6 +2211,14 @@ async function runPipeline(opts: {
         });
         return;
       }
+      if (!reviewer || reviewer.id === dev.id) throw new Error("缺少独立审查者");
+      let agreedPlan = "";
+      if (!point.delivered && (blockingFeedback.length || point.findings?.some(f=>!f.closed))) {
+        const plan = await verifyBlockers(opts, dev, reviewer, requirement);
+        if (plan === null || ctx.paused || ctx.controller.signal.aborted) return;
+        agreedPlan = plan;
+        blockingFeedback = point.feedback ?? [];
+      }
       let diff = point.delivered?.diff ?? "";
       let devArtifacts = point.delivered?.artifacts ?? [];
       if (!point.delivered) {
@@ -2131,7 +2242,7 @@ async function runPipeline(opts: {
           requirement,
           round: roundNum,
           blocking: blockingFeedback,
-        }) + (point.test?.status === "failed"
+        }) + (agreedPlan ? "\n已核验处理范围（只处理这些阻塞项，不扩大授权）：\n" + agreedPlan : "") + (point.test?.status === "failed"
           ? "\n本版测试失败，请修复并重新验证：\n" + point.test.detail : "");
         const devStepStarted = Date.now();
         const devStepId = startRunStep(dataDir, {
@@ -2212,7 +2323,8 @@ async function runPipeline(opts: {
         checkpoint();
       }
 
-      if (!reviewer || reviewer.id === dev.id) throw new Error("缺少独立审查者");
+      delete point.agreement;
+      checkpoint();
       if (!point.version) throw new Error("请先核对交付版本");
       assertVersion(workspacePath, point.version);
       if (ctx.controller.signal.aborted) {
@@ -2418,7 +2530,7 @@ async function runPipeline(opts: {
         insertMessage(dataDir, {
           groupId,
           senderKind: "system",
-          content: `第 ${roundNum} 轮存在 ${blockingFeedback.length} 个阻塞项，自动交回 @${String(dev.displayName)} 进入第 ${roundNum + 1} 轮返修。`,
+          content: `第 ${roundNum} 轮存在 ${blockingFeedback.length} 个阻塞项，请 @${String(dev.displayName)} 先独立核验，双方达成一致后再返修。`,
           runId,
           mode,
         });
@@ -2913,6 +3025,7 @@ function reviewControl(dir: string, params: Data): Data {
     resume = true;
   } else if (action === "takeover" && !point.takeover) {
     point.takeover = true;
+    delete point.agreement;
     message = "已转为人工接管，交还后重新审查";
   } else if (action === "test" && run.mode === "repair_review" && !point.takeover &&
       point.version && run.state === "awaiting_accept" && run.latestVerdict === "approved") {
@@ -2935,6 +3048,7 @@ function reviewControl(dir: string, params: Data): Data {
     }
   } else if ((action === "handback" && point.takeover) || (action === "return" && !point.takeover)) {
     point.takeover = false;
+    delete point.agreement;
     delete point.test;
     if (action === "return") {
       const note = validText(params.detail, 2000);
@@ -2954,7 +3068,7 @@ function reviewControl(dir: string, params: Data): Data {
       })};
     } else {
       if (point.version) assertVersion(workspace, point.version);
-      delete point.version;
+      if (!point.feedback?.length && !point.findings?.some(f=>!f.closed)) delete point.version;
       delete point.delivered;
     }
     message = action === "handback" ? "已交还，重新独立审查" : "已退回并补充要求：" + params.detail;
