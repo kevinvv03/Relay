@@ -1,3 +1,5 @@
+import { SendButton } from "./SendButton";
+import { useDraft, forgetDraft } from "./drafts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -10,17 +12,15 @@ import {
   Menu,
   PanelLeft,
   RefreshCw,
-  Send,
   SlidersHorizontal,
   Square,
-  Trash2,
+  MoreHorizontal,
   X,
 } from "lucide-react";
 import { formatTime } from "./chatUtils";
 import {
   extractImageFilesFromClipboard,
   processImageFile,
-  type ImageAttachment,
 } from "./imageAttachments";
 import { MarkdownView } from "./MarkdownView";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
@@ -71,15 +71,25 @@ export function DirectChat({
 }) {
   const [messages, setMessages] = useState<DirectMessage[]>([]);
   const [streaming, setStreaming] = useState(false);
-  const [input, setInput] = useState("");
+  const { draft, snapshot } = useDraft(`direct:${thread.id}`);
+  const { input, images } = snapshot;
+  const setInput = draft.setter("input");
+  const setImages = draft.setter("images");
   const [sending, setSending] = useState(false);
+  const [more, setMore] = useState(false);
+  const confirmation = useRef<HTMLDialogElement>(null);
+  const [action, setAction] = useState<"clear" | "delete">("clear");
+  const confirm = (next: "clear" | "delete") => {
+    setMore(false);
+    setAction(next);
+    confirmation.current?.showModal();
+  };
   const [showSettings, setShowSettings] = useState(false);
   const [sysPrompt, setSysPrompt] = useState(thread.systemPrompt);
-  const [contextLimit, setContextLimit] = useState(thread.contextLimit);
+  const [contextLimit, setContextLimit] = useState(String(thread.contextLimit));
   const [titleDraft, setTitleDraft] = useState(thread.title);
   const [copiedId, setCopiedId] = useState("");
   const [showJumpBottom, setShowJumpBottom] = useState(false);
-  const [images, setImages] = useState<ImageAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState("");
 
@@ -119,7 +129,7 @@ export function DirectChat({
     setStreaming(false);
     setShowSettings(false);
     setSysPrompt(thread.systemPrompt);
-    setContextLimit(thread.contextLimit);
+    setContextLimit(String(thread.contextLimit));
     setTitleDraft(thread.title);
     nearBottomRef.current = true;
     void refresh();
@@ -167,8 +177,7 @@ export function DirectChat({
         content,
         images: currentImages.map((img) => img.dataUrl),
       });
-      setInput("");
-      setImages([]);
+      draft.sent(snapshot);
       nearBottomRef.current = true;
       setStreaming(true);
       await refresh();
@@ -212,13 +221,15 @@ export function DirectChat({
     }
   };
 
+  const validLimit = Number.isInteger(Number(contextLimit)) && Number(contextLimit) >= 1 && Number(contextLimit) <= 100;
   const handleSaveSettings = async () => {
+    if (!validLimit) return;
     try {
       const res = await window.relay.updateDirectThread({
         id: thread.id,
         title: titleDraft.trim() || thread.title,
         systemPrompt: sysPrompt,
-        contextLimit,
+        contextLimit: Number(contextLimit),
       });
       onThreadUpdated(res.thread);
       setShowSettings(false);
@@ -243,6 +254,7 @@ export function DirectChat({
   const handleDelete = async () => {
     try {
       await window.relay.removeDirectThread(thread.id);
+      forgetDraft(`direct:${thread.id}`);
       onDeleted();
       onNotify("已删除私聊会话");
     } catch (e) {
@@ -292,7 +304,7 @@ export function DirectChat({
               presence={mapAgentStatusToPresence(thread.agentStatus, streaming)}
               showPresence
             />
-            <div className="gc-head-title-group">
+            <div className="gc-head-title-group dm-title">
               <h2 className="gc-title" title={thread.title}>
                 {thread.title}
               </h2>
@@ -306,21 +318,45 @@ export function DirectChat({
               className={`icon-btn-subtle ${showSettings ? "active" : ""}`.trim()}
               title="会话参数"
               aria-label="会话参数"
-              onClick={() => setShowSettings((v) => !v)}
+              onClick={() => {
+                setSysPrompt(thread.systemPrompt);
+                setContextLimit(String(thread.contextLimit));
+                setTitleDraft(thread.title);
+                setShowSettings(!showSettings);
+              }}
             >
               <SlidersHorizontal size={17} />
             </button>
-            <button
-              type="button"
-              className="icon-btn-subtle"
-              title="删除私聊"
-              aria-label="删除私聊"
-              onClick={() => void handleDelete()}
-            >
-              <Trash2 size={16} />
-            </button>
+            <div className="gc-menu-anchor" onBlur={e => {
+              if (!e.currentTarget.contains(e.relatedTarget)) setMore(false);
+            }} onKeyDown={e => {
+              if (e.key === "Escape") {
+                setMore(false);
+                e.currentTarget.querySelector("button")?.focus();
+              }
+            }}>
+              <button type="button" className="icon-btn-subtle" title="更多操作"
+                aria-label="更多操作" aria-expanded={more} onClick={() => setMore(!more)}>
+                <MoreHorizontal size={17} />
+              </button>
+              {more && <div className="gc-popover menu">
+                <button type="button" onClick={() => confirm("delete")}>删除私聊</button>
+              </div>}
+            </div>
           </div>
         </header>
+        <dialog ref={confirmation} aria-labelledby="direct-confirm-title">
+          <form method="dialog">
+            <h3 id="direct-confirm-title">{action === "clear" ? "清空历史" : "删除私聊"}「{thread.title}」？</h3>
+            <p>{action === "clear" ? "此会话的全部消息将被清空，保留会话设置。" : "将同时删除此会话和全部消息。"}操作无法撤销。</p>
+            <div className="actions">
+              <button autoFocus>取消</button>
+              <button className="dm-destructive" onClick={() => void (action === "clear" ? handleClear() : handleDelete())}>
+                {action === "clear" ? "确认清空" : "确认删除"}
+              </button>
+            </div>
+          </form>
+        </dialog>
 
         {showSettings && (
           <div className="dm-settings-bar">
@@ -339,10 +375,10 @@ export function DirectChat({
                   min={1}
                   max={100}
                   value={contextLimit}
-                  onChange={(e) =>
-                    setContextLimit(Math.max(1, Math.min(100, Number(e.target.value) || 20)))
-                  }
+                  aria-invalid={!validLimit}
+                  onChange={(e) => setContextLimit(e.target.value)}
                 />
+                {!validLimit && <small role="alert">请输入 1 至 100 的整数</small>}
               </label>
             </div>
             <label>
@@ -355,7 +391,7 @@ export function DirectChat({
               />
             </label>
             <div className="dm-settings-actions">
-              <button type="button" onClick={() => void handleClear()}>
+              <button type="button" onClick={() => confirm("clear")}>
                 <Eraser size={13} />
                 清空历史
               </button>
@@ -366,6 +402,7 @@ export function DirectChat({
                 <button
                   type="button"
                   className="primary"
+                  disabled={!validLimit}
                   onClick={() => void handleSaveSettings()}
                 >
                   保存
@@ -661,15 +698,11 @@ export function DirectChat({
                       <Square size={13} />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="send-btn"
-                    aria-label="发送消息"
-                    disabled={(!input.trim() && images.length === 0) || sending || streaming}
-                    onClick={() => void handleSend()}
-                  >
-                    <Send size={15} />
-                  </button>
+                  <SendButton
+                    reason={streaming ? "等待回复结束" : sending ? "正在发送" :
+                      !input.trim() && !images.length ? "请输入消息或添加图片" : ""}
+                    onSend={() => void handleSend()}
+                  />
                 </div>
               </div>
             </div>

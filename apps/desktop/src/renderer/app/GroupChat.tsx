@@ -37,6 +37,7 @@ import {
 } from "./chatUtils";
 import { ExecutionIndicator } from "./ExecutionIndicator";
 import { GroupMemberPanel } from "./GroupMemberPanel";
+import { useDraft } from "./drafts";
 import type { ImageAttachment } from "./imageAttachments";
 import { MarkdownView } from "./MarkdownView";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
@@ -46,7 +47,6 @@ import { QuoteMessage } from "./QuoteMessage";
 import { ReviewCard } from "./ReviewCard";
 import {
   roleLabels,
-  type ChatMode,
   type Group,
   type GroupMember,
   type GroupMessage,
@@ -93,8 +93,11 @@ export function GroupChat({
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [activeRun, setActiveRun] = useState<GroupRun | null>(null);
   const [pendingWriter, setPendingWriter] = useState<{runId:string; root:string; settling:boolean; antigravity?: "unknown" | "conflict" | "reply" | "pending"} | null>(null);
-  const [mode, setMode] = useState<ChatMode>("chat");
-  const [input, setInput] = useState("");
+  const { draft, snapshot } = useDraft(`group:${group.id}`);
+  const { mode, input, replyTarget } = snapshot;
+  const setInput = draft.setter("input");
+  const setMode = draft.setter("mode");
+  const setReplyTarget = draft.setter("replyTarget");
   const [sending, setSending] = useState(false);
   const [liveGroup, setLiveGroup] = useState(group);
   const [showRightPanel, setShowRightPanel] = useState(() => {
@@ -122,11 +125,6 @@ export function GroupChat({
   const [showMenu, setShowMenu] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [replyTarget, setReplyTarget] = useState<{
-    id: string;
-    sender: string;
-    snippet: string;
-  } | null>(null);
   const [selectedMember, setSelectedMember] = useState<GroupMember | null>(null);
   const [previewArtifact, setPreviewArtifact] = useState<ChatArtifact | null>(null);
   const [copiedId, setCopiedId] = useState("");
@@ -213,13 +211,10 @@ export function GroupChat({
   useEffect(() => {
     page.current = [];
     setPendingWriter(null);
-    setMode("chat");
     setNote("");
-    setInput("");
     setHasOlder(false);
     setMessages([]);
     setActiveRun(null);
-    setReplyTarget(null);
     setSelectedMember(null);
     setPreviewArtifact(null);
     setShowSearch(false);
@@ -352,8 +347,7 @@ export function GroupChat({
         images: images.map((img) => img.dataUrl),
       });
       pending.current = null;
-      setInput("");
-      setReplyTarget(null);
+      draft.sent(snapshot);
       nearBottomRef.current = true;
       if (res.run) {
         onNotify(
@@ -535,6 +529,7 @@ export function GroupChat({
                 type="button"
                 className="icon-btn-subtle"
                 aria-label="更多操作"
+                title="更多操作"
                 disabled={busy}
                 onClick={() => setShowMenu((v) => !v)}
               >
@@ -1065,6 +1060,7 @@ export function GroupChat({
 
         {/* Bottom Composer */}
         <MessageComposer
+          groupId={group.id}
           members={liveGroup.id === group.id && liveGroup.revision === group.revision ? liveGroup.members : group.members}
           input={input}
           onInputChange={setInput}
