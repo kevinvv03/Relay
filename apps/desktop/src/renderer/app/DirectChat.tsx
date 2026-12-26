@@ -17,6 +17,7 @@ import {
   MoreHorizontal,
   X,
 } from "lucide-react";
+import { useDismiss } from "./useDismiss";
 import { formatTime } from "./chatUtils";
 import {
   extractImageFilesFromClipboard,
@@ -93,6 +94,7 @@ export function DirectChat({
   const [dragOver, setDragOver] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState("");
 
+  useDismiss(Boolean(lightboxUrl), () => setLightboxUrl(""));
   const feedRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);

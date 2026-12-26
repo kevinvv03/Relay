@@ -44,6 +44,7 @@ verify-release:
 test-desktop: verify-release
 	node apps/desktop/tests/smoke.mjs
 	node apps/desktop/tests/workbench.mjs
+	@set -e; for suite in apps/desktop/tests/desktop-*.mjs; do node "$$suite"; done
 
 archive-macos: test-desktop
 	version=$$(node scripts/release-assets.mjs version) && \

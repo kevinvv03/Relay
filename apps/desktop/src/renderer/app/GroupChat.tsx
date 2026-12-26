@@ -56,6 +56,8 @@ import {
   type GroupMessage,
   type GroupRun,
 } from "./model";
+import { shortcuts } from "./shortcuts";
+import { useDismiss } from "./useDismiss";
 import { DEFAULT_USER_PROFILE, type UserProfile } from "./userProfile";
 
 export { applyMention, findMentionQuery };
@@ -134,6 +136,11 @@ export function GroupChat({
   const [copiedId, setCopiedId] = useState("");
   const [highlightedId, setHighlightedId] = useState("");
   const [showJumpBottom, setShowJumpBottom] = useState(false);
+
+  useDismiss(showMenu, () => setShowMenu(false));
+  useDismiss(showSearch, () => { setShowSearch(false); setSearchQuery(""); });
+  useDismiss(Boolean(previewArtifact), () => setPreviewArtifact(null));
+  useDismiss(Boolean(lightboxUrl), () => setLightboxUrl(""));
 
   const feedRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -236,11 +243,8 @@ export function GroupChat({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && lightboxUrl) {
-        setLightboxUrl("");
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+      if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if ((e.metaKey || e.ctrlKey) && e.key === shortcuts.members.key) {
         e.preventDefault();
         toggleRightPanel();
       }
