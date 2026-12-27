@@ -109,7 +109,7 @@ In a desktop group or direct chat, select **查看输入** next to an Agent repl
 
 ### Group context and follow-up work
 
-Open **群记忆与交付续作** in the desktop group header.
+Open **群记忆** in the desktop group header.
 
 - **Record decisions.** Save up to eight decisions totaling 4 KiB for later chat and delegation under the same group permissions. Discussions and independent reviews exclude these notes.
 - **Select a source.** Choose **引用原件** or **续作 PPT** on an accepted delivery. This attaches the selected text or slides, up to 160 KiB. Check preserved pages in the new deck. Project files are never read automatically by this action.

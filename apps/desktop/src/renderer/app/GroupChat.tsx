@@ -1096,7 +1096,7 @@ export function GroupChat({
 
         {(fresh || delivery) && <div className="group-context-options">
           {fresh && <button type="button" onClick={()=>setFresh(false)} disabled={sending}
-            aria-label="恢复本轮历史和群决策">本轮跳过历史、决策和约束 <X size={13}/></button>}
+            aria-label="恢复本轮群记忆">本轮跳过群记忆 <X size={13}/></button>}
           {delivery && <button type="button" onClick={()=>setDelivery(undefined)} disabled={sending}
             aria-label="移除交付原件" title={delivery.label}>
             <span>引用原件 · {delivery.label}</span><X size={13}/>
