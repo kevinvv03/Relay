@@ -982,7 +982,7 @@ function loadAgentForMember(dataDir: string, agentId: string): Data {
   const row = withDb(dataDir, (db) =>
     db
       .prepare(
-        "SELECT id, name, kind, endpoint, model, protocol, status FROM agent_connections WHERE id = ?",
+        "SELECT id, name, kind, endpoint, model, protocol, status, harness_auth FROM agent_connections WHERE id = ?",
       )
       .get(agentId),
   ) as
@@ -1333,6 +1333,7 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
       : String(opts.member.sessionId ?? "").trim();
     const runOnce = (sessionId: string) =>
       runDeepseekTurn({
+        useHarnessAuth: agent.kind === "deepseek_desktop" && agent.harness_auth === 1,
         endpoint: String(agent.endpoint),
         workspacePath: opts.workspacePath,
         prompt: opts.prompt,

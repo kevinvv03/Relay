@@ -1,5 +1,9 @@
-import { mkdirSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { saveAgent, testAgent, listAgents } from "./agents.js";
+import { existsSync, readFileSync, mkdirSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dispatch } from "./server.js";
+import { createGroup } from "./groups.js";
+import { createDirectThread, sendDirectMessage } from "./direct.js";
+import { chatDispatch } from "./chat.js";
+import { saveAgent, testAgent, listAgents, setHarnessAuth } from "./agents.js";
 import { closeDatabase, openDatabase } from "./db.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -261,4 +265,59 @@ it("distinguishes setup failures from missing executables without echoing diagno
     expect(result.error).toContain(reason);
     expect(result.error).not.toContain("private-diagnostic");
   }
+});
+
+it("scopes managed auth to one desktop endpoint across verification, group and direct turns", async () => {
+  const dir = makeTmp();
+  const endpoint = join(dir, "Harness.app");
+  const bin = join(endpoint, "Contents/Resources/runtime/cli/bin");
+  mkdirSync(bin, { recursive: true });
+  const log = join(dir, "overlays");
+  writeFileSync(join(bin, "dsh"), `#!/usr/bin/env node
+const fs = require('node:fs');
+const [mode, flag, file] = process.argv.slice(2);
+if (mode === '--version') console.log('0.3.0');
+else if (mode === 'headless' && flag === '--patch') {
+  const auth = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({file, auth}) + '\\n');
+  const input = fs.readFileSync(0, 'utf8');
+  console.log(input.match(/Reply only with this number,[^0-9]+([1-9][0-9]{8})/)?.[1] || 'done');
+} else {
+  console.error('MISSING_CREDENTIAL private-diagnostic');
+  process.exitCode = 1;
+}
+`, {mode:0o755});
+  const entry = { kind: "deepseek_desktop", name: "Harness", endpoint };
+  const {id} = await saveAgent(dir, {...entry, useHarnessAuth: true});
+  const verify = () => testAgent(dir, {id, verifyResponse: true});
+  const first = await verify();
+  expect(first).toMatchObject({status: "error", useHarnessAuth: false});
+  expect(first.detail).toContain("headless");
+  expect(first.detail).not.toContain("private-diagnostic");
+  const enable = { id, checkedAt: first.checkedAt, enabled: true };
+  await expect(dispatch(dir, "agent.setHarnessAuth", enable)).rejects.toThrow("仅限桌面端");
+  expect(() => setHarnessAuth(dir, {...enable, checkedAt:"stale"})).toThrow("变更");
+  setHarnessAuth(dir, enable);
+  expect(await verify()).toMatchObject({status:"available", useHarnessAuth:true});
+  closeDatabase(dir);
+  expect(listAgents(dir)[0]?.useHarnessAuth).toBe(true);
+  const group = createGroup(dir, {name:"Team", members:[{displayName:"Writer",role:"developer",agentId:id}]});
+  const thread = createDirectThread(dir, {agentId:id});
+  sendDirectMessage(dir, {threadId:thread.id,content:"hello"});
+  chatDispatch(dir, "chat.send", {groupId:group.id, mode:"chat", content:"@Writer hello"});
+  const entries = () => readFileSync(log,"utf8").trim().split("\n").map(line => JSON.parse(line));
+  await expect.poll(() => entries().length === 3 && entries().every(item => !existsSync(item.file)), {timeout:3000}).toBe(true);
+  expect(new Set(entries().map(item => item.file)).size).toBe(3);
+  for (const item of entries()) {
+    expect(item.auth).toEqual(["credentials","authorization","deepseek-account"].map(id => ({id,disabled:false})));
+  }
+  const current = () => listAgents(dir).find(row => row.id === id)!;
+  setHarnessAuth(dir, {id, checkedAt:current().checkedAt, enabled:false});
+  expect(await verify()).toMatchObject({status:"error",useHarnessAuth:false});
+  expect(entries()).toHaveLength(3);
+  setHarnessAuth(dir, {id, checkedAt:current().checkedAt, enabled:true});
+  expect((await saveAgent(dir, {...entry,id,endpoint:join(dir,"Other.app")})).useHarnessAuth).toBe(false);
+  const cli = await saveAgent(dir, {kind:"deepseek_cli",endpoint:join(bin,"dsh"),name:"cli"});
+  expect(() => setHarnessAuth(dir, {...cli,enabled:true})).toThrow("变更");
+  closeDatabase(dir);
 });

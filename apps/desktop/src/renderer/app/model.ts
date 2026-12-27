@@ -201,6 +201,7 @@ export type AgentConnection = {
   protocol?: ApiProtocol;
   models?: string[];
   hasSecret: boolean;
+  useHarnessAuth?: boolean;
   status: AgentStatus;
   detail: string;
   checkedAt: string;
@@ -384,6 +385,7 @@ declare global {
         apiKey?: string;
         clearSecret?: boolean;
       }): Promise<{ agent: AgentConnection }>;
+      setHarnessAuth(id: string, checkedAt: string, enabled: boolean): Promise<{ enabled: boolean }>;
       removeAgent(id: string): Promise<{ removed: boolean; id: string }>;
       testAgent(id: string): Promise<{ agent: AgentConnection }>;
       startCodexDaemon(): Promise<{

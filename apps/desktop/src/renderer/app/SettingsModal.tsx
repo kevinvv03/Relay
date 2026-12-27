@@ -86,6 +86,7 @@ export function SettingsModal({
   onStartCodexDaemon,
   onSaveAgent,
   onTestAgent,
+  onHarnessAuth,
   onRemoveAgent,
   onFetchModels,
   onConfigureRole,
@@ -123,6 +124,7 @@ export function SettingsModal({
     apiKey?: string;
   }) => Promise<boolean | void>;
   onTestAgent: (id: string) => Promise<void>;
+  onHarnessAuth: (agent: AgentConnection, enabled: boolean) => Promise<void>;
   onRemoveAgent: (id: string) => Promise<void>;
   onFetchModels?: (params: {
     endpoint: string;
@@ -268,6 +270,7 @@ export function SettingsModal({
                 onStartCodexDaemon={onStartCodexDaemon}
                 onSave={onSaveAgent}
                 onTest={onTestAgent}
+                onHarnessAuth={onHarnessAuth}
                 onRemove={onRemoveAgent}
                 onFetchModels={onFetchModels}
               />

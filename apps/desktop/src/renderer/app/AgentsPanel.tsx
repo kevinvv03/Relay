@@ -209,6 +209,7 @@ export function AgentsPanel({
   onStartCodexDaemon,
   onSave,
   onTest,
+  onHarnessAuth,
   onRemove,
   onFetchModels,
 }: {
@@ -230,6 +231,7 @@ export function AgentsPanel({
     apiKey?: string;
   }) => Promise<boolean | void>;
   onTest: (id: string) => Promise<void>;
+  onHarnessAuth: (agent: AgentConnection, enabled: boolean) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onFetchModels?: (params: {
     endpoint: string;
@@ -671,12 +673,17 @@ export function AgentsPanel({
             </div>
           ) : (
             agents.map((agent) => {
+              const needsSetup = agent.status === "error" && (
+                (agent.kind.startsWith("zcode_") && /模型设置|未选模型|\/model/.test(agent.detail)) ||
+                (agent.kind.startsWith("deepseek_") && agent.detail.includes("模型凭据"))
+              );
               const displayName = cleanAgentName(agent.name);
               const modelCount = agent.models?.length ?? (agent.model ? 1 : 0);
               const isApi = agent.kind === "openai_compat";
               const isAvailable = agent.status === "available";
               const responseTest = ["zcode_cli", "zcode_desktop", "deepseek_cli", "deepseek_desktop"].includes(agent.kind);
               const statusText =
+                needsSetup ? "待配置" :
                 agent.status === "detected" ? "已检测到" :
                 agent.status === "available"
                   ? isApi ? "测试通过" : responseTest ? "已响应" : "可用"
@@ -713,7 +720,8 @@ export function AgentsPanel({
                     <div className="detect-info">
                       <b>{displayName}</b>
                       {summary && <small>{summary}</small>}
-                      {(agent.kind === "antigravity_desktop" || responseTest) && <small title={agent.detail}>{agent.detail}</small>}
+                      {(agent.kind === "antigravity_desktop" || responseTest) && !needsSetup &&
+                        <small title={agent.detail}>{agent.detail}</small>}
                     </div>
                   </div>
                   <div className="detect-col-status">
@@ -735,6 +743,28 @@ export function AgentsPanel({
                       <Trash2 size={14} />
                     </button>
                   </div>
+                  {needsSetup && (
+                    <div className="host-setup connection-help">
+                      {agent.detail === "请在 DeepSeek Harness 中配置模型凭据"
+                        ? "dsh headless 缺少模型凭据，请检查该入口的授权。"
+                        : agent.detail}{" "}
+                      <a target="_blank" rel="noreferrer" href={
+                        agent.kind === "zcode_desktop" ? "https://zcode.z.ai/en/docs/configuration" :
+                        agent.kind === "zcode_cli" ? "https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/03-config.md" :
+                        "https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md"
+                      }>官方配置说明 ↗</a>
+                    </div>
+                  )}
+                  {agent.kind === "deepseek_desktop" && (
+                    <div className="host-setup connection-help">
+                      <label>
+                        <input type="checkbox" disabled={busy} checked={!!agent.useHarnessAuth}
+                          onChange={event => void onHarnessAuth(agent, event.target.checked)} />
+                        允许 Harness 使用已保存的桌面授权
+                      </label>
+                      Relay 调用内置 dsh headless。默认配置忽略桌面登录。开启后由 Harness 为此连接的验证、群聊和私聊读取授权，可能消耗账号额度。关闭后，新请求恢复使用原有配置。
+                    </div>
+                  )}
                 </div>
               );
             })

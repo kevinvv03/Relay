@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { accessSync, constants, existsSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { accessSync, constants, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { AgentRunResult } from "./adapters/types.js";
 import type { Data } from "./db.js";
@@ -192,7 +192,14 @@ export function buildDeepseekHeadlessArgs(opts: {
   return args;
 }
 
-export function runDeepseekTurn(opts: {
+// The official headless profile disables these services. Only the host reads
+// credentials. This one-process overlay contains switches, never account data.
+const MANAGED_AUTH = ["credentials", "authorization", "deepseek-account"].map(
+  id => ({ id, disabled: false }),
+);
+
+export async function runDeepseekTurn(opts: {
+  useHarnessAuth?: boolean;
   endpoint: string;
   workspacePath?: string;
   prompt: string;
@@ -235,7 +242,7 @@ export function runDeepseekTurn(opts: {
   const idleMs = opts.idleTimeoutMs ?? opts.timeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const maxMs = opts.maxTimeoutMs ?? Math.max(idleMs, DEFAULT_MAX_TIMEOUT_MS);
 
-  return new Promise((resolvePromise) => {
+  const runHeadless = () => new Promise<AgentRunResult>((resolvePromise) => {
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -333,7 +340,7 @@ export function runDeepseekTurn(opts: {
         });
       }
       if (stderr.includes("MISSING_CREDENTIAL")) {
-        return finish({ok:false,reply,error:"DeepSeek Harness 缺少模型凭据，请在宿主的模型设置中检查授权。"});
+        return finish({ok:false,reply,error:"DeepSeek Harness 缺少模型凭据，请在 Relay 的 Agent 连接中检查 headless 授权。"});
       }
       const errDetail = stderr.trim().split("\n").slice(-5).join("\n");
       return finish({
@@ -350,4 +357,16 @@ export function runDeepseekTurn(opts: {
     child.stdin?.on("error", () => undefined);
     child.stdin?.end(combinedPrompt, "utf8");
   });
+
+  const overlay = opts.useHarnessAuth ? mkdtempSync(join(tmpdir(), "relay-dsh-")) : undefined;
+  try {
+    if (overlay) {
+      const file = join(overlay, "auth.yml");
+      writeFileSync(file, JSON.stringify(MANAGED_AUTH), { mode: 0o600, flag: "wx" });
+      args.splice(1, 0, "--patch", file);
+    }
+    return await runHeadless();
+  } finally {
+    if (overlay) rmSync(overlay, { recursive: true, force: true });
+  }
 }

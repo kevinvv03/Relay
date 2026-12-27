@@ -33,6 +33,7 @@ interface DirectThreadRow {
   agent_name?: string;
   agent_kind?: string;
   agent_endpoint?: string;
+  harness_auth?: number;
   agent_model?: string;
   agent_protocol?: string;
   agent_models_json?: string;
@@ -144,7 +145,7 @@ function queryThread(dataDir: string, id: string): DirectThreadRow | undefined {
                 t.last_message_at, t.created_at, t.updated_at,
                 a.name AS agent_name, a.kind AS agent_kind, a.endpoint AS agent_endpoint,
                 a.model AS agent_model, a.protocol AS agent_protocol,
-                a.models_json AS agent_models_json, a.status AS agent_status
+                a.models_json AS agent_models_json, a.status AS agent_status, a.harness_auth
          FROM direct_threads t
          LEFT JOIN agent_connections a ON a.id = t.agent_id
          WHERE t.id = ?`,
@@ -540,6 +541,7 @@ function startAssistantGeneration(
           .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content}`)
           .join("\n\n");
         const res = await runDeepseekTurn({
+          useHarnessAuth: kind === "deepseek_desktop" && thread.harness_auth === 1,
           endpoint:
             thread.agent_endpoint ||
             (kind === "deepseek_desktop" ? "/Applications/DeepSeek Harness.app" : "dsh"),

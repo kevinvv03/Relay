@@ -277,6 +277,9 @@ export function ensureSchema(db: DatabaseSync): void {
     WHERE status='available' AND kind IN ('zcode_cli','zcode_desktop','deepseek_cli','deepseek_desktop')
     AND detail LIKE '%未验证登录状态%'`);
   const agentCols = getTableColumns(db, "agent_connections");
+  if (!agentCols.has("harness_auth")) {
+    db.exec("ALTER TABLE agent_connections ADD COLUMN harness_auth INTEGER NOT NULL DEFAULT 0");
+  }
   if (!agentCols.has("protocol")) {
     db.exec(
       "ALTER TABLE agent_connections ADD COLUMN protocol TEXT NOT NULL DEFAULT 'openai_chat'",

@@ -73,8 +73,8 @@ function isRegularFile(filePath: string): boolean {
 export function zcodeModelHint(endpoint: string) {
   const desktop = /\.app(?:\/Contents\/Resources\/glm\/zcode\.cjs)?\/?$/.test(endpoint.trim());
   return desktop
-    ? "请打开 ZCode 的模型设置，添加并选择可用模型"
-    : "请在 ZCode 终端使用 /model 选择模型";
+    ? "内置 CLI 未选模型。请在 ZCode 的「设置 → 模型设置」添加服务商，选择默认模型后重试"
+    : "CLI 未选模型。请在 ZCode 终端使用 /model 选择模型后重试";
 }
 
 export function extractZcodeSessionId(output: string): string {

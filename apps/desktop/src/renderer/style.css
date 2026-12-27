@@ -2798,6 +2798,19 @@ dialog.modal::backdrop {
   grid-column: 1 / -1;
   overflow-wrap: anywhere;
 }
+.connection-help {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.connection-help a { color: var(--accent-ink); }
+.connection-help label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--text-primary);
+  margin-bottom: 4px;
+}
+.connection-help input { width: auto; accent-color: var(--accent); }
 .host-setup .actions { flex-wrap: wrap; justify-content: flex-start; }
 .detect-row.is-missing {
   opacity: 0.72;

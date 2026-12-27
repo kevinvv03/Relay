@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld("relay", {
   listAgents: () => ipcRenderer.invoke("relay", "agent.list", {}),
   saveAgent: (params: unknown) =>
     ipcRenderer.invoke("relay", "agent.save", params),
+  setHarnessAuth: (id: string, checkedAt: string, enabled: boolean) =>
+    ipcRenderer.invoke("relay", "agent.setHarnessAuth", { id, checkedAt, enabled }),
   removeAgent: (id: string) =>
     ipcRenderer.invoke("relay", "agent.remove", { id }),
   testAgent: (id: string) => ipcRenderer.invoke("relay", "agent.test", { id, verifyResponse: true }),

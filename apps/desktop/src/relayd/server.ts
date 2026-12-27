@@ -5,7 +5,7 @@ import { getGroup } from "./groups.js";
 import { chmodSync, existsSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
-import { agentDispatch } from "./agents.js";
+import { agentDispatch, setHarnessAuth } from "./agents.js";
 import { chatDispatch } from "./chat.js";
 import { ensureDataDir, type Data } from "./db.js";
 import { conversationDispatch } from "./conversations.js";
@@ -61,7 +61,11 @@ export async function dispatch(
   const startedAt = Date.now();
   try {
     let result: Data;
-    if (method === "agent.prepareAntigravity") {
+    if (method === "agent.setHarnessAuth") {
+      if (!reviewKey || params._reviewKey !== reviewKey)
+        throw new Error("仅限桌面端更改 Harness 授权");
+      result = setHarnessAuth(dataDir, params);
+    } else if (method === "agent.prepareAntigravity") {
       if (!reviewKey || params._reviewKey !== reviewKey)
         throw new Error("只允许桌面端准备 Sidecar");
       result = await checkAntigravityScope(dataDir, String(params.workspacePath ?? ""), params.checkOnly === true);
