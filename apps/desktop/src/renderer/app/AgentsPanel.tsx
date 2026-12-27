@@ -164,7 +164,7 @@ function AgentIcon({
     <span className="agent-icon-fallback">
       {kind === "openai_compat" ? (
         <Globe size={16} />
-      ) : kind === "codex_cli" ||
+      ) : kind === "codex_cli" || kind === "claude_cli" ||
         kind === "antigravity_cli" ||
         kind === "zcode_cli" ||
         kind === "deepseek_cli" ? (
@@ -481,6 +481,7 @@ export function AgentsPanel({
                       "~/.codex/app-server-control/app-server-control.sock",
                     );
                   else if (next === "codex_cli") setEndpoint("codex");
+                  else if (next === "claude_cli" || next === "claude_desktop") setEndpoint("claude");
                   else if (next === "antigravity_desktop")
                     setEndpoint("/Applications/Antigravity.app");
                   else if (next === "antigravity_cli") setEndpoint("agy");
@@ -496,6 +497,8 @@ export function AgentsPanel({
                 <option value="openai_compat">API Key / 自定义 API</option>
                 <option value="codex_desktop">Codex</option>
                 <option value="codex_cli">Codex CLI</option>
+                <option value="claude_desktop">{agentKindLabels.claude_desktop}</option>
+                <option value="claude_cli">{agentKindLabels.claude_cli}</option>
                 <option value="antigravity_desktop">Antigravity</option>
                 <option value="antigravity_cli">Antigravity CLI</option>
                 <option value="zcode_desktop">ZCode</option>
@@ -557,9 +560,13 @@ export function AgentsPanel({
               aria-invalid={invalidAddress}
               aria-describedby={invalidAddress ? "provider-address-hint" : undefined}
               value={endpoint}
-              placeholder="https://api.deepseek.com/v1"
+              placeholder={kind.startsWith("claude_") ? "claude" : "https://api.deepseek.com/v1"}
               onChange={(e) => { resetProvider(); setEndpoint(e.target.value); }}
             />
+            {kind.startsWith("claude_") && <small>
+              使用已登录的 Claude Code。只读角色仅查看消息和提供的差异，写角色限用项目文件工具。
+              {kind === "claude_desktop" && "需安装 Claude.app。普通对话可转至桌面 Code 标签页继续。"}
+            </small>}
             {invalidAddress && <small id="provider-address-hint" role="alert">
               请输入完整地址，例如 https://example.com/v1 或 http://localhost:11434
             </small>}
@@ -675,7 +682,7 @@ export function AgentsPanel({
               const modelCount = agent.models?.length ?? (agent.model ? 1 : 0);
               const isApi = agent.kind === "openai_compat";
               const isAvailable = agent.status === "available";
-              const responseTest = ["zcode_cli", "zcode_desktop", "deepseek_cli", "deepseek_desktop"].includes(agent.kind);
+              const responseTest = agent.kind.startsWith("claude_") || ["zcode_cli", "zcode_desktop", "deepseek_cli", "deepseek_desktop"].includes(agent.kind);
               const statusText =
                 agent.status === "detected" ? "已检测到" :
                 agent.status === "available"
@@ -781,7 +788,7 @@ export function AgentsPanel({
                 />
                 <div className="detect-info">
                   <b>{displayName}</b>
-                  {shortDetail && <small>{canConfigure(item)
+                  {shortDetail && <small>{canConfigure(item) || item.kind.startsWith("claude_")
                     ? item.detail : unverified ? "已找到程序，添加后可验证对话" : shortDetail}</small>}
                 </div>
               </div>

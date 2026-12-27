@@ -1,3 +1,4 @@
+import { ClaudeHandoff } from "./ClaudeHandoff";
 import { SendButton } from "./SendButton";
 import { useDraft } from "./drafts";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -67,6 +68,7 @@ export function DirectChat({
 }) {
   const [messages, setMessages] = useState<DirectMessage[]>([]);
   const [streaming, setStreaming] = useState(false);
+  const [canOpenClaude, setCanOpenClaude] = useState(false);
   const { draft, snapshot } = useDraft(`direct:${thread.id}`);
   const { input, images } = snapshot;
   const setInput = draft.setter("input");
@@ -103,6 +105,7 @@ export function DirectChat({
       const state = await window.relay.directState(thread.id);
       setMessages(state.messages);
       setStreaming(state.streaming);
+      setCanOpenClaude(state.canOpenClaude === true);
       onThreadUpdated(state.thread);
     } catch {
       /* ignore transient poll failure */
@@ -111,6 +114,7 @@ export function DirectChat({
 
   useEffect(() => {
     setMessages([]);
+    setCanOpenClaude(false);
     setStreaming(false);
     nearBottomRef.current = true;
     void refresh();
@@ -251,6 +255,9 @@ export function DirectChat({
               <span className="gc-member-count">{thread.agentName}</span>
             </div>
           </div>
+          {thread.agentKind === "claude_desktop" && canOpenClaude && (
+            <ClaudeHandoff kind="direct" id={thread.id} disabled={streaming || sending} onDone={() => void refresh()} />
+          )}
         </header>
 
         <div className="chat-canvas-wrap">

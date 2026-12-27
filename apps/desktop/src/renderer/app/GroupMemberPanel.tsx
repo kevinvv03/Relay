@@ -1,3 +1,4 @@
+import { ClaudeHandoff } from "./ClaudeHandoff";
 import { memberLabel } from "./memberLabel";
 import { AtSign, PanelRightClose, Pencil, Plus } from "lucide-react";
 import { AttachmentCard } from "./AttachmentCard";
@@ -139,6 +140,9 @@ export function GroupMemberPanel({
                         </>
                       )}
                     </dl>
+                    {m.agentKind === "claude_desktop" && m.sessionId && (
+                      <ClaudeHandoff kind="group" id={group.id} member={m.id} disabled={isRunning} />
+                    )}
                     <div className="rp-detail-actions">
                       <button
                         type="button"

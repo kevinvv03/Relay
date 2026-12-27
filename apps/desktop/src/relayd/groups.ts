@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { assertBindable, assertIdle, assertOpen, forgetOwner, recordCreatedThread } from "./conversationStore.js";
+import { isClaude } from "./nativeClaude.js";
 import { iconForKind } from "./agents.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import {
@@ -36,7 +37,7 @@ function normalizeWorkspacePath(raw: unknown): string {
   return resolved;
 }
 
-function validateMembers(db: DatabaseSync, rawMembers: unknown): ValidatedMember[] {
+function validateMembers(db: DatabaseSync, rawMembers: unknown, groupId?: string): ValidatedMember[] {
   if (!Array.isArray(rawMembers) || rawMembers.length === 0) {
     throw new Error("请至少添加一名 AI 成员");
   }
@@ -66,8 +67,8 @@ function validateMembers(db: DatabaseSync, rawMembers: unknown): ValidatedMember
       throw new Error(`成员「${displayName}」未绑定 Agent 连接`);
     }
     const agentRow = db
-      .prepare("SELECT id FROM agent_connections WHERE id = ?")
-      .get(agentId) as { id: string } | undefined;
+      .prepare("SELECT id, kind FROM agent_connections WHERE id = ?")
+      .get(agentId) as { id: string; kind: string } | undefined;
     if (!agentRow) {
       throw new Error(`成员「${displayName}」绑定的 Agent 不存在`);
     }
@@ -92,7 +93,14 @@ function validateMembers(db: DatabaseSync, rawMembers: unknown): ValidatedMember
     }
     const id =
       String(item.id ?? "").trim() || randomUUID().replaceAll("-", "");
-    assertBindable(String(item.sessionId ?? "").trim());
+    // Only the adapter can start a Claude session. A group edit may retain an
+    // existing binding, never supply a path, a foreign UUID or a detached ID.
+    const sessionId = String(item.sessionId ?? "").trim();
+    const binding = isClaude(agentRow.kind)
+      ? db.prepare("SELECT session_id FROM group_members WHERE group_id=? AND id=? AND agent_id=?")
+        .get(groupId ?? "", id, agentId)?.session_id
+      : sessionId;
+    assertBindable(sessionId);
     validated.push({
       id,
       displayName,
@@ -100,7 +108,7 @@ function validateMembers(db: DatabaseSync, rawMembers: unknown): ValidatedMember
       agentId,
       promptMode,
       promptText,
-      sessionId: String(item.sessionId ?? "").trim(),
+      sessionId: binding === sessionId ? sessionId : "",
       sortOrder: idx,
     });
   }
@@ -305,7 +313,7 @@ export function updateGroup(dataDir: string, params: Data): Data {
     if (expectedRev !== undefined && row.revision !== expectedRev) {
       throw new Error("群聊已更新，请刷新后重试");
     }
-    const members = validateMembers(db, params.members);
+    const members = validateMembers(db, params.members, groupId);
     db.prepare(
       `UPDATE groups
        SET name = ?, workspace_path = ?, description = ?, revision = revision + 1

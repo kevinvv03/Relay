@@ -1095,7 +1095,7 @@ export function GroupChat({
           aria-hidden={!showRightPanel}
         >
           <GroupMemberPanel
-            group={group}
+            group={liveGroup.id === group.id && liveGroup.revision === group.revision ? liveGroup : group}
             activeRun={activeRun}
             artifacts={allArtifacts}
             selectedMember={selectedMember}

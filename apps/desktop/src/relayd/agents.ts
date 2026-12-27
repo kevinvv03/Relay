@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAgentManifest } from "./adapters/manifests.js";
+import { claudeApp, inspectClaude, isClaude, verifyClaude } from "./nativeClaude.js";
 import { checkAgentCompatibility } from "./compatibility.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { logInfo } from "./logger.js";
@@ -44,6 +45,8 @@ const responseTests = new Set(["zcode_cli", "zcode_desktop", "deepseek_cli", "de
 const VALID_KINDS = new Set([
   "codex_desktop",
   "codex_cli",
+  "claude_cli",
+  "claude_desktop",
   "antigravity_desktop",
   "antigravity_cli",
   "zcode_desktop",
@@ -144,6 +147,10 @@ function extractAppIconDataUrl(appPath: string): string {
 }
 
 export function iconForKind(kind: string): string {
+  if (isClaude(kind)) {
+    const app = claudeApp();
+    return app ? extractAppIconDataUrl(app) : "";
+  }
   const candidates =
     kind === "codex_desktop" || kind === "codex_cli"
       ? [
@@ -221,6 +228,13 @@ export async function detectLocalAgents(dataDir: string): Promise<Data[]> {
     : { status: "unavailable", detail: "未在 PATH 找到 dsh" };
 
   return [
+    ...(["claude_desktop", "claude_cli"] as const).map(kind => {
+      const manifest = getAgentManifest(kind);
+      const probe = inspectClaude(kind);
+      return { kind, ...probe, name: manifest.label, model: "", mode: manifest.mode,
+        capabilities: manifest.capabilities, iconDataUrl: iconForKind(kind),
+        compatibility: checkAgentCompatibility(kind, probe.detail) };
+    }),
     {
       kind: "codex_desktop",
       mode: "native",
@@ -435,6 +449,8 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
     const normalized = normalizeProviderBaseUrl(endpoint, protocol);
     endpoint = normalized.locked ? `${normalized.baseUrl}#` : normalized.baseUrl;
     if (!model) throw new Error("请填写至少一个模型名称");
+  } else if (isClaude(kind)) {
+    ({ endpoint, status, detail } = inspectClaude(kind, endpoint || "claude"));
   } else if (kind === "codex_desktop") {
     const info = await inspectCodexDesktop(endpoint || defaultCodexSocket());
     endpoint = String(info.endpoint);
@@ -517,6 +533,9 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
       db.prepare(`UPDATE groups SET revision = revision + 1 WHERE id IN
         (SELECT group_id FROM group_members WHERE agent_id = ?)`).run(id);
       db.prepare("UPDATE group_members SET session_id = '' WHERE agent_id = ?").run(id);
+      if (isClaude(kind) || isClaude(String(existing.kind))) {
+        db.prepare("DELETE FROM direct_bindings WHERE id IN (SELECT id FROM direct_threads WHERE agent_id=?)").run(id);
+      }
     }
     db.prepare(
       `INSERT INTO agent_connections
@@ -634,7 +653,11 @@ export async function testAgent(dataDir: string, params: Data): Promise<Data> {
   let modelsJson = row.models_json ?? "[]";
   let steps: Array<{ name: string; ok: boolean; detail: string }> | undefined;
 
-  if (row.kind === "codex_desktop") {
+  if (isClaude(row.kind)) {
+    ({ status, detail } = inspectClaude(row.kind, row.endpoint));
+    if (status === "detected" && params.verifyResponse === true)
+      ({ status, detail } = await verifyClaude(row.kind, row.endpoint, row.model));
+  } else if (row.kind === "codex_desktop") {
     const info = await inspectCodexDesktop(row.endpoint);
     status = String(info.status);
     detail = String(info.detail);
