@@ -61,9 +61,14 @@ export function selectionFor(dataDir: string, uri: string) {
 // A fresh conversation has no session owner to check against an earlier
 // turn. Replay only while the same verifiable private grant is selected.
 export function privateHistoryGrant(dataDir: string) {
+  return projectHistoryGrant(dataDir, "");
+}
+
+export function projectHistoryGrant(dataDir: string, workspace: string) {
   if (process.env.ANTIGRAVITY_LS_ADDRESS?.trim()) return;
-  const id = selectionFor(dataDir, "") ?? basename(sidecarPath(dataDir, ""));
-  if (registration(id)?.uri !== "") return;
+  const uri = workspaceUri(workspace);
+  const id = selectionFor(dataDir, uri) ?? basename(sidecarPath(dataDir, workspace));
+  if (registration(id)?.uri !== uri) return;
   const key = activation(id).key;
   if (key) return createHash("sha256").update(key).digest("hex");
 }

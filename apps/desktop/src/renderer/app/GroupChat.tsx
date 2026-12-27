@@ -531,7 +531,7 @@ export function GroupChat({
           <div className="gc-head-right no-drag">
             <GroupMemoryButton
               key={group.id + ":" + group.revision} groupId={group.id} sending={sending}
-              fresh={Boolean(fresh)} onFresh={setFresh}
+              fresh={Boolean(fresh)} onFresh={setFresh} onDisconnect={()=>void refresh()}
               onSelect={(item, slides) => {
                 setDelivery(item);
                 if (slides) {
@@ -1096,7 +1096,7 @@ export function GroupChat({
 
         {(fresh || delivery) && <div className="group-context-options">
           {fresh && <button type="button" onClick={()=>setFresh(false)} disabled={sending}
-            aria-label="恢复本轮历史和群决策">本轮不用历史与群决策 <X size={13}/></button>}
+            aria-label="恢复本轮历史和群决策">本轮跳过历史、决策和约束 <X size={13}/></button>}
           {delivery && <button type="button" onClick={()=>setDelivery(undefined)} disabled={sending}
             aria-label="移除交付原件" title={delivery.label}>
             <span>引用原件 · {delivery.label}</span><X size={13}/>

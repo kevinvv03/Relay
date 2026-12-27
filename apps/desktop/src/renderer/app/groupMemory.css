@@ -24,7 +24,10 @@
 .group-memory label { display: flex; gap: 6px; align-items: center; }
 .group-memory input[type="checkbox"] { width: 16px; height: 16px; flex: none; accent-color: var(--accent); }
 .group-memory .row span { white-space: pre-wrap; min-width: 0; }
-.group-memory .row input { min-width: 0; }
+.group-memory summary { cursor: pointer; }
+.group-memory details p { margin-top: 6px; }
+.group-memory form textarea { width: 100%; resize: vertical; }
+.group-memory form .row { justify-content: space-between; margin-top: 6px; }
 
 .group-context-options {
   flex: none;

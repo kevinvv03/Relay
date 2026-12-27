@@ -21,7 +21,7 @@ import {
   verifyProject,
   waitForPrivate,
 } from "./antigravityAuto.js";
-import { privateHistoryGrant } from "./antigravityConnections.js";
+import { privateHistoryGrant, projectHistoryGrant } from "./antigravityConnections.js";
 import { readActivation, setEnabled } from "./antigravityConfig.js";
 import { prepareSidecar, serveSidecar, sidecarPath, workspaceUri } from "./antigravitySidecar.js";
 import { checkAntigravityScope } from "./nativeAntigravity.js";
@@ -97,15 +97,21 @@ describe("Desktop consent for Antigravity", () => {
     await start(project);
     await first;
     const before = readFileSync(config, "utf8");
+    const active = projectHistoryGrant(dir, project);
+    expect(active).toBeTruthy();
+    expect(active).not.toBe(privateHistoryGrant(dir));
+    expect(projectHistoryGrant(dir, denied)).toBeUndefined();
     await grant(project);
     const alias = join(home, "alias");
     symlinkSync(project, alias);
     await grant(alias);
+    expect(projectHistoryGrant(dir, alias)).toBe(active);
     expect(readFileSync(config, "utf8")).toBe(before);
     expect(Object.keys(JSON.parse(before).sidecars).sort()).toEqual([id(""), id(project)].sort());
     expect(model).not.toHaveBeenCalled();
     disconnectAntigravity(dir);
     expect(automatic(dir)).toBe(false);
+    expect(projectHistoryGrant(dir, project)).toBeUndefined();
     for (const scope of ["", project]) expect(readActivation(id(scope)).state).toBe("disabled");
     await expect(grant(project)).rejects.toThrow("停用");
   });
