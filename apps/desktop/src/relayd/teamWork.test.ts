@@ -369,6 +369,25 @@ it("requires a fresh plan after the acting leader's global instructions change",
   } finally { release(); f.close(); }
 });
 
+it("keeps a named developer read-only when leading a project team", async () => {
+  const dir = mkdtempSync(join(tmpdir(),"relay-acting-lead-"));
+  const f = await fixture(async index => [
+    {summary:"Plan",delegations:[{memberId:"Research",task:"Write an invitation"}]},
+    {result:"Welcome"}, oneApproval,
+  ][index-1],dir);
+  try {
+    f.send("/分工 @Design coordinate the invitation");
+    await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+    for (const request of [f.requests[0],f.requests[2]]) {
+      const {prompt,cwd,sandbox} = JSON.parse(request);
+      expect(sandbox).toBe("read-only");
+      expect(cwd).toContain("relay-team-turn-");
+      expect(prompt).toContain("本轮兼任团队负责人");
+      expect(prompt).toContain("可用于承接任务的项目工具：[]。允许承接指定文件写入：否");
+    }
+  } finally { f.close(); rmSync(dir,{recursive:true,force:true}); }
+});
+
 it("never treats an API with the developer role as a local tool runner", async () => {
   const dir = mkdtempSync(join(tmpdir(),"relay-no-tools-"));
   const f = await fixture(async () => ({summary:"Write",delegations:[

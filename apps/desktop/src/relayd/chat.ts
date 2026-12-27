@@ -1678,6 +1678,10 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
   }
   const leader = roster.get(String(opts.targets[0]?.id));
   if (!leader) throw Error("负责人连接不可用或无法隔离只读任务，请检查连接和附件支持");
+  // An acting lead keeps their role instructions but cannot claim project
+  // work. Advertise the same read-only scope as the actual execution turn.
+  leader.tools = [];
+  leader.writable = false;
   const specialists = [...roster.values()].filter(m => m !== leader);
   if (!specialists.length) throw Error("没有能独立认领的成员，请检查其他成员的连接和只读能力");
   const limit = Number(getRun(dataDir, runId)?.maxRounds);
