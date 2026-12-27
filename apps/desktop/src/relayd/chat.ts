@@ -25,6 +25,7 @@ import {
   resolveCodexSocket,
   runCodexDesktopTurn,
 } from "./nativeCodex.js";
+import { isClaude, runClaudeTurn } from "./nativeClaude.js";
 import { runDeepseekTurn } from "./nativeDeepseek.js";
 import { runZcodeTurn } from "./nativeZcode.js";
 import {
@@ -1078,8 +1079,8 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
   // Never substitute a project grant or a bound developer conversation.
   const privateOpinion = point.discussion && opts.ephemeral && !opts.workspacePath &&
     kind === "antigravity_desktop" && !point.remoteReadOnly;
-  if (opts.readOnly && !privateOpinion && !["codex_desktop","codex_cli","openai_compat"].includes(kind)) {
-    return {ok:false,reply:"",error:"该连接无法保证只读隔离，请使用 Codex 或 API 连接"};
+  if (opts.readOnly && !privateOpinion && !isClaude(kind) && !["codex_desktop","codex_cli","openai_compat"].includes(kind)) {
+    return {ok:false,reply:"",error:"该连接无法保证只读隔离，请使用 Codex、Claude Code 或 API 连接"};
   }
   if (opts.images?.length && !["codex_desktop", "openai_compat"].includes(kind)) {
     return {ok:false, reply:"", error:"此连接无法接收图片，请切换到 Codex 原生或多模态 API"};
@@ -1118,6 +1119,22 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
     else logWarn("agent.execute.finish", payload, opts.dataDir);
     return res;
   };
+  if (isClaude(kind)) {
+    const write = !opts.readOnly && Boolean(opts.workspacePath);
+    const cwd = write ? opts.workspacePath : join(opts.dataDir, "claude-sandbox");
+    if (!write) mkdirSync(cwd, { recursive: true, mode: 0o700 });
+    const sessionId = opts.ephemeral ? "" : String(opts.member.sessionId ?? "");
+    const result = await runClaudeTurn({
+      kind, endpoint: String(agent.endpoint), model: String(agent.model ?? ""),
+      workspacePath: cwd, write, sessionId, ephemeral: opts.ephemeral,
+      prompt: opts.prompt, systemPrompt: opts.systemPrompt, signal: opts.ctx.controller.signal,
+    });
+    if (!opts.ephemeral && !sessionId && result.ok && result.sessionId && !opts.ctx.controller.signal.aborted) {
+      updateMemberSession(opts.dataDir, String(opts.member.id), result.sessionId, point.revision);
+      opts.member.sessionId = result.sessionId;
+    }
+    return { ...recordFinish(result), unconfirmed: result.unconfirmed };
+  }
   if (kind === "codex_desktop") {
     const sock = resolveCodexSocket(String(agent.endpoint));
     if (!sock) {

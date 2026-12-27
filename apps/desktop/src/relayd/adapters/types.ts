@@ -1,6 +1,8 @@
 export type AgentKind =
   | "codex_desktop"
   | "codex_cli"
+  | "claude_cli"
+  | "claude_desktop"
   | "antigravity_desktop"
   | "antigravity_cli"
   | "zcode_desktop"

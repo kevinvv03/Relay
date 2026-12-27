@@ -46,6 +46,8 @@ export type Task = Row &
 export type AgentKind =
   | "codex_desktop"
   | "codex_cli"
+  | "claude_cli"
+  | "claude_desktop"
   | "antigravity_desktop"
   | "antigravity_cli"
   | "zcode_desktop"
@@ -95,6 +97,8 @@ export type RoleAccessMode = "read_only" | "workspace_write";
 export const agentKindLabels: Record<AgentKind, string> = {
   codex_desktop: "Codex",
   codex_cli: "Codex CLI",
+  claude_cli: "Claude Code CLI",
+  claude_desktop: "Claude 桌面应用（通过 Claude Code）",
   antigravity_desktop: "Antigravity",
   antigravity_cli: "Antigravity CLI",
   zcode_desktop: "ZCode",
@@ -389,6 +393,8 @@ declare global {
       }): Promise<{ agent: AgentConnection }>;
       removeAgent(id: string): Promise<{ removed: boolean; id: string }>;
       testAgent(id: string): Promise<{ agent: AgentConnection }>;
+      openClaude(params: { kind: "group" | "direct"; id: string; member?: string }):
+        Promise<{ manual: boolean; session?: string }>;
       startCodexDaemon(): Promise<{
         probe: {
           status: AgentStatus;
@@ -501,6 +507,7 @@ declare global {
       removeDirectThread(id: string): Promise<{ removed: boolean; id: string }>;
       clearDirectThread(id: string): Promise<{ cleared: boolean; id: string }>;
       directState(threadId: string): Promise<{
+        canOpenClaude?: boolean;
         thread: DirectThread;
         messages: DirectMessage[];
         streaming: boolean;

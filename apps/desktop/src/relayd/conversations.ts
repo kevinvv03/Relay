@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
+import { join } from "node:path";
+import { isClaude, openClaudeDesktop } from "./nativeClaude.js";
 import type { DatabaseSync } from "node:sqlite";
-import { assertIdle, lockConversation, lockThreads, type Owner } from "./conversationStore.js";
+import { assertIdle, assertOpen, lockConversation, lockThreads, type Owner } from "./conversationStore.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { clearDirectThread, removeDirectThread, updateDirectThread } from "./direct.js";
-import { removeGroup } from "./groups.js";
+import { loadGroupFromDb, removeGroup } from "./groups.js";
 import { CodexWsClient, resolveCodexSocket } from "./nativeCodex.js";
 
 const methods = {archive:"thread/archive", restore:"thread/unarchive", delete:"thread/delete"};
@@ -144,6 +146,41 @@ function updateLocal(dir:string, spec:ReturnType<typeof request>, value:unknown)
 }
 
 export async function conversationDispatch(dir:string, method:string, params:Data):Promise<Data> {
+  if (method === "conversation.openClaude") {
+    const { kind } = params;
+    if (kind !== "direct" && kind !== "group") throw Error("请选择会话");
+    const owner: Owner = { kind, id: validText(params.id, 128).trim() };
+    const member = kind === "group" ? validText(params.member, 128) : "";
+    assertOpen(dir, kind, owner.id);
+    const release = lockConversation(dir, owner);
+    try {
+      const { endpoint, session, cwd } = withDb(dir, db => {
+        assertIdle(db, owner);
+        const b = bindings(db, owner).find(item => item.member === member);
+        if (!b || !isClaude(b.kind) || !b.session || b.binding_endpoint !== b.endpoint)
+          throw Error("请先完成一次 Claude 普通对话");
+        let cwd = join(dir, "direct-sandbox", owner.id);
+        if (kind === "group") {
+          const group = loadGroupFromDb(db, owner.id);
+          const role = (group.members as Data[]).find(m => m.id === member);
+          cwd = role?.roleAccessMode === "workspace_write" && group.workspacePath
+            ? String(group.workspacePath) : join(dir, "claude-sandbox");
+        }
+        return { endpoint: b.endpoint, session: b.session, cwd };
+      });
+      const result = await openClaudeDesktop(endpoint, session, cwd);
+      // Desktop can now write to this session independently. Never resume it automatically.
+      withTx(dir, db => {
+        if (kind === "direct") db.prepare("DELETE FROM direct_bindings WHERE id=? AND session=?")
+          .run(owner.id, session);
+        else db.prepare("UPDATE group_members SET session_id='' WHERE group_id=? AND id=? AND session_id=?")
+          .run(owner.id, member, session);
+      });
+      return result;
+    } finally {
+      release();
+    }
+  }
   if (method === "conversation.archived") {
     return {items:withDb(dir,db=>db.prepare(`SELECT c.kind, c.owner AS id, c.archived_at AS archivedAt,
       COALESCE(g.name,d.title) AS title FROM conversation_archives c

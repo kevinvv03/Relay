@@ -6,6 +6,7 @@ import { iconForKind } from "./agents.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { logError, logInfo } from "./logger.js";
 import { runAntigravityDesktopTurn } from "./nativeAntigravity.js";
+import { isClaude, runClaudeTurn } from "./nativeClaude.js";
 import { runCodexDesktopTurn } from "./nativeCodex.js";
 import { runDeepseekTurn } from "./nativeDeepseek.js";
 import { runZcodeTurn } from "./nativeZcode.js";
@@ -291,6 +292,9 @@ export function getDirectState(dataDir: string, threadId: string): Data {
   ) as unknown as DirectMessageRow[];
   return {
     thread: rowToThread(thread),
+    canOpenClaude: thread.agent_kind === "claude_desktop" && withDb(dataDir, db => Boolean(
+      db.prepare("SELECT 1 FROM direct_bindings WHERE id=? AND endpoint=?").get(threadId, thread.agent_endpoint ?? ""),
+    )),
     messages: messages.map(rowToMessage),
     streaming: activeDirectControllers.has(threadId),
   };
@@ -457,6 +461,24 @@ function startAssistantGeneration(
         reply = res.reply;
         reasoning = res.reasoning ?? "";
         error = res.error;
+      } else if (isClaude(kind)) {
+        const endpoint = thread.agent_endpoint ?? "";
+        const bound = withDb(dataDir, db => db.prepare("SELECT session FROM direct_bindings WHERE id=? AND endpoint=?")
+          .get(threadId, endpoint)) as { session: string } | undefined;
+        const cwd = join(dataDir, "direct-sandbox", threadId);
+        mkdirSync(cwd, { recursive: true, mode: 0o700 });
+        const result = await runClaudeTurn({
+          kind, endpoint, model, sessionId: bound?.session, workspacePath: cwd,
+          prompt: bound || messages.filter(m => m.role === "user").length === 1 ? last?.content ?? "" : history,
+          systemPrompt: thread.system_prompt, signal: controller.signal,
+        });
+        if (!bound && result.ok && result.sessionId && !controller.signal.aborted) {
+          const session = result.sessionId;
+          withTx(dataDir, db => db.prepare(`INSERT OR REPLACE INTO direct_bindings
+            SELECT t.id, ?, a.endpoint FROM direct_threads t JOIN agent_connections a ON a.id=t.agent_id
+            WHERE t.id=? AND a.kind=? AND a.endpoint=?`).run(session, threadId, kind, endpoint));
+        }
+        ({ ok, reply, error } = result);
       } else if (kind === "codex_desktop") {
         const endpoint = thread.agent_endpoint || "";
         const bound = withDb(dataDir, db=>db.prepare("SELECT session FROM direct_bindings WHERE id=? AND endpoint=?")

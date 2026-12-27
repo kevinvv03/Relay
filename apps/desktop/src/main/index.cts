@@ -57,6 +57,7 @@ const allowed = new Set([
   "conversation.preview",
   "conversation.change",
   "conversation.archived",
+  "conversation.openClaude",
   "direct.list",
   "direct.create",
   "direct.update",

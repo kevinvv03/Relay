@@ -4,6 +4,11 @@ import type {
   McpServerSpec,
 } from "./types.js";
 
+const claudeCapabilities = {
+  streaming: false, resume: true, cancel: true, readOnlySandbox: true,
+  ephemeralReview: true, mcp: false, acp: false,
+};
+
 /**
  * Declarative adapter capability manifests (aligned with harness-mix & Phasor).
  * Relay never fabricates capabilities not declared here or confirmed at handshake.
@@ -38,6 +43,20 @@ export const AGENT_MANIFESTS: Record<AgentKind, AgentAdapterManifest> = {
       mcp: true,
       acp: false,
     },
+  },
+  claude_cli: {
+    kind: "claude_cli",
+    label: "Claude Code CLI",
+    mode: "cli",
+    protocol: "claude-code-print-json",
+    capabilities: claudeCapabilities,
+  },
+  claude_desktop: {
+    kind: "claude_desktop",
+    label: "Claude 桌面应用（通过 Claude Code）",
+    mode: "native",
+    protocol: "claude-code-print-json-desktop-handoff",
+    capabilities: claudeCapabilities,
   },
   antigravity_desktop: {
     kind: "antigravity_desktop",
