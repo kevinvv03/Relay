@@ -1,0 +1,215 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { abortAllActiveRuns, chatDispatch, ensureChatTables, recoverStaleRuns } from "./chat.js";
+import { closeDatabase, openDatabase, type Data } from "./db.js";
+import { createGroup } from "./groups.js";
+import * as codex from "./nativeCodex.js";
+
+const dirs: string[] = [];
+afterEach(() => {
+  abortAllActiveRuns();
+  vi.restoreAllMocks();
+  for (const dir of dirs.splice(0)) {
+    closeDatabase(dir);
+    rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+const job = {memberId:"Writer",task:"撰写通知"};
+const plan = {summary:"先撰写通知",delegations:[job]};
+const approval = {decision:"approve",summary:"通知内容已包含活动时间和地址",revisions:[],
+  checks:[{task:1,evidence:"活动日程和地点齐全"}]};
+function fixture(options: {hold?:string; write?:boolean; parallel?:boolean} = {}) {
+  const dir = mkdtempSync(join(tmpdir(),"relay-team-recovery-"));
+  dirs.push(dir);
+  const workspace = join(dir,"project");
+  mkdirSync(workspace);
+  const db = openDatabase(dir);
+  ensureChatTables(db);
+  db.prepare("INSERT INTO agent_connections (id,name,kind,endpoint,model,status,detail,checked_at,created_at) VALUES ('c','API','codex_desktop','fixture','','available','','','')").run();
+  const group = createGroup(dir,{name:"Test",workspacePath:options.write ? workspace : "",
+    members:["Lead","Writer","Editor"].map(displayName=>({displayName,agentId:"c",role:displayName==="Writer" ? "developer":"general"}))});
+  const call = (method:string,params:Data={}) => chatDispatch(dir,"chat."+method,{groupId:group.id,...params});
+  const send = (params:Data={}) => call("send",{mode:"team",content:"/分工 @Lead 整理活动通知",...params}).run as Data;
+  const state = () => call("state").activeRun as Data;
+  const messages = () => call("state").messages as Data[];
+  const point = () => JSON.parse(String(db.prepare("SELECT payload FROM run_checkpoints").get()?.payload));
+  let release!: () => void;
+  const hold = new Promise<void>(resolve=>{release=resolve;});
+  const file = join(workspace,"notice.md");
+  vi.spyOn(codex,"resolveCodexSocket").mockReturnValue("fixture");
+  const host = vi.spyOn(codex,"runCodexDesktopTurn").mockImplementation(async opts=>{
+    const {prompt} = opts;
+    if (!opts.readOnly) writeFileSync(file,"活动通知");
+    if (options.hold && prompt.includes(options.hold)) await hold;
+    const response = prompt.includes("【团队规划】") ?
+      (options.parallel ? {...plan,delegations:[job,{...job,memberId:"Editor",task:"核对日期"}]} :
+        options.write ? {...plan,delegations:[{...job,files:["notice.md"]}]} : plan) :
+      prompt.includes("【任务认领】") ? {claimed:true,reason:"可独立完成通知"} :
+      prompt.includes("【执行任务】") ? {result:"周一上午在社区中心举办"} :
+      options.parallel ? {...approval,checks:[...approval.checks,{task:2,evidence:"周一上午与日程一致"}]} : approval;
+    return {ok:true,reply:JSON.stringify(response),error:"",threadId:""};
+  });
+  const interrupt = async () => {
+    expect(abortAllActiveRuns()).toBe(1);
+    release();
+    await new Promise(resolve=>setImmediate(resolve));
+    closeDatabase(dir);
+  };
+  return {db,dir,send,state,call,messages,point,host,release,interrupt,file};
+}
+
+it("charges each dispatch, clamps parallel batches at budget and requires a desktop extension", async () => {
+  const f = fixture({parallel:true});
+  for (const teamCallLimit of [0,-1,3.5,121,"8",null]) expect(()=>f.send({teamCallLimit})).toThrow("上限");
+  expect(()=>f.send({teamCallLimit:8,_remoteWrite:true})).toThrow("桌面");
+  expect(()=>f.send({teamCallLimit:8,content:"/讨论 @Lead 议题"})).toThrow("分工");
+  const {id:runId} = f.send({teamCallLimit:2,commandId:"limits"});
+  await expect.poll(()=>f.state().state).toBe("paused");
+  expect(f.state().teamCalls).toMatchObject({used:2,limit:2,estimatedTotal:6,exhausted:true});
+  expect(f.host).toHaveBeenCalledTimes(2);
+  expect(()=>f.send({teamCallLimit:5,commandId:"limits"})).toThrow("标识");
+  expect(()=>f.call("resume",{runId})).toThrow("耗尽");
+  expect(()=>f.call("resume",{runId,teamCallLimit:2})).toThrow("高于");
+  expect(()=>f.call("resume",{runId,teamCallLimit:121})).toThrow("上限");
+  expect(()=>f.call("resume",{runId,teamCallLimit:6,_remoteWrite:true,epoch:f.state().controlEpoch})).toThrow("桌面");
+  expect(()=>f.call("accept",{runId})).toThrow();
+  f.call("resume",{runId,teamCallLimit:6});
+  await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+  expect(f.state().teamCalls).toMatchObject({used:6,limit:6,exhausted:false});
+  expect(f.host).toHaveBeenCalledTimes(6);
+  expect(f.point().teamCalls.inFlight).toEqual([]);
+  f.call("accept",{runId});
+});
+
+it("preserves spent budget and all completed work while retrying only an interrupted read after desktop consent", async () => {
+  const f = fixture({hold:"【执行任务】"});
+  const {id:runId} = f.send();
+  await expect.poll(()=>f.host.mock.calls.length).toBe(3);
+  expect(f.point().teamCalls.inFlight).toMatchObject([{readOnly:true}]);
+  await f.interrupt();
+  expect(recoverStaleRuns(f.dir)).toEqual({runsRecovered:1,messagesRecovered:1});
+  expect(recoverStaleRuns(f.dir).runsRecovered).toBe(0);
+  expect(f.state()).toMatchObject({state:"paused",teamCalls:{used:3,limit:48}});
+  expect(f.host).toHaveBeenCalledTimes(3);
+  expect(()=>f.call("resume",{runId,_remoteWrite:true,epoch:f.state().controlEpoch})).toThrow("桌面");
+  expect(()=>f.call("resume",{runId,teamCallLimit:120})).toThrow("耗尽");
+  f.call("resume",{runId});
+  await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+  expect(f.host).toHaveBeenCalledTimes(5);
+  expect(f.state().teamCalls).toMatchObject({used:5,limit:48});
+  expect((f.state().steps as Data[]).map(s=>[s.kind,s.status])).toEqual([
+    ["team_plan","succeeded"],["team_claim","succeeded"],["team_delegate","cancelled"],
+    ["team_delegate","succeeded"],["team_synthesize","succeeded"],
+  ]);
+});
+
+it.each([49,120,121])("upgrades a legacy checkpoint with %i previous calls without a hidden grant", async used => {
+  const f = fixture();
+  const {id:runId} = f.send({teamCallLimit:1});
+  await expect.poll(()=>f.state().state).toBe("paused");
+  // Restore a pre-budget checkpoint at the same completed plan boundary.
+  const point = f.point();
+  delete point.teamCalls;
+  point.team.step = used;
+  f.db.prepare("UPDATE run_checkpoints SET payload=?").run(JSON.stringify(point));
+  f.db.prepare("UPDATE group_runs SET current_step=?").run(used);
+  f.call("resume",{runId});
+  await expect.poll(()=>f.state().state).toBe(used > 120 ? "failed" : "paused");
+  expect(f.host).toHaveBeenCalledTimes(1);
+  if (used > 120) {
+    expect(f.messages().at(-1)?.error).toContain("已超过 120 次调用");
+    return;
+  }
+  expect(f.state().teamCalls).toMatchObject({limit:used,used,exhausted:true});
+  if (used === 120) {
+    expect(()=>f.call("resume",{runId,teamCallLimit:121})).toThrow("上限");
+    return;
+  }
+  f.call("resume",{runId,teamCallLimit:52});
+  await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+  expect(f.state().teamCalls).toMatchObject({used:52,limit:52});
+  expect(f.host).toHaveBeenCalledTimes(4);
+});
+
+it.each(["boundary","approval"])("offers a persisted %s after restart without duplicating calls", async stage => {
+  const boundary = stage === "boundary";
+  const f = fixture({hold:boundary ? "【任务认领】" : "【逐项复核】"});
+  const {id:runId} = f.send({teamCallLimit:4});
+  await expect.poll(()=>f.host.mock.calls.length).toBe(boundary ? 2 : 4);
+  f.call("pause",{runId});
+  f.release();
+  await expect.poll(()=>f.point().teamCalls.inFlight).toEqual([]);
+  expect(f.state().state).toBe("paused");
+  expect(f.messages().some(m=>String(m.content).includes("复核通过"))).toBe(false);
+  // Simulate a process stop between two committed stages.
+  f.db.prepare("UPDATE group_runs SET state='running' WHERE id=?").run(String(runId));
+  closeDatabase(f.dir);
+  expect(recoverStaleRuns(f.dir).runsRecovered).toBe(1);
+  expect(f.state().state).toBe("paused");
+  f.call("resume",{runId});
+  await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+  expect(f.host).toHaveBeenCalledTimes(4);
+  expect(f.messages().filter(m=>String(m.content).includes("复核通过"))).toHaveLength(1);
+  f.call("accept",{runId});
+});
+
+it("does not replay a completed sibling when another concurrent claim was interrupted", async () => {
+  const f = fixture({hold:"核对日期",parallel:true});
+  const {id:runId} = f.send();
+  await expect.poll(()=>f.point().team.pending.map((p:Data)=>p.phase)).toEqual(["work","claim"]);
+  await f.interrupt();
+  expect(recoverStaleRuns(f.dir).messagesRecovered).toBe(1);
+  f.call("resume",{runId});
+  await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+  expect(f.state().teamCalls).toMatchObject({used:7,limit:48});
+  const claims = f.host.mock.calls.map(([o])=>o.prompt).filter(p=>p.includes("【任务认领】"));
+  expect(claims.filter(p=>p.includes("撰写通知"))).toHaveLength(1);
+  expect(claims.filter(p=>p.includes("核对日期"))).toHaveLength(2);
+});
+
+it("never trusts a read reservation that no longer matches its step", async () => {
+  const f = fixture({hold:"【执行任务】"});
+  const {id:runId} = f.send();
+  await expect.poll(()=>f.host.mock.calls.length).toBe(3);
+  const point = f.point();
+  point.teamCalls.inFlight[0].stepId = "other";
+  f.db.prepare("UPDATE run_checkpoints SET payload=?").run(JSON.stringify(point));
+  await f.interrupt();
+  recoverStaleRuns(f.dir);
+  expect(f.state().state).toBe("stopped");
+  expect(()=>f.call("resume",{runId})).toThrow();
+  expect(f.host).toHaveBeenCalledTimes(3);
+});
+
+it("stops on a potentially partial file write even after its workspace lease clears", async () => {
+  const f = fixture({hold:"【执行任务】",write:true});
+  const {id:runId} = f.send();
+  await expect.poll(()=>f.host.mock.calls.length).toBe(3);
+  expect(f.point().teamCalls.inFlight).toMatchObject([{readOnly:false}]);
+  f.call("pause",{runId});
+  await f.interrupt();
+  expect(openDatabase(f.dir).prepare("SELECT 1 FROM workspace_writers").get()).toBeUndefined();
+  expect(recoverStaleRuns(f.dir).runsRecovered).toBe(1);
+  expect(f.state().state).toBe("stopped");
+  expect(f.messages().at(-1)?.content).toContain("外部写入");
+  expect(()=>f.call("resume",{runId})).toThrow();
+  expect(()=>f.call("accept",{runId})).toThrow();
+  expect(readFileSync(f.file,"utf8")).toBe("活动通知");
+  expect(f.host).toHaveBeenCalledTimes(3);
+});
+
+it("rolls back approval, final message and step together if publication fails", async () => {
+  const f = fixture();
+  f.db.exec("CREATE TRIGGER fail_delivery BEFORE UPDATE OF state ON group_runs WHEN NEW.state='awaiting_accept' BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
+  const {id:runId} = f.send();
+  await expect.poll(()=>f.state().state).toBe("failed");
+  expect(f.messages().at(-1)?.error).toContain("test rollback");
+  expect(f.point().team.approved).toBeUndefined();
+  expect(f.point().deliveryMessageId).toBeUndefined();
+  expect((f.state().steps as Data[]).at(-1)?.status).toBe("failed");
+  expect(f.messages().some(m=>String(m.content).includes("复核通过"))).toBe(false);
+  expect(()=>f.call("accept",{runId})).toThrow();
+});

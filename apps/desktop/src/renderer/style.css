@@ -1115,6 +1115,15 @@ kbd {
   overflow-wrap: anywhere;
 }
 .delivery-hint button { padding: 2px 6px; margin-inline-start: 6px; }
+.team-call-limit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 16px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.team-call-limit select { width: auto; padding: 3px 6px; font: inherit; }
 .group-chat-layout :is(button, [tabindex]):focus-visible,
 .model-menu-item[data-highlighted="true"] {
   outline: 2px solid currentColor;

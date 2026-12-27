@@ -48,6 +48,8 @@ import {
 } from "./pipelines/artifacts.js";
 import { describeMember, needsProfile, parseProfile, profileTurn, teamInstructions } from "./teamRoster.js";
 import { canAssign, MAX_TEAM_DELEGATIONS, type TeamMemberDescriptor } from "./pipelines/team.js";
+import { extendTeamCalls, MAX_TEAM_CALLS, newTeamCalls, teamCallLimit, type TeamCalls } from "./pipelines/teamCalls.js";
+import { recoverableTeam, teamWorkspaceDigest } from "./pipelines/teamRecovery.js";
 
 const DEFAULT_ROUNDS = 1 + 2; // Initial delivery plus two automatic retries.
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -751,6 +753,41 @@ function getRun(dataDir: string, runId: string): Data | null {
   });
 }
 
+function pauseInterruptedTeams(dataDir: string, db: DatabaseSync) {
+  const paused: string[] = [];
+  const interrupted = db.prepare(`
+    SELECT g.id,g.group_id,g.current_step,g.control_epoch,c.payload
+    FROM group_runs g JOIN run_checkpoints c ON c.run_id=g.id
+    WHERE g.mode='team' AND json_valid(c.payload)
+      AND (g.state='running' OR (g.state='paused' AND (
+        EXISTS (SELECT 1 FROM run_steps WHERE run_id=g.id AND status='running') OR
+        EXISTS (SELECT 1 FROM group_messages WHERE run_id=g.id AND status='running')
+      )))
+  `).all();
+  for (const row of interrupted) {
+    const point: Checkpoint = JSON.parse(String(row.payload));
+    if (!point?.team || point.pendingEpoch !== undefined || point.discussion) continue;
+    const runId = String(row.id);
+    const groupId = String(row.group_id);
+    if (!recoverableTeam(db, runId, Number(row.current_step), point.team, point.teamCalls)) {
+      insertMessage(dataDir, {groupId, runId, mode:"team", senderKind:"system",
+        content:(point.team.step > MAX_TEAM_CALLS ? "旧团队任务已超过 " + MAX_TEAM_CALLS + " 次调用。" :
+          "应用重启，无法确认团队步骤或外部写入结果。") + "任务已停止，请先核对宿主和项目文件。"});
+      continue;
+    }
+    const retry = point.teamCalls?.inFlight.length;
+    if (point.teamCalls) point.teamCalls.inFlight = [];
+    point.needsDesktop = true;
+    persistCheckpoint(dataDir, runId, point);
+    updateRun(dataDir, runId, {state:"paused", activeMemberId:"", controlEpoch:Number(row.control_epoch) + 1});
+    insertMessage(dataDir, {groupId, runId, mode:"team", senderKind:"system",
+      content:"重启后已暂停团队交接，请在桌面核对后恢复。已完成的步骤会保留。" +
+        (retry ? "未完成的只读步骤将重新调用，原调用仍计入预算。" : "")});
+    paused.push(runId);
+  }
+  return paused;
+}
+
 export function recoverStaleRuns(dataDir: string): {
   runsRecovered: number;
   messagesRecovered: number;
@@ -766,16 +803,18 @@ export function recoverStaleRuns(dataDir: string): {
         AND NOT EXISTS (SELECT 1 FROM run_steps WHERE run_id=g.id)
         AND NOT EXISTS (SELECT 1 FROM group_messages WHERE run_id=g.id AND sender_kind='agent')
     `).all();
+    const paused = pauseInterruptedTeams(dataDir, db);
+    const preserved = [...pending.map(row => row.id), ...paused];
     const runInfo = db
       .prepare(
         `UPDATE group_runs
          SET state = 'stopped', active_member_id = '', updated_at = ?
-         WHERE (state = 'running' AND id NOT IN (SELECT value FROM json_each(?))) OR (state = 'paused' AND (
+         WHERE id NOT IN (SELECT value FROM json_each(?)) AND (state = 'running' OR (state = 'paused' AND (
            EXISTS (SELECT 1 FROM run_steps WHERE run_id = group_runs.id AND status = 'running') OR
            EXISTS (SELECT 1 FROM group_messages WHERE run_id = group_runs.id AND status = 'running')
-         ))`,
+         )))`,
       )
-      .run(now, JSON.stringify(pending.map(row => row.id)));
+      .run(now, JSON.stringify(preserved));
     db.prepare("UPDATE run_steps SET status='cancelled', error='应用重启，需核对执行结果', updated_at=? WHERE status='running'").run(now);
     const msgInfo = db
       .prepare(
@@ -788,7 +827,7 @@ export function recoverStaleRuns(dataDir: string): {
       .run(now);
     return {
       pending,
-      runsRecovered: Number(runInfo.changes) + pending.length,
+      runsRecovered: Number(runInfo.changes) + preserved.length,
       messagesRecovered: Number(msgInfo.changes),
     };
   });
@@ -1539,6 +1578,7 @@ interface Checkpoint {
   feedback?: string[];
   findings?: Finding[];
   team?: TeamWork;
+  teamCalls?: TeamCalls;
   deliveryMessageId?: string;
   completed?: number;
   discussion?: boolean;
@@ -1576,6 +1616,29 @@ function canExtend(run: Data, point?: Checkpoint) {
       point.round !== run.round || !point.delivered) return false;
   return (run.latestVerdict === "changes_required" && Boolean(point.feedback?.length)) ||
     (run.latestVerdict === "approved" && point.test?.status === "failed" && point.test.digest === point.version.digest);
+}
+
+// Called inside the same SQLite transaction as the approving step, or on
+// explicit resume when the user paused before its response arrived.
+function publishTeam(opts: PipelineOptions) {
+  const {dataDir, runId, point, workspacePath} = opts;
+  const state = point.team!;
+  const messageId = point.deliveryMessageId;
+  const message = messageId && withDb(dataDir, db => db.prepare(`
+    SELECT 1 FROM group_messages m JOIN run_steps s ON s.run_id=m.run_id AND s.member_id=m.member_id
+    WHERE m.id=? AND m.run_id=? AND m.member_id=? AND m.status='succeeded'
+      AND s.step_index=? AND s.kind='team_synthesize' AND s.status='succeeded'
+  `).get(messageId, runId, state.leaderId ?? "", state.step));
+  if (!state.approved || !messageId || !message || state.pending.length || point.teamCalls?.inFlight.length)
+    throw Error("缺少完整的复核和交付记录，请先核对");
+  const files = teamFiles(state);
+  verifiedFiles(workspacePath, files);
+  const {content, presentation} = state.approved;
+  updateMessage(dataDir, messageId, {content, presentationJson:JSON.stringify(presentation)});
+  updateRun(dataDir, runId, {
+    state:"awaiting_accept", activeMemberId:"",
+    artifactsJson:serializeArtifacts(files.map(f => ({kind:"file", label:f.path, path:f.path, sizeBytes:f.sizeBytes}))),
+  });
 }
 
 function persistCheckpoint(dir: string, id: string, point: Checkpoint) {
@@ -1761,6 +1824,16 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
   if (!state || !profiles) throw Error("旧团队任务缺少独立认领记录，请核对后重新发起");
   const context = {project:Boolean(workspacePath), slides:state.slides,
     remoteReadOnly:Boolean(point.remoteReadOnly), images:Boolean(images?.length)};
+  if (ctx.controller.signal.aborted || ctx.paused) return;
+  const calls = point.teamCalls ??= newTeamCalls(undefined, false, state.step);
+  teamCallLimit(calls.limit);
+  if (calls.inFlight.length) throw Error("上次执行尚未核对，请先确认宿主结果");
+  if (calls.workspaceDigest && calls.workspaceDigest !== teamWorkspaceDigest(snapshotWorkspaceChanges(workspacePath)))
+    throw Error("暂停期间工作区已变化，请先核对后重新发起");
+  if (state.approved) {
+    withTx(dataDir, () => publishTeam(opts));
+    return;
+  }
   const roster = new Map<string, TeamMemberDescriptor>();
   const custom = new Set<string>();
   for (const member of members) {
@@ -1798,8 +1871,20 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
     const pendingSteps = state.pending.reduce((n, item) =>
       n + (item.phase === "reassign" ? 3 : item.phase === "claim" ? 2 : 1), 0);
     const maxSteps = state.step + (state.plan ? pendingSteps + 1 : missing.length + 2 * MAX_TEAM_DELEGATIONS + 2);
+    if (state.step >= calls.limit) {
+      withTx(dataDir, () => {
+        point.needsDesktop = true;
+        persistCheckpoint(dataDir,runId,point);
+        updateRun(dataDir,runId,{state:"paused",activeMemberId:"",maxSteps,
+          controlEpoch:Number(getRun(dataDir,runId)?.controlEpoch) + 1});
+        insertMessage(dataDir, {groupId,runId,mode,senderKind:"system",
+          content:"团队已派发 " + state.step + " 次调用，达到预算上限，已暂停。" +
+            (calls.limit < MAX_TEAM_CALLS ? "请在桌面核对后追加调用次数或停止任务。" : "已达单次任务上限，请核对后停止任务。")});
+      });
+      return;
+    }
     let count = 1;
-    while (count < 3 && parallel(0) && parallel(count)) count++;
+    while (count < 3 && count < calls.limit - state.step && parallel(0) && parallel(count)) count++;
     const turns = missing.length ? [profileTurn(missing[0])] :
       Array.from({length:count}, (_,i) => nextTurn(state, requirement, leader, specialists, files, i));
     const outcomes = await Promise.allSettled(turns.map(async turn => {
@@ -1825,6 +1910,11 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
       if (before.some(file => !expected?.some(f => f.path === file.path && f.digest === file.digest)))
         throw Error("计划中的文件已经变化，请核对后重新发起");
       const actor = {memberId:turn.memberId, memberName:String(member.displayName), role:String(member.role)};
+      const beforeSnap = snapshotWorkspaceChanges(workspacePath);
+      if (!readOnly) {
+        checkFileScope(workspacePath, beforeSnap);
+        if (beforeSnap) checkStagedFiles(workspacePath, paths);
+      }
       const stepIndex = ++state.step;
       const startedAtMs = Date.now();
       const {msg, stepId} = withTx(dataDir, () => {
@@ -1837,13 +1927,12 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
           inputSummary:turn.kind === "team_profile" ? turn.title :
             state.pending.find(p => p.task === task)?.feedback || job?.task || opts.requirement,
         });
+        // Record the reservation before yielding control to an external host.
+        calls.inFlight.push({stepId, messageId:String(msg.id), readOnly});
+        calls.workspaceDigest = teamWorkspaceDigest(beforeSnap);
+        persistCheckpoint(dataDir, runId, point);
         return {msg, stepId};
       });
-      const beforeSnap = snapshotWorkspaceChanges(workspacePath);
-      if (!readOnly) {
-        checkFileScope(workspacePath, beforeSnap);
-        if (beforeSnap) checkStagedFiles(workspacePath, paths);
-      }
       const leaderPrompt = descriptor === leader && role.id !== "leader"
         ? resolveRole(dataDir, "leader").effectivePrompt : undefined;
       // Codex defaults to the daemon's cwd when no directory is passed.
@@ -1866,6 +1955,7 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
       if (beforeSnap) {
         const after = snapshotWorkspaceChanges(workspacePath);
         if (!after) throw Error("工作区变化无法核验，请检查文件");
+        calls.workspaceDigest = teamWorkspaceDigest(after);
         for (const path of paths) { beforeSnap.delete(path); after.delete(path); }
         if (findUnexpectedChanges(beforeSnap, after).length)
           throw Error(readOnly ? "只读期间工作区变化" : "存在分工清单之外的工作区变化");
@@ -1890,28 +1980,19 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         .map(file => ({kind:"file", label:file.path, path:file.path, sizeBytes:file.sizeBytes}));
       if (state.approved) point.deliveryMessageId = String(msg.id);
       point.round = state.round;
+      const pending = calls.inFlight.filter(entry => entry.stepId !== stepId);
+      const completed = {...point, teamCalls:{...calls, inFlight:pending}};
       withTx(dataDir, () => {
-        persistCheckpoint(dataDir, runId, point);
+        persistCheckpoint(dataDir, runId, completed);
         updateMessage(dataDir, String(msg.id), {
           content:state.approved ? "已完成复核，等待交付。" : content, status:"succeeded",
         });
         finishRunStep(dataDir, stepId, {status:"succeeded", outputSummary:content, artifacts, startedAtMs});
+        if (state.approved && !ctx.paused) publishTeam({...opts, point:completed});
       });
+      calls.inFlight = pending;
     }));
     for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason;
-  }
-  if (state.approved && point.deliveryMessageId && !ctx.paused && !ctx.controller.signal.aborted) {
-    const {content, presentation} = state.approved;
-    const messageId = point.deliveryMessageId;
-    const files = teamFiles(state);
-    verifiedFiles(workspacePath, files);
-    withTx(dataDir, () => {
-      updateMessage(dataDir, messageId, {content, presentationJson:JSON.stringify(presentation)});
-      updateRun(dataDir, runId, {
-        state:"awaiting_accept", activeMemberId:"",
-        artifactsJson:serializeArtifacts(files.map(f => ({kind:"file", label:f.path, path:f.path, sizeBytes:f.sizeBytes}))),
-      });
-    });
   }
 }
 
@@ -2504,7 +2585,9 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
       }
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const cause = err instanceof Error ? err.message : String(err);
+    const message = point.teamCalls?.inFlight.some(call => !call.readOnly)
+      ? cause + "。可能已有部分写入，请先核对宿主和项目文件，系统不会自动重试。" : cause;
     if (ctx.controller.signal.aborted) return;
     withTx(dataDir, db => {
       for (const table of ["run_steps", "group_messages"]) {
@@ -2590,6 +2673,10 @@ export function getChatState(dataDir: string, params: Data): Data {
       hasOlder: !after && more,
       activeRun: activeRun
         ? { ...activeRun, canExtend: canExtend(activeRun, point), steps: stepRows.map(rowToRunStep),
+            teamCalls:point?.team && point.teamCalls ? {
+              used:point.team.step, limit:point.teamCalls.limit, estimatedTotal:activeRun.maxSteps,
+              exhausted:!point.team.approved && !point.teamCalls.inFlight.length && point.team.step >= point.teamCalls.limit,
+            } : undefined,
             approvedSections: activeRun.mode === "review_once" && point?.takeover &&
               typeof params._remoteWrite !== "boolean" ? point.version?.sections ?? [] : undefined,
             partial:Boolean(point?.version?.scope), version: point?.version?.digest, workspace:point?.workspace, test:point?.test,
@@ -2607,6 +2694,7 @@ export function sendChat(dataDir: string, params: Data): Data {
     const command = params.commandId ? validText(params.commandId, 128).trim() : "";
     const fingerprint = createHash("sha256").update(JSON.stringify([
       params.content, params.body, params.mode, params.images, params.version, params.sections,
+      ...(params.teamCallLimit !== undefined ? [{teamCallLimit:params.teamCallLimit}] : []),
       ...(params.desktopThread ? [params.desktopThread, params.desktopMember] : []),
       ...(params.deliveryId !== undefined || params.fresh !== undefined ?
         [{deliveryId:params.deliveryId, fresh:params.fresh}] : []),
@@ -2671,6 +2759,8 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   const unknown = unknownMention(body, members);
   if (unknown) throw Error("没有匹配到群成员 " + unknown + "，请检查点名或将示例放入代码块");
   const discussion = delivery?.discussion === true;
+  if (params.teamCallLimit !== undefined && (mode !== "team" || discussion))
+    throw Error("调用上限仅适用于团队分工");
   let targets = delivery?.targets ?? parseMentions(body, members);
   if (presentation?.leader) targets = [presentation.leader];
   if (discussion && !targets.length) throw new Error("没有匹配到受邀成员，请重新选择");
@@ -2751,6 +2841,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
     desktopThread, discussion, consultation,
     context: useContext ? withDb(dataDir,db=>prepareContext(db,groupScope(dataDir,group),params,runId,mode,targets.length)) : undefined,
     team: mode === "team" && !discussion ? startTeam(Boolean(presentation), body) : undefined,
+    teamCalls:mode === "team" && !discussion ? newTeamCalls(params.teamCallLimit, typeof params._remoteWrite === "boolean") : undefined,
     confirmOnRestart: Boolean(desktopThread) || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
       withDb(dataDir, db => Boolean(db.prepare(`SELECT 1 FROM group_members m
         JOIN agent_connections a ON a.id=m.agent_id WHERE m.group_id=? AND a.has_secret=1`).get(groupId))),
@@ -2850,6 +2941,17 @@ export function resumeRun(dataDir: string, params: Data): Data {
   const group = getGroup(dataDir, { id: String(run.groupId) });
   assertBinding(dataDir, group, point);
   const active = activeRuns.get(runId);
+  const extending = params.teamCallLimit !== undefined;
+  if (extending) {
+    if (!point.team || point.team.approved || !point.teamCalls || active) throw Error("当前任务不能追加调用次数");
+    extendTeamCalls(point.teamCalls, point.team.step, params.teamCallLimit, typeof params._remoteWrite === "boolean");
+  }
+  if (!active && point.team) {
+    const calls = point.teamCalls;
+    if (calls?.inFlight.length || point.team.step !== run.currentStep) throw Error("团队交接记录不完整，请先核对");
+    if (calls && !point.team.approved && point.team.step >= calls.limit)
+      throw Error("调用次数已耗尽，请在桌面追加调用或停止任务");
+  }
   if (active) {
     active.paused = false;
     updateRun(dataDir, runId, {
@@ -2880,20 +2982,23 @@ export function resumeRun(dataDir: string, params: Data): Data {
     return member;
   });
   const nextRound = point.round;
-  if (point.needsDesktop) {
-    delete point.needsDesktop;
-    persistCheckpoint(dataDir, runId, point);
-  }
-  updateRun(dataDir, runId, {
-    state: "running",
-    controlEpoch: Number(run.controlEpoch) + 1,
-  });
-  insertMessage(dataDir, {
-    groupId: String(run.groupId),
-    senderKind: "system",
-    content: `已从暂停状态恢复，继续执行第 ${nextRound} 轮协作。`,
-    runId,
-    mode: String(run.mode),
+  withTx(dataDir, () => {
+    if (point.needsDesktop || extending) {
+      delete point.needsDesktop;
+      persistCheckpoint(dataDir, runId, point);
+    }
+    updateRun(dataDir, runId, {
+      state: "running",
+      controlEpoch: Number(run.controlEpoch) + 1,
+    });
+    insertMessage(dataDir, {
+      groupId: String(run.groupId),
+      senderKind: "system",
+      content: (extending ? "已将团队调用上限调整至 " + point.teamCalls!.limit + " 次。" : "") +
+        `已从暂停状态恢复，继续执行第 ${nextRound} 轮协作。`,
+      runId,
+      mode: String(run.mode),
+    });
   });
   const ctx: ActiveRunCtx = { controller: new AbortController(), paused: false };
   activeRuns.set(runId, ctx);

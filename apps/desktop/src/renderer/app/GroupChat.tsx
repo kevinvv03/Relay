@@ -1,6 +1,8 @@
 import { flushSync } from "react-dom";
 import { memberLabel } from "./memberLabel";
 import { retainedScope, ScopeList } from "./ScopeList";
+import { DEFAULT_TEAM_CALLS, MAX_TEAM_CALLS } from "../../relayd/pipelines/teamCalls";
+import { teamDelivery } from "../../relayd/mentions";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -328,6 +330,12 @@ export function GroupChat({
     if (!sections.length) throw new Error("请选择要审查的片段");
     return { version:scope.digest, sections };
   };
+  const callLimit = snapshot.teamCallLimit ?? DEFAULT_TEAM_CALLS;
+  const setCallLimit = draft.setter("teamCallLimit");
+  const teamCallLimit = mode === "team" && !teamDelivery(input, group.members).discussion ? callLimit : undefined;
+  const calls = activeRun?.teamCalls;
+  const extension = calls?.exhausted ? Math.min(MAX_TEAM_CALLS, calls.limit + 8) : undefined;
+  const priorLimit = useRef<number | undefined>(undefined);
   const pending = useRef<{ key: string; id: string } | null>(null);
   const send = async (
     attachments: AttachedSnippet[],
@@ -336,6 +344,10 @@ export function GroupChat({
   ) => {
     const content = groupMessageText(input,replyTarget,attachments);
     if ((!content && images.length === 0) || sending) return false;
+    if (priorLimit.current !== teamCallLimit) {
+      priorLimit.current = teamCallLimit;
+      pending.current = null;
+    }
     setSending(true);
     try {
       if ((delivery || fresh) && (native || mode === "review_once" || mode === "repair_review"))
@@ -354,6 +366,7 @@ export function GroupChat({
         groupId: group.id,
         content,
         mode,
+        teamCallLimit,
         images: images.map((img) => img.dataUrl),
       });
       pending.current = null;
@@ -374,7 +387,7 @@ export function GroupChat({
     try {
       if (action === "stop") await window.relay.chatStop(activeRun.id);
       else if (action === "pause") await window.relay.chatPause(activeRun.id);
-      else if (action === "resume") await window.relay.chatResume(activeRun.id);
+      else if (action === "resume") await window.relay.chatResume(activeRun.id, extension);
       else if (action === "accept") await window.relay.chatAccept(activeRun.id, activeRun.version);
       else {
         const reselect = action === "handback" && activeRun.mode === "review_once";
@@ -666,6 +679,10 @@ export function GroupChat({
                     ? ({passed:"待验收", waived:"免测，待验收", failed:"测试失败", error:"环境故障，待处理", not_run:"待验证"} as const)[activeRun.test?.status ?? "not_run"]
                     : runStateLabels[activeRun.state]}</strong>
                 {activeRun.partial && <small>部分片段</small>}
+                {calls && <span title="按实际派发次数统计，含失败和中断。预计次数会随分工和返修变化。">
+                  已调用 {calls.used}/{calls.limit} 次
+                  {activeRun.state === "running" && " · 预计共 " + calls.estimatedTotal + " 次"}
+                </span>}
                 {activeRun.version && <code title={activeRun.workspace}>快照 {activeRun.version.slice(0,8)}</code>}
                 {activeRun.round > 0 && (
                   <span>
@@ -710,10 +727,11 @@ export function GroupChat({
                     <button
                       type="button"
                       className="run-btn primary"
+                      disabled={calls?.exhausted && calls.limit >= MAX_TEAM_CALLS}
                       onClick={() => void control("resume")}
                     >
                       <Play size={12} />
-                      恢复
+                      {extension && calls ? extension > calls.limit ? "追加 " + (extension - calls.limit) + " 次并恢复" : "已达最高上限" : "恢复"}
                     </button>
                     <button
                       type="button"
@@ -1092,6 +1110,15 @@ export function GroupChat({
         </div>}
 
         {/* Bottom Composer */}
+        {teamCallLimit && !["running","paused"].includes(activeRun?.state ?? "") && (
+          <label className="team-call-limit" title="每次规划、认领、改派、执行、复核和能力说明各计一次。耗尽时暂停。">
+            团队调用上限
+            <select value={callLimit} onChange={event => setCallLimit(Number(event.target.value))} disabled={sending}>
+              {[4,8,16,24,DEFAULT_TEAM_CALLS,80,MAX_TEAM_CALLS].map(n => <option key={n} value={n}>{n} 次</option>)}
+            </select>
+            <span>用完后暂停</span>
+          </label>
+        )}
         <MessageComposer
           groupId={group.id}
           members={liveGroup.id === group.id && liveGroup.revision === group.revision ? liveGroup.members : group.members}
