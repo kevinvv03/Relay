@@ -1,6 +1,7 @@
 import { GROUP_MESSAGE_BYTES, parseMentions, presentationRequest, teamDelivery, unknownMention } from "./mentions.js";
 export { parseMentions };
 import { applyTurn, nextTurn, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
+import { readyTeamTasks } from "./pipelines/teamDependencies.js";
 import { beforeWriting, checkFileScope, checkStagedFiles, planFiles, verifiedFiles, writtenFiles } from "./pipelines/teamFiles.js";
 import { deliverCodexMessage } from "./codexQueue.js";
 import { availableRoot, releaseWriter, reserveWriter } from "./workspaceWriters.js";
@@ -1762,8 +1763,9 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
   if (!specialists.length) throw Error("没有能独立认领的成员，请检查其他成员的连接和只读能力");
   const limit = Number(getRun(dataDir, runId)?.maxRounds);
   const parallel = (index: number) => {
-    const item = state.pending[index];
-    if (!item || item.phase === "reassign" || item.phase !== state.pending[0].phase) return false;
+    const ready = readyTeamTasks(state);
+    const item = ready[index];
+    if (!item || item.phase === "reassign" || item.phase !== ready[0].phase) return false;
     const assignment = state.plan?.delegations[item.task - 1];
     if (!assignment || assignment.files.length || state.slides) return false;
     const member = members.find(m => m.id === assignment.memberId);

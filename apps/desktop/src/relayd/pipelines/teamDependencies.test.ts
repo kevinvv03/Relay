@@ -1,0 +1,191 @@
+import { createHash } from "node:crypto";
+import { expect, it } from "vitest";
+import { readyTeamTasks, type TeamContent } from "./teamDependencies.js";
+import { applyTurn, nextTurn, startTeam, teamFiles, type TeamWork } from "./teamWork.js";
+
+const lead = {id:"lead", displayName:"Lead", role:"leader"};
+const writer = {id:"writer", displayName:"Writer", role:"developer", tools:["write"], writable:true};
+const members = [writer, {...writer,id:"editor",displayName:"Editor"}];
+const claim = {claimed:true,reason:"可以完成本项的材料整理"};
+const job = (task:string, dependsOn?:unknown) => ({memberId:writer.id, task, dependsOn});
+const plan = (...delegations: unknown[]) => ({summary:"按章节组织交付",delegations});
+const run = (s:TeamWork, index = 0, files:TeamContent[] = []) => nextTurn(s,"用户需求",lead,members,files,index);
+const reply = (s:TeamWork, data:unknown, turn = run(s)) => applyTurn(s, JSON.stringify(data), members, 3, turn);
+const resume = (s:TeamWork): TeamWork => JSON.parse(JSON.stringify(s));
+
+it("rejects malformed dependency graphs before claiming any work", () => {
+  const s = startTeam(false);
+  expect(run(s).prompt).toContain("dependsOn");
+  for (const bad of [null, "2", {}, ["2"], [0], [-1], [1], [2,2], [2.1], [4]]) {
+    expect(() => reply(s,plan(job("A",bad), job("B"), job("C")))).toThrow("依赖");
+  }
+  expect(() => reply(s,plan(job("A",[2]),job("B",[3]),job("C",[1])))).toThrow("循环依赖");
+  expect(s.plan).toBeUndefined();
+  expect(s.pending).toHaveLength(0);
+});
+
+it("resumes independent old checkpoints without dependency or revision metadata", () => {
+  const s = startTeam(false);
+  reply(s,plan(job("通知"),job("指引")));
+  reply(s,claim);
+  reply(s,{result:"预告日期"});
+  delete s.plan!.delegations[0].dependsOn;
+  delete s.drafts[1].inputs;
+  delete s.drafts[1].version;
+  const restored = resume(s);
+  reply(restored,claim);
+  reply(restored,{result:"指引内容"});
+  expect(run(restored).inputs?.map(v => v.version)).toEqual([1,1]);
+});
+
+it("allows approved independent checkpoints predating version tracking", () => {
+  const s = startTeam(false);
+  reply(s,plan(job("通知")));
+  reply(s,claim);
+  reply(s,{result:"预告日期"});
+  const checks = [{task:1,evidence:"日期与活动安排一致"}];
+  reply(s,{decision:"approve",checks,summary:"日期正确",revisions:[]});
+  delete s.plan!.delegations[0].dependsOn;
+  delete s.drafts[1].inputs;
+  delete s.drafts[1].version;
+  delete s.approved!.inputs;
+  expect(teamFiles(resume(s))).toEqual([]);
+});
+
+it("joins forward references in plan order, rejects stale replies and invalidates the downstream closure once", () => {
+  let s = startTeam(false);
+  const message = reply(s,plan(job("合并",[2,3]), job("核算",[4]), job("解读",[4]), job("统计"), job("地址")));
+  expect(message).toContain("等待任务 2、3");
+  expect(readyTeamTasks(s).map(i=>i.task)).toEqual([4,5]);
+  const [count, location] = [run(s),run(s,1)];
+  expect(() => run(s,2)).toThrow("就绪");
+  reply(s,claim,location);
+  reply(s,claim,count);
+  const [raw, address] = [run(s),run(s,1)];
+  reply(s,{result:"地址为北校区"},address);
+  reply(s,{result:"总计34人"},raw);
+  s = resume(s);
+  const [calc, note] = [run(s), run(s,1)];
+  expect(calc.prompt).toContain("已交付并由系统核对");
+  expect(calc.prompt).toContain("认领后执行时系统会自动附上");
+  expect(calc.prompt).not.toContain("总计34人");
+  reply(s,claim,calc);
+  reply(s,claim,note);
+  const [first, second] = [run(s),run(s,1)];
+  expect(first.prompt).toContain("总计34人");
+  expect(first.prompt).not.toContain("北校区");
+  expect(first.inputs).toMatchObject([{task:4,version:1}]);
+  const stale = resume(s);
+  stale.drafts[4].result = "更正数据";
+  expect(() => reply(stale,{result:"旧数据"},first)).toThrow("版本");
+  reply(s,{result:"解读34人"},second);
+  expect(readyTeamTasks(s).map(i=>i.task)).toEqual([2]);
+  reply(s,{result:"核算34人"},first);
+  reply(s,claim);
+  expect(run(s).prompt).toContain("解读34人");
+  expect(run(s).prompt).not.toContain("总计34人");
+  reply(s,{result:"汇总34人"});
+  const review = run(s);
+  expect(review.inputs?.map(v=>v.task)).toEqual([1,2,3,4,5]);
+  const checks = ["合并包含两项数字","核算与前置数据一致","按人数分组说明","统计引用了旧版人数","地址与原表一致"]
+    .map((evidence,i)=>({task:i+1,evidence}));
+  const revise = {decision:"revise",checks,summary:"人数和说明有误",revisions:[
+    {task:4,feedback:"按末次报名人数修订"}, {task:3,feedback:"补充统计范围"},
+  ]};
+  const modified = resume(s);
+  modified.drafts[1].result = "未经核验的新版";
+  expect(() => reply(modified,revise,review)).toThrow("版本");
+  const broken = resume(s);
+  broken.drafts[4].version = 2;
+  expect(() => run(broken)).toThrow("版本");
+  expect(reply(s,revise,review)).toContain("任务 2 · @Writer 任务 4 返修");
+  s = resume(s);
+  expect(s.pending.map(i=>i.task)).toEqual([1,2,3,4]);
+  expect(readyTeamTasks(s).map(i=>i.task)).toEqual([4]);
+  expect(() => reply(s,claim,{...calc,round:2})).toThrow("尚未完成");
+  reply(s,claim);
+  reply(s,{result:"总计43人"});
+  expect(() => reply(s,claim,{...calc,round:2})).toThrow("版本");
+  expect(run(s,1).prompt).toContain("补充统计范围");
+  reply(s,claim);
+  expect(run(s).prompt).toContain("总计43人");
+  expect(run(s).prompt).not.toContain("核算34人");
+  expect(reply(s,{result:"核算43人"})).toContain("v2 · 依据任务 4 v2");
+  reply(s,claim);
+  reply(s,{result:"解读43人"});
+  reply(s,claim);
+  expect(run(s).prompt).toContain("核算43人");
+  expect(run(s).prompt).toContain("解读43人");
+  reply(s,{result:"汇总43人"});
+  const final = run(s);
+  expect(final.inputs?.map(v=>v.version)).toEqual([2,2,2,2,1]);
+  expect(final.prompt).not.toContain("34人");
+  expect(final.prompt).toContain("地址为北校区");
+  expect(() => reply(s,revise,review)).toThrow("本轮");
+  const fixed = checks.map(c=>c.task === 4 ? {...c, evidence:"名单已核对共43人"} : c);
+  reply(s,{decision:"approve",checks:fixed,summary:"北校区出席43人",revisions:[]},final);
+  expect(s.approved?.content).toContain("北校区出席43人");
+  expect(teamFiles(resume(s))).toEqual([]);
+  for (const task of [4, 1, 5]) {
+    const changed = resume(s);
+    changed.drafts[task].result = "旧数据";
+    expect(()=>teamFiles(changed)).toThrow("版本");
+  }
+  const incomplete = resume(s);
+  delete incomplete.approved!.inputs;
+  expect(()=>teamFiles(incomplete)).toThrow("版本");
+});
+
+it("preserves dependencies, prior refusals and slide order when reassigning a downstream task", () => {
+  const s = startTeam(true);
+  const pages = (title:string) => ({pages:[{title,points:["活动日程"]}]});
+  reply(s,plan(job("概述",[2]),job("日程")));
+  reply(s,claim);
+  reply(s,pages("研讨会时间表"));
+  const refused = run(s);
+  reply(s,{claimed:false,reason:"缺少材料编辑经验"});
+  expect(run(s).inputs).toEqual(refused.inputs);
+  reply(s,{memberId:"editor",reason:"负责编辑内容"});
+  expect(() => reply(s,claim,refused)).toThrow("已变更");
+  expect(run(s)).toMatchObject({memberId:"editor",task:1,inputs:refused.inputs});
+  reply(s,claim);
+  expect(run(s).prompt).toContain("研讨会时间表");
+  reply(s,pages("讨论会概览"));
+  expect(s.drafts[1].declines[0].memberId).toBe(writer.id);
+  const checks = [{task:1,evidence:"概述覆盖全部议程"},{task:2,evidence:"日程与活动日期一致"}];
+  reply(s,{decision:"approve",checks,summary:"两页内容一致",title:"研讨会介绍",revisions:[]});
+  expect(s.approved?.presentation?.pages.map(p=>p.title)).toEqual(["讨论会概览","研讨会时间表"]);
+});
+
+it("hands off only declared, hash-verified text files and keeps write guards during revision", () => {
+  const s = startTeam(false);
+  const source = {path:"report.md",content:"最新原始数据"};
+  const other = {path:"other.md",content:"独立工作成果"};
+  const files = [source,other];
+  const write = (f:TeamContent) => {
+    const digest = createHash("sha256").update(f.content).digest("hex");
+    applyTurn(s,JSON.stringify({result:"完成写入"}),members,3,run(s),[
+      {path:f.path,digest,sizeBytes:Buffer.byteLength(f.content)},
+    ]);
+  };
+  reply(s,plan({...job("统计"),files:[source.path]}, {...job("附注"),files:[other.path]}, job("分析",[1])));
+  reply(s,claim);
+  write(source);
+  reply(s,claim);
+  write(other);
+  reply(s,claim);
+  expect(() => run(s)).toThrow("文件缺失");
+  expect(() => run(s,0,[{...source,content:"改过的文件"}])).toThrow("版本");
+  expect(run(s,0,files).prompt).toContain(source.content);
+  expect(run(s,0,files).prompt).not.toContain(other.content);
+  reply(s,{result:"据统计分析"},run(s,0,files));
+  const checks = ["统计少了末日数据","附注包含活动说明","分析引用了原始数据"].map((evidence,i)=>({task:i+1,evidence}));
+  reply(s,{decision:"revise",checks,summary:"统计需修订",revisions:[{task:1,feedback:"补全最后一日"}]},run(s,0,files));
+  expect(teamFiles(s).map(f=>f.path)).toEqual(files.map(f=>f.path));
+  expect(readyTeamTasks(s).map(i=>i.task)).toEqual([1]);
+  reply(s,claim);
+  write({...source,content:"更新统计"});
+  reply(s,claim);
+  expect(() => run(s,0,files)).toThrow("版本");
+  expect(run(s,0,[{...source,content:"更新统计"}]).prompt).toContain("更新统计");
+});
