@@ -4,6 +4,7 @@ import {
   realpathSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   writeFileSync,
   mkdirSync,
   statSync,
@@ -11,7 +12,7 @@ import {
   rmSync,
   existsSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   prepareSidecar,
@@ -27,6 +28,7 @@ import {
   bindConversation,
 } from "./nativeAntigravity.js";
 import { dispatch } from "./server.js";
+import { closeAllDatabases } from "./db.js";
 
 const sid = "01234567-1234-4321-abcd-123456789abc";
 const dirs: string[] = [];
@@ -45,6 +47,7 @@ function fixture() {
 }
 afterEach(() => {
   for (const close of clean.splice(0)) close();
+  closeAllDatabases();
   vi.unstubAllEnvs();
   for (const dir of dirs.splice(0))
     rmSync(dir, { recursive: true, force: true });
@@ -114,12 +117,20 @@ function writeSteps(text: string) {
   writeFileSync(path, text, { flag: "a" });
 }
 async function startWorker(
-  home: string,
+  dataDir: string,
   project: string,
   api: (argv: string[]) => string,
 ) {
-  prepareSidecar(home, project);
-  const dir = sidecarPath(home, project);
+  prepareSidecar(dataDir, project);
+  const dir = sidecarPath(dataDir, project);
+  // Only the simulated host may activate a worker. The root is the fixture's
+  // private HOME, independent of the Relay profile that prepared the manifest.
+  const config = join(dirs.at(-1)!, ".gemini/config/config.json");
+  const settings = existsSync(config)
+    ? JSON.parse(readFileSync(config, "utf8"))
+    : { sidecars: {}, unrelated: "keep" };
+  settings.sidecars[basename(dir)] = { enabled: true };
+  writeFileSync(config, JSON.stringify(settings, null, 2), { mode: 0o600 });
   const close = await serveSidecar(
     dir,
     project ? pathToFileURL(project).href : "",
@@ -545,4 +556,274 @@ it("waits for all native background jobs and a final reply after their exact hos
   });
   expect(await runAntigravityDesktopTurn({...opts, maxTimeoutMs: 3400}))
     .toMatchObject({ok:true,reply:"final",unconfirmed:false});
+});
+
+describe("Explicit Antigravity profile selection", () => {
+  function profiles() {
+    const { home, project } = fixture();
+    const local = join(home, "local");
+    const other = join(home, "other");
+    for (const dir of [local, other]) mkdirSync(dir, { mode: 0o700 });
+    const config = join(home, ".gemini/config/config.json");
+    return { home, project, local, other, config };
+  }
+
+  it.each(["private", "project"])(
+    "routes only the selected %s scope through the saved worker after reopening",
+    async (scope) => {
+      const { local, other, project, config } = profiles();
+      const path = scope === "project" ? project : "";
+      const own = sidecarPath(local, path);
+      const api = vi.fn((args: string[]) => {
+        if (args[0] === "new-conversation") {
+          const input = args.at(-1)!;
+          writeSteps(transcript(input, input.match(/[0-9a-f]{24}/)![0]));
+          return sid;
+        }
+        if (args[0] === "send-message") {
+          writeSteps(transcript(args.at(-1)!, "selected worker"));
+          return "";
+        }
+        return metadata(path ? [pathToFileURL(path).href] : []);
+      });
+      const dir = await startWorker(other, path, api);
+      const enabled = readFileSync(config, "utf8");
+      const id = basename(dir);
+      const manifest = join(dir, "sidecar.json");
+      const original = readFileSync(manifest);
+      const opts = { ...options(local, path), conversationId: "" };
+
+      expect((await checkAntigravityScope(local, path, true)).ready).toBe(false);
+      expect((await checkAntigravityScope(local, path, true, id)).ready).toBe(false);
+      expect((await inspectAntigravityDesktop(local)).status).toBe("unverified");
+      expect(readdirSync(local)).toEqual([]);
+      expect(await runAntigravityDesktopTurn(opts)).toMatchObject({ ok: false });
+      const setup = await checkAntigravityScope(local, path, false);
+      expect(setup).toMatchObject({ ready: false, choices: [{ id, ready: true }] });
+      expect(existsSync(own)).toBe(false);
+      expect((await checkAntigravityScope(local, path, true)).ready).toBe(false);
+
+      expect(await checkAntigravityScope(local, path, false, id))
+        .toMatchObject({ ready: true, selected: id });
+      expect(existsSync(own)).toBe(false);
+      const profileFiles = () => readdirSync(local).map(file => {
+        const { ino, mtimeMs } = statSync(join(local, file));
+        return { file, ino, mtimeMs };
+      });
+      const saved = profileFiles();
+      vi.resetModules();
+      const reopened = await import("./nativeAntigravity.js");
+      clean.push((await import("./db.js")).closeAllDatabases);
+      expect(await reopened.checkAntigravityScope(local, path, true)).toMatchObject({ ready: true });
+      expect(await reopened.checkAntigravityScope(local, path, true, "own"))
+        .toMatchObject({ ready: true, selected: id });
+      expect((await reopened.checkAntigravityScope(local, path ? "" : project, true)).ready).toBe(false);
+      expect(await reopened.inspectAntigravityDesktop(local)).toMatchObject({
+        status: "available",
+        diagnostics: { directConnected: path === "", handshakeOk: true },
+      });
+      expect(profileFiles()).toEqual(saved);
+      expect(api).not.toHaveBeenCalled();
+      expect(await reopened.runAntigravityDesktopTurn(opts)).toMatchObject({ ok: true, reply: "selected worker" });
+      expect(api.mock.calls.filter(([args]) => args[0] === "send-message"))
+        .toEqual([[["send-message", "--as-user", sid, opts.prompt]]]);
+
+      const reset = await reopened.checkAntigravityScope(local, path, false, "own");
+      expect(reset.ready).toBe(false);
+      expect(existsSync(join(own, "sidecar.json"))).toBe(true);
+      expect((await reopened.checkAntigravityScope(local, path, true)).ready).toBe(false);
+      expect(readFileSync(config, "utf8")).toBe(enabled);
+      const ownSid = sid.replace("0123", "abcd");
+      const ownApi = vi.fn(() => metadata(path ? [pathToFileURL(path).href] : [], ownSid));
+      await startWorker(local, path, ownApi);
+      const both = readFileSync(config, "utf8");
+      api.mockClear();
+      await expect(reopened.bindConversation(local, sid, path)).rejects.toThrow("切回原连接");
+      expect(ownApi).not.toHaveBeenCalled();
+      await reopened.bindConversation(local, ownSid, path);
+      expect(ownApi.mock.calls).toEqual([[["get-conversation-metadata", ownSid]]]);
+      await reopened.checkAntigravityScope(local, path, false, id);
+      await expect(reopened.bindConversation(local, ownSid, path)).rejects.toThrow("切回原连接");
+      await expect(reopened.bindConversation(local, sid.replace("0123", "babe"), path))
+        .rejects.toThrow("切回原连接");
+      expect(api).not.toHaveBeenCalled();
+      await reopened.bindConversation(local, sid, path);
+      expect(api.mock.calls).toEqual([[["get-conversation-metadata", sid]]]);
+      expect(readFileSync(manifest)).toEqual(original);
+      expect(readFileSync(config, "utf8")).toBe(both);
+    },
+  );
+
+  it("offers an inactive manifest without granting it, then discovers its worker on a read-only poll", async () => {
+    const { local, other, project, config } = profiles();
+    prepareSidecar(other, project);
+    const id = basename(sidecarPath(other, project));
+    const own = sidecarPath(local, project);
+    expect(await checkAntigravityScope(local, project, false)).toMatchObject({
+      ready: false, choices: [{ id, ready: false }],
+    });
+    expect(existsSync(own)).toBe(false);
+    expect(await checkAntigravityScope(local, project, false, id)).toMatchObject({ selected: id, ready: false });
+    expect(existsSync(own)).toBe(false);
+    expect(existsSync(config)).toBe(false);
+    const api = vi.fn(() => "");
+    await startWorker(other, project, api);
+    const enabled = readFileSync(config, "utf8");
+    expect((await checkAntigravityScope(local, project, true)).ready).toBe(true);
+    expect(existsSync(own)).toBe(false);
+    expect(readFileSync(config, "utf8")).toBe(enabled);
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it.each(["disabled", "unlisted", "missing", "changed", "broken binding", "shared binding"])(
+    "does not silently fall back to a working local socket if a selection is %s",
+    async (reason) => {
+      const { local, other, project, config } = profiles();
+      const localApi = vi.fn(() => metadata([pathToFileURL(project).href]));
+      const otherApi = vi.fn(() => metadata([pathToFileURL(project).href]));
+      await startWorker(local, project, localApi);
+      const dir = await startWorker(other, project, otherApi);
+      const id = basename(dir);
+      const manifest = join(dir, "sidecar.json");
+      const enabled = readFileSync(config, "utf8");
+      expect((await checkAntigravityScope(local, project, false, id)).ready).toBe(true);
+      expect(readFileSync(config, "utf8")).toBe(enabled);
+      if (reason === "disabled" || reason === "unlisted") {
+        const settings = JSON.parse(enabled);
+        if (reason === "disabled") settings.sidecars[id].enabled = false;
+        else delete settings.sidecars[id];
+        writeFileSync(config, JSON.stringify(settings));
+      }
+      if (reason === "missing") rmSync(manifest);
+      if (reason === "changed") writeFileSync(manifest, "{}");
+      if (reason === "broken binding" || reason === "shared binding") {
+        const link = join(local, readdirSync(local).find(file => file.endsWith(".link"))!);
+        expect(readFileSync(link, "utf8")).toBe(id);
+        if (reason === "broken binding") writeFileSync(link, "missing");
+        else chmodSync(link, 0o644);
+      }
+      const current = readFileSync(config, "utf8");
+      expect((await checkAntigravityScope(local, project, true)).ready).toBe(false);
+      expect((await inspectAntigravityDesktop(local)).status).toBe("unverified");
+      expect(await runAntigravityDesktopTurn(options(local, project))).toMatchObject({ ok: false });
+      expect(localApi).not.toHaveBeenCalled();
+      expect(otherApi).not.toHaveBeenCalled();
+      expect((await checkAntigravityScope(local, project, false, "own")).ready).toBe(true);
+      expect(readFileSync(config, "utf8")).toBe(current);
+    },
+  );
+
+  it("rejects unrelated identifiers, private grants, and parent/child workspace substitutions", async () => {
+    const { local, other, project, config } = profiles();
+    const nested = join(project, "child");
+    mkdirSync(nested);
+    const api = vi.fn(() => "");
+    const dir = await startWorker(other, project, api);
+    const id = basename(dir);
+    const enabled = readFileSync(config, "utf8");
+    for (const scope of ["", nested]) {
+      await expect(checkAntigravityScope(local, scope, false, id)).rejects.toThrow();
+      expect(existsSync(sidecarPath(local, scope))).toBe(false);
+    }
+    prepareSidecar(other, "");
+    prepareSidecar(other, nested);
+    for (const invalid of [basename(sidecarPath(other, "")), basename(sidecarPath(other, nested)),
+      "unknown", dir, "../" + id, id + "-extra"]) {
+      await expect(checkAntigravityScope(local, project, false, invalid)).rejects.toThrow();
+    }
+    expect((await checkAntigravityScope(local, project, false)).choices?.map(item => item.id)).toEqual([id]);
+    expect(existsSync(sidecarPath(local, project))).toBe(false);
+    expect(readFileSync(config, "utf8")).toBe(enabled);
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it.each(["disabled", "removed", "invalid"])(
+    "honors the host setting on a live local worker when configuration is %s",
+    async (reason) => {
+      const { local, config } = profiles();
+      const api = vi.fn(() => metadata([]));
+      const id = basename(await startWorker(local, "", api));
+      expect((await checkAntigravityScope(local, "", true)).ready).toBe(true);
+      const disabled = reason === "invalid" ? "{" : JSON.stringify({ sidecars: { [id]: { enabled: false } } });
+      if (reason === "removed") rmSync(config);
+      else writeFileSync(config, disabled);
+      expect((await checkAntigravityScope(local, "", true)).ready).toBe(false);
+      expect((await checkAntigravityScope(local, "", false)).ready).toBe(false);
+      expect((await inspectAntigravityDesktop(local)).diagnostics).toMatchObject({
+        directConnected: false, handshakeOk: false,
+      });
+      await expect(bindConversation(local, sid, "")).rejects.toThrow();
+      expect(api).not.toHaveBeenCalled();
+      if (reason === "removed") expect(existsSync(config)).toBe(false);
+      else expect(readFileSync(config, "utf8")).toBe(disabled);
+    },
+  );
+
+  it("keeps alternatives accessible while preserving a damaged local manifest", async () => {
+    const { local, other } = profiles();
+    prepareSidecar(local, "");
+    const file = join(sidecarPath(local, ""), "sidecar.json");
+    writeFileSync(file, "custom");
+    const id = basename(await startWorker(other, "", () => ""));
+    expect(await checkAntigravityScope(local, "", false)).toMatchObject({
+      ready: false, choices: [{ id, ready: true }],
+    });
+    expect((await checkAntigravityScope(local, "", false, id)).ready).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe("custom");
+  });
+
+  it("refuses to resume a session if the host replaces the dedicated project", async () => {
+    const { local, config } = profiles();
+    const api = vi.fn(() => metadata([]));
+    const id = basename(await startWorker(local, "", api));
+    await bindConversation(local, sid, "");
+    api.mockClear();
+    writeFileSync(config, JSON.stringify({ sidecars: { [id]: { enabled: true, projectId: "new" } } }));
+    await expect(bindConversation(local, sid, "")).rejects.toThrow("切回原连接");
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it("rechecks host authorization after metadata and before sending the actual prompt", async () => {
+    const { local, project, config } = profiles();
+    const id = basename(sidecarPath(local, project));
+    const disabled = JSON.stringify({ sidecars: { [id]: { enabled: false } } });
+    const api = vi.fn((args: string[]) => {
+      if (args[0] !== "get-conversation-metadata") throw Error("unexpected model call");
+      writeFileSync(config, disabled);
+      return metadata([pathToFileURL(project).href]);
+    });
+    await startWorker(local, project, api);
+    expect((await checkAntigravityScope(local, project, true)).ready).toBe(true);
+    const beforeSend = vi.fn();
+    const result = await runAntigravityDesktopTurn({ ...options(local, project), beforeSend });
+    expect(result.ok).toBe(false);
+    expect(api.mock.calls).toEqual([[["get-conversation-metadata", sid]]]);
+    expect(beforeSend).not.toHaveBeenCalled();
+    expect(readFileSync(config, "utf8")).toBe(disabled);
+  });
+
+  it.each(["launcher", "worker", "arguments", "permissions", "workspaces"])(
+    "rejects another profile's edited %s even if its socket still responds",
+    async (change) => {
+      const { local, other, project, config } = profiles();
+      const api = vi.fn(() => "");
+      const dir = await startWorker(other, project, api);
+      const path = join(dir, "sidecar.json");
+      const enabled = readFileSync(config, "utf8");
+      const spec = JSON.parse(readFileSync(path, "utf8"));
+      if (change === "launcher") spec.command = join(other, "custom-launcher");
+      if (change === "worker") spec.args[0] = join(other, "custom-worker.js");
+      if (change === "arguments") spec.args.push("extra");
+      if (change === "permissions") spec.agent_permissions.extra = true;
+      if (change === "workspaces") spec.agent_permissions.workspace_uris.push(pathToFileURL(other).href);
+      const edited = JSON.stringify(spec, null, 2) + "\n";
+      writeFileSync(path, edited);
+      await expect(checkAntigravityScope(local, project, false, basename(dir))).rejects.toThrow();
+      expect((await checkAntigravityScope(local, project, true)).ready).toBe(false);
+      expect(existsSync(sidecarPath(local, project))).toBe(false);
+      expect(readFileSync(path, "utf8")).toBe(edited);
+      expect(readFileSync(config, "utf8")).toBe(enabled);
+      expect(api).not.toHaveBeenCalled();
+    },
+  );
 });

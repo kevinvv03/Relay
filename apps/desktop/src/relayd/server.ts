@@ -64,7 +64,10 @@ export async function dispatch(
     if (method === "agent.prepareAntigravity") {
       if (!reviewKey || params._reviewKey !== reviewKey)
         throw new Error("只允许桌面端准备 Sidecar");
-      result = await checkAntigravityScope(dataDir, String(params.workspacePath ?? ""), params.checkOnly === true);
+      result = await checkAntigravityScope(
+        dataDir, String(params.workspacePath ?? ""), params.checkOnly === true,
+        typeof params.selection === "string" ? params.selection : undefined,
+      );
     } else if (method.startsWith("review.")) {
       if (!["review.request","review.ack"].includes(method) && (!reviewKey || params._reviewKey !== reviewKey))
         throw new Error("只允许桌面端确认审查");

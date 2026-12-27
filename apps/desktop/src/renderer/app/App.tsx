@@ -699,6 +699,15 @@ export function App() {
             try {
               const res = await window.relay.detectAgents();
               setDetected(res.detected);
+              // A sidecar can become ready or be revoked outside Relay.
+              // Sync saved Antigravity rows without running a model test.
+              const host = res.detected.find(item => item.kind === "antigravity_desktop");
+              const stale = agents.filter(agent => host && agent.kind === host.kind &&
+                (agent.status !== host.status || agent.detail !== host.detail));
+              if (stale.length) {
+                for (const agent of stale) await window.relay.testAgent(agent.id, false);
+                await Promise.all([loadAgents(), loadGroups(), loadDirectThreads()]);
+              }
             } catch (e) {
               notify(String(e).replace(/^.*Error: /, ""));
             } finally {
