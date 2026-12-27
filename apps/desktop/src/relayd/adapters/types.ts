@@ -57,6 +57,8 @@ export type AgentRunEvent =
   | { type: "error"; message: string };
 
 export interface AgentRunResult {
+  /** A write request was sent but the host never confirmed its termination. */
+  unconfirmed?: boolean;
   ok: boolean;
   reply: string;
   error: string;

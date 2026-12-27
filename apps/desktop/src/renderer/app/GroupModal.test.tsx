@@ -84,7 +84,6 @@ it("renders configured agent status and never echoes API secrets", () => {
       onDetect={async () => undefined}
       onSave={async () => undefined}
       onTest={async () => undefined}
-      onHarnessAuth={async () => undefined}
       onRemove={async () => undefined}
     />,
   );
@@ -96,7 +95,7 @@ it("renders configured agent status and never echoes API secrets", () => {
   expect(html).toContain("/usr/local/bin/codex");
 });
 
-it("keeps setup guidance visible for older host errors and scopes auth to desktop Harness", () => {
+it("keeps setup guidance visible for older host errors without asking for transport configuration", () => {
   const base = {
     endpoint: "", model: "", hasSecret: false, status: "error" as const, checkedAt: "", createdAt: "",
   };
@@ -109,12 +108,12 @@ it("keeps setup guidance visible for older host errors and scopes auth to deskto
       ]}
       detected={[]} busy={false} onDetect={async () => undefined}
       onSave={async () => undefined} onTest={async () => undefined}
-      onHarnessAuth={async () => undefined} onRemove={async () => undefined}
+      onRemove={async () => undefined}
     />,
   );
   expect(html.match(/待配置/g)).toHaveLength(2);
   expect(html).toContain("连接失败");
-  expect(html).toContain("dsh headless 缺少模型凭据");
-  expect(html.match(/允许 Harness 使用已保存的桌面授权/g)).toHaveLength(1);
+  expect(html).toContain("确认登录和模型可用");
+  expect(html).not.toMatch(/dsh headless|允许 Harness 使用|type="checkbox"/);
   expect(html).toContain("https://zcode.z.ai/en/docs/configuration");
 });

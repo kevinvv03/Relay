@@ -29,7 +29,6 @@ const allowed = new Set([
   "agent.save",
   "agent.remove",
   "agent.test",
-  "agent.setHarnessAuth",
   "agent.startCodexDaemon",
   "agent.bindAntigravitySession",
   "agent.prepareAntigravity",
@@ -253,7 +252,7 @@ function connect() {
     ) {
       throw new Error("Request denied");
     }
-    if (method.startsWith("review.") || method === "agent.prepareAntigravity" || method === "agent.setHarnessAuth") {
+    if (method.startsWith("review.") || method === "agent.prepareAntigravity") {
       return callBackend(method, {...(params as object), _reviewKey:reviewKey});
     }
     if (method === "system.openLogsDir") {

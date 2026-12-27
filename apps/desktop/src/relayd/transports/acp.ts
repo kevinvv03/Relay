@@ -9,6 +9,7 @@ const MAX_UNKNOWN_TYPES = 32;
 
 export interface AcpCapabilities {
   loadSession: boolean;
+  resumeSession?: boolean;
   promptCapabilities?: Record<string, unknown>;
   mcpCapabilities?: Record<string, unknown>;
 }
@@ -21,6 +22,12 @@ export interface AcpAgentInfo {
 export interface AcpSessionOptions {
   command: string;
   args: string[];
+  /** Host-specific constraints for a bundled ACP server. */
+  profile?: {
+    env: Record<string, string>;
+    sessionId: RegExp;
+    selectModel: (configOptions: unknown) => string | undefined;
+  };
   cwd?: string;
   prompt: string;
   sessionId?: string;
@@ -34,6 +41,7 @@ export interface AcpSessionOptions {
 }
 
 export interface AcpSessionResult {
+  unconfirmed?: boolean;
   ok: boolean;
   reply: string;
   error: string;
@@ -183,6 +191,7 @@ function parseInitCapabilities(init: unknown): {
     agentInfo?: { name?: unknown; version?: unknown };
     agentCapabilities?: {
       loadSession?: unknown;
+      sessionCapabilities?: { resume?: unknown };
       promptCapabilities?: Record<string, unknown>;
       mcpCapabilities?: Record<string, unknown>;
     };
@@ -201,6 +210,7 @@ function parseInitCapabilities(init: unknown): {
     agentInfo,
     capabilities: {
       loadSession: Boolean(obj.agentCapabilities?.loadSession),
+      resumeSession: Boolean(obj.agentCapabilities?.sessionCapabilities?.resume),
       promptCapabilities: obj.agentCapabilities?.promptCapabilities,
       mcpCapabilities: obj.agentCapabilities?.mcpCapabilities,
     },
@@ -328,7 +338,7 @@ export async function runAcpSession(
       cwd: opts.cwd,
       detached: true,
       stdio: ["pipe", "pipe", "pipe"],
-      env: buildSanitizedEnv(),
+      env: { ...buildSanitizedEnv(), ...opts.profile?.env },
     });
     opts.onSpawn?.(proc);
     if (!proc.stdout || !proc.stdin) {
@@ -342,6 +352,7 @@ export async function runAcpSession(
       };
     }
 
+    proc.stdin.on("error", () => rpc?.close());
     const resetIdleTimer = () => {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
@@ -376,6 +387,7 @@ export async function runAcpSession(
       (method, params) => {
         resetIdleTimer();
         if (method !== "session/update" || !prompting || (params.sessionId && params.sessionId !== activeSessionId)) return;
+        if (opts.profile && params.sessionId !== activeSessionId) return;
         const update = params.update as
           | { sessionUpdate?: string; content?: { type?: string; text?: string } }
           | undefined;
@@ -436,7 +448,15 @@ export async function runAcpSession(
       capabilities = parsedInit.capabilities;
       agentInfo = parsedInit.agentInfo;
 
-      if (opts.sessionId && capabilities.loadSession) {
+      if (opts.profile && (init as {protocolVersion?:unknown})?.protocolVersion !== 1)
+        throw new Error("Unsupported ACP version");
+      if (opts.profile && opts.sessionId) {
+        if (!capabilities.resumeSession || !opts.profile.sessionId.test(opts.sessionId))
+          throw new Error("Cannot resume ACP session");
+        await rpc.request("session/resume", {
+          sessionId: opts.sessionId, cwd: opts.cwd || process.cwd(), mcpServers: [],
+        }, 15_000);
+      } else if (opts.sessionId && capabilities.loadSession) {
         await rpc.request(
           "session/load",
           {
@@ -455,8 +475,20 @@ export async function runAcpSession(
             mcpServers: [],
           },
           15_000,
-        )) as { sessionId?: string };
-        activeSessionId = String(created?.sessionId ?? "");
+        )) as { sessionId?: string; configOptions?: unknown };
+        activeSessionId = typeof created?.sessionId === "string" ? created.sessionId : "";
+        if (opts.profile) {
+          if (!opts.profile.sessionId.test(activeSessionId)) throw new Error("Invalid ACP session");
+          const value = opts.profile.selectModel(created.configOptions);
+          if (value) {
+            const selected = await rpc.request("session/set_config_option", {
+              sessionId: activeSessionId, configId: "model", value,
+            }, 15_000) as { configOptions?: unknown };
+            if (!Array.isArray(selected?.configOptions) ||
+                !selected.configOptions.some(option => option?.id === "model" && option.currentValue === value))
+              throw new Error("Model selection was not confirmed");
+          }
+        }
       }
 
       if (!activeSessionId) {
@@ -471,6 +503,7 @@ export async function runAcpSession(
         };
       }
 
+      if (opts.signal.aborted) throw new Error("Cancelled");
       prompting = true;
       const completion = await rpc.request(
         "session/prompt",
@@ -520,6 +553,7 @@ export async function runAcpSession(
       ok: false,
       reply: accumulated.trim(),
       error: reason,
+      unconfirmed: prompting,
       sessionId: activeSessionId,
       capabilities,
       agentInfo,

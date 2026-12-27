@@ -33,7 +33,6 @@ interface DirectThreadRow {
   agent_name?: string;
   agent_kind?: string;
   agent_endpoint?: string;
-  harness_auth?: number;
   agent_model?: string;
   agent_protocol?: string;
   agent_models_json?: string;
@@ -145,7 +144,7 @@ function queryThread(dataDir: string, id: string): DirectThreadRow | undefined {
                 t.last_message_at, t.created_at, t.updated_at,
                 a.name AS agent_name, a.kind AS agent_kind, a.endpoint AS agent_endpoint,
                 a.model AS agent_model, a.protocol AS agent_protocol,
-                a.models_json AS agent_models_json, a.status AS agent_status, a.harness_auth
+                a.models_json AS agent_models_json, a.status AS agent_status
          FROM direct_threads t
          LEFT JOIN agent_connections a ON a.id = t.agent_id
          WHERE t.id = ?`,
@@ -515,13 +514,14 @@ function startAssistantGeneration(
         reply = res.reply;
         error = res.error;
       } else if (kind === "zcode_desktop" || kind === "zcode_cli") {
-        const directCwd = join(dataDir, "direct-sandbox");
+        const directCwd = join(dataDir, "direct-sandbox", kind === "zcode_desktop" ? threadId : "");
         mkdirSync(directCwd, { recursive: true });
         const conversation = messages
           .filter((m) => m.role === "user" || m.role === "assistant")
           .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content}`)
           .join("\n\n");
         const res = await runZcodeTurn({
+          desktop: kind === "zcode_desktop", noTools: true,
           endpoint: thread.agent_endpoint || (kind === "zcode_desktop" ? "/Applications/ZCode.app" : "zcode"),
           workspacePath: directCwd,
           prompt: conversation || messages.filter((m) => m.role === "user").pop()?.content || "",
@@ -534,14 +534,14 @@ function startAssistantGeneration(
         reply = res.reply;
         error = res.error;
       } else if (kind === "deepseek_desktop" || kind === "deepseek_cli") {
-        const directCwd = join(dataDir, "direct-sandbox");
+        const directCwd = join(dataDir, "direct-sandbox", kind === "deepseek_desktop" ? threadId : "");
         mkdirSync(directCwd, { recursive: true });
         const conversation = messages
           .filter((m) => m.role === "user" || m.role === "assistant")
           .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content}`)
           .join("\n\n");
         const res = await runDeepseekTurn({
-          useHarnessAuth: kind === "deepseek_desktop" && thread.harness_auth === 1,
+          desktop: kind === "deepseek_desktop", readOnly: true,
           endpoint:
             thread.agent_endpoint ||
             (kind === "deepseek_desktop" ? "/Applications/DeepSeek Harness.app" : "dsh"),

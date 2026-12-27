@@ -250,6 +250,13 @@ export function getGroup(dataDir: string, params: Data): Data {
   return withDb(dataDir, (db) => loadGroupFromDb(db, groupId));
 }
 
+// App server and ACP sessions must originate from this member's own turn.
+// A create/edit request cannot import an arbitrary desktop conversation.
+function managedByApp(db: DatabaseSync, agent: string): boolean {
+  return !!db.prepare(`SELECT 1 FROM agent_connections WHERE id = ?
+    AND kind IN ('deepseek_desktop','zcode_desktop')`).get(agent);
+}
+
 export function createGroup(dataDir: string, params: Data): Data {
   const name = validText(params.name, 120).trim();
   const workspacePath = normalizeWorkspacePath(params.workspacePath);
@@ -277,7 +284,7 @@ export function createGroup(dataDir: string, params: Data): Data {
         m.agentId,
         m.promptMode,
         m.promptText,
-        m.sessionId,
+        m.sessionId && managedByApp(db, m.agentId) ? "" : m.sessionId,
         m.sortOrder,
         now,
       );
@@ -314,6 +321,7 @@ export function updateGroup(dataDir: string, params: Data): Data {
     for (const m of members) {
       const old = db.prepare("SELECT agent_id, role, session_id FROM group_members WHERE group_id=? AND id=?")
         .get(groupId, m.id) as {agent_id:string; role:string; session_id:string} | undefined;
+      if (m.sessionId && old?.session_id !== m.sessionId && managedByApp(db, m.agentId)) m.sessionId = "";
       if (old && (old.agent_id !== m.agentId || old.role !== m.role || row.workspace_path !== workspacePath)
           && old.session_id === m.sessionId) m.sessionId = "";
     }

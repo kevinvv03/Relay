@@ -1,9 +1,8 @@
 import { existsSync, readFileSync, mkdirSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { dispatch } from "./server.js";
-import { createGroup } from "./groups.js";
+import { createGroup, getGroup, updateGroup } from "./groups.js";
 import { createDirectThread, sendDirectMessage } from "./direct.js";
 import { chatDispatch } from "./chat.js";
-import { saveAgent, testAgent, listAgents, setHarnessAuth } from "./agents.js";
+import { saveAgent, testAgent, listAgents } from "./agents.js";
 import { closeDatabase, openDatabase } from "./db.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +12,7 @@ import { checkAgentCompatibility, extractVersionToken } from "./compatibility.js
 import {
   buildDeepseekHeadlessArgs,
   extractDeepseekSessionId,
+  inspectDeepseekDesktop,
   resolveDeepseekBinary,
   runDeepseekTurn,
 } from "./nativeDeepseek.js";
@@ -95,13 +95,17 @@ else {
     expect(listAgents(dir)[0]?.detail).not.toContain("unexpected response");
   });
 
-  it("migrates version-only records without erasing previously verified responses", () => {
+  it("retires version-only checks and superseded desktop probes but keeps current results", () => {
     const dir = makeTmp();
     const insert = openDatabase(dir).prepare(`INSERT INTO agent_connections
       (id,name,kind,endpoint,model,status,detail,checked_at,created_at)
       VALUES (?,?,?,'','','available',?,'','')`);
     const kinds = ["zcode_cli", "zcode_desktop", "deepseek_cli", "deepseek_desktop"];
     for (const kind of kinds) insert.run(kind, kind, kind, "1.2.3 · 已检测到（未验证登录状态）");
+    for (const kind of ["deepseek_desktop", "zcode_desktop"]) {
+      insert.run("legacy-" + kind, kind + " old", kind, "已收到模型的测试回复");
+      insert.run("current-" + kind, kind + " new", kind, "已收到桌面引擎的测试回复");
+    }
     insert.run("verified", "live", "deepseek_cli", "已收到模型的测试回复");
     closeDatabase(dir);
     try {
@@ -110,6 +114,10 @@ else {
         expect(records.find(agent => agent.id === kind)).toMatchObject({
           status: "detected", detail: "已检测到，尚未调用模型",
         });
+      }
+      for (const kind of ["deepseek_desktop", "zcode_desktop"]) {
+        expect(records.find(agent => agent.id === "legacy-" + kind)?.status).toBe("detected");
+        expect(records.find(agent => agent.id === "current-" + kind)?.status).toBe("available");
       }
       expect(records.find(agent => agent.id === "verified")?.status).toBe("available");
     } finally {
@@ -234,7 +242,15 @@ it("directs desktop users to model settings without assuming an installed termin
   const script = join(resources, "zcode.cjs");
   const failure = `#!/usr/bin/env node
 if (process.argv.includes("--version")) console.log("0.18.4");
-else { console.error("Select a model before sending a message (private-diagnostic)"); process.exitCode = 1; }
+else if (process.argv.includes("app-server")) {
+  const readline = require("node:readline");
+  readline.createInterface({input:process.stdin}).on("line", data=>{
+    const msg = JSON.parse(data);
+    if (msg.method==="session/create") console.log(JSON.stringify({id:msg.id,result:{
+      session:{sessionId:"sess_example",workspace:msg.params.workspace},settings:{model:{available:[]}},
+    }}));
+  });
+} else { console.error("Select a model before sending a message (private-diagnostic)"); process.exitCode = 1; }
 `;
   const terminal = join(dir, "standalone");
   writeFileSync(terminal, failure, {mode:0o755});
@@ -267,57 +283,126 @@ it("distinguishes setup failures from missing executables without echoing diagno
   }
 });
 
-it("scopes managed auth to one desktop endpoint across verification, group and direct turns", async () => {
-  const dir = makeTmp();
+function harnessApp(dir:string) {
   const endpoint = join(dir, "Harness.app");
   const bin = join(endpoint, "Contents/Resources/runtime/cli/bin");
   mkdirSync(bin, { recursive: true });
-  const log = join(dir, "overlays");
+  const log = join(dir, "requests");
   writeFileSync(join(bin, "dsh"), `#!/usr/bin/env node
-const fs = require('node:fs');
-const [mode, flag, file] = process.argv.slice(2);
-if (mode === '--version') console.log('0.3.0');
-else if (mode === 'headless' && flag === '--patch') {
-  const auth = JSON.parse(fs.readFileSync(file, 'utf8'));
-  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({file, auth}) + '\\n');
-  const input = fs.readFileSync(0, 'utf8');
-  console.log(input.match(/Reply only with this number,[^0-9]+([1-9][0-9]{8})/)?.[1] || 'done');
-} else {
-  console.error('MISSING_CREDENTIAL private-diagnostic');
-  process.exitCode = 1;
-}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args.join(" ") === "--profile acp --help") { console.log("Usage: dsh --profile acp"); process.exit(); }
+if (args.join(" ") !== "--profile acp") process.exit(2);
+const send = obj => console.log(JSON.stringify({jsonrpc:"2.0", ...obj}));
+const sid = "5d54fe34-180b-48c9-8a76-949c90ba48c8";
+const model = JSON.stringify(["deepseek-official","deepseek-v4-flash"]);
+const account = JSON.stringify(["deepseek-account","deepseek-v4-flash"]);
+const flavor = process.env.RELAY_TEST_HARNESS;
+const options = [{group:"deepseek-account",options:[{value:account}]}];
+let prompt, reply;
+require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+  const {id,method,params,result}=JSON.parse(line);
+  fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({method, mode:process.env.DSH_PERMISSION_MODE, params,result})+'\\n');
+  if (method === "initialize") send({id,result:{protocolVersion:1,agentCapabilities:{sessionCapabilities:{resume:{}}}}});
+  if (method === "session/new") send({id,result:{sessionId:sid,configOptions:[{
+    id:"model",currentValue:flavor==="custom" ? "custom" : model,options:flavor==="missing"?[]:options
+  }]}});
+  if (method === "session/resume") send({id,result:{}});
+  if (method === "session/set_config_option") send({id,result:{configOptions:[
+    {id:"model",currentValue:flavor==="invalid" ? model : params.value}
+  ]}});
+  if (method === "session/prompt") {
+    if (flavor==="disconnect") return process.exit(0);
+    if (flavor==="missing") return send({id,error:{code:-32603,message:"Internal error: no API key for provider route private-diagnostic"}});
+    prompt=id;
+    reply=params.prompt[0].text.match(/Reply only with this number,[^0-9]+([1-9][0-9]{8})/)?.[1] || 'done';
+    send({id:"permission",method:"session/request_permission",params:{sessionId:sid,options:[
+      {kind:"allow_once",optionId:"allow"},{kind:"reject_once",optionId:"reject"}
+    ]}});
+  }
+  if (id === "permission") {
+    const chunk=sessionId=>send({method:"session/update",params:{sessionId,update:{
+      sessionUpdate:"agent_message_chunk",content:{type:"text",text:reply}
+    }}});
+    chunk("foreign");chunk(sid);
+    send({id:prompt,result:{stopReason:"end_turn"}});
+  }
+});
 `, {mode:0o755});
-  const entry = { kind: "deepseek_desktop", name: "Harness", endpoint };
-  const {id} = await saveAgent(dir, {...entry, useHarnessAuth: true});
-  const verify = () => testAgent(dir, {id, verifyResponse: true});
-  const first = await verify();
-  expect(first).toMatchObject({status: "error", useHarnessAuth: false});
-  expect(first.detail).toContain("headless");
-  expect(first.detail).not.toContain("private-diagnostic");
-  const enable = { id, checkedAt: first.checkedAt, enabled: true };
-  await expect(dispatch(dir, "agent.setHarnessAuth", enable)).rejects.toThrow("仅限桌面端");
-  expect(() => setHarnessAuth(dir, {...enable, checkedAt:"stale"})).toThrow("变更");
-  setHarnessAuth(dir, enable);
-  expect(await verify()).toMatchObject({status:"available", useHarnessAuth:true});
-  closeDatabase(dir);
-  expect(listAgents(dir)[0]?.useHarnessAuth).toBe(true);
-  const group = createGroup(dir, {name:"Team", members:[{displayName:"Writer",role:"developer",agentId:id}]});
+  const entries = () => existsSync(log) ? readFileSync(log,"utf8").trim().split("\n").map(line=>JSON.parse(line)) : [];
+  return {endpoint,entries};
+}
+
+it("uses the bundled ACP profile for testing, direct messages and group turns without granting extra tools", async () => {
+  const dir = makeTmp();
+  const {endpoint,entries} = harnessApp(dir);
+  const entry = {kind:"deepseek_desktop", name:"Harness", endpoint};
+  const {id,status,detail} = await saveAgent(dir, entry);
+  expect(status).toBe("detected");
+  expect(detail).not.toMatch(/CLI|headless|ACP/);
+  expect(entries()).toEqual([]);
+  expect((await testAgent(dir,{id,verifyResponse:true})).status).toBe("available");
+  const group = createGroup(dir,{name:"Team",members:[{
+    displayName:"Writer", role:"general", agentId:id, sessionId:"app-ro:5d54fe34-180b-48c9-8a76-949c90ba48c8",
+  }]});
+  const members=()=>getGroup(dir,{id:group.id}).members as {id:string;agentId:string;sessionId:string}[];
+  expect(members()[0].sessionId).toBe("");
   const thread = createDirectThread(dir, {agentId:id});
   sendDirectMessage(dir, {threadId:thread.id,content:"hello"});
-  chatDispatch(dir, "chat.send", {groupId:group.id, mode:"chat", content:"@Writer hello"});
-  const entries = () => readFileSync(log,"utf8").trim().split("\n").map(line => JSON.parse(line));
-  await expect.poll(() => entries().length === 3 && entries().every(item => !existsSync(item.file)), {timeout:3000}).toBe(true);
-  expect(new Set(entries().map(item => item.file)).size).toBe(3);
-  for (const item of entries()) {
-    expect(item.auth).toEqual(["credentials","authorization","deepseek-account"].map(id => ({id,disabled:false})));
+  const ask=()=>chatDispatch(dir, "chat.send",{groupId:group.id,mode:"chat",content:"@Writer hello"});
+  ask();
+  await expect.poll(()=>members()[0].sessionId,{timeout:4000}).toMatch(/^app-ro:/);
+  await expect.poll(()=>entries().filter(e=>e.result).length,{timeout:4000}).toBe(3);
+  ask();
+  await expect.poll(()=>entries().filter(e=>e.result).length,{timeout:4000}).toBe(4);
+  const all = entries();
+  expect(all.some(e=>e.params?.cwd === join(dir,"direct-sandbox",String(thread.id)))).toBe(true);
+  expect(all.filter(e=>e.method==="session/resume")).toHaveLength(1);
+  expect(all.every(e=>e.mode==="read-only")).toBe(true);
+  const selections=all.filter(e=>e.method==="session/set_config_option");
+  expect(selections).toHaveLength(3);
+  expect(selections.every(e=>e.params.value==='["deepseek-account","deepseek-v4-flash"]')).toBe(true);
+  expect(all.filter(e=>e.result).every(e=>e.result.outcome.optionId==="reject")).toBe(true);
+  await expect.poll(()=>openDatabase(dir).prepare("SELECT count(*) AS n FROM group_runs WHERE state='accepted'").get()?.n,{timeout:3000}).toBe(2);
+  updateGroup(dir, {id:group.id,name:"Team",members:[{...members()[0],sessionId:"app-ro:foreign"}]});
+  expect(members()[0].sessionId).toBe("");
+  closeDatabase(dir);
+});
+
+it("respects a custom model, rejects unconfirmed account selection, and never retries a failed turn", async () => {
+  for (const flavor of ["custom","invalid","missing"]) {
+    vi.stubEnv("RELAY_TEST_HARNESS",flavor);
+    const dir=makeTmp();
+    const {endpoint,entries}=harnessApp(dir);
+    const {id}=await saveAgent(dir,{kind:"deepseek_desktop",name:"Harness",endpoint});
+    const result=await testAgent(dir,{id,verifyResponse:true});
+    expect(result.status).toBe(flavor==="custom"?"available":"error");
+    expect(entries().filter(e=>e.method==="session/prompt")).toHaveLength(flavor==="invalid"?0:1);
+    expect(entries().filter(e=>e.method==="session/set_config_option")).toHaveLength(flavor==="invalid"?1:0);
+    if (flavor==="missing") expect(result.detail).toContain("登录");
+    expect(result.detail).not.toMatch(/private-diagnostic|ACP|headless/);
+    closeDatabase(dir);
   }
-  const current = () => listAgents(dir).find(row => row.id === id)!;
-  setHarnessAuth(dir, {id, checkedAt:current().checkedAt, enabled:false});
-  expect(await verify()).toMatchObject({status:"error",useHarnessAuth:false});
-  expect(entries()).toHaveLength(3);
-  setHarnessAuth(dir, {id, checkedAt:current().checkedAt, enabled:true});
-  expect((await saveAgent(dir, {...entry,id,endpoint:join(dir,"Other.app")})).useHarnessAuth).toBe(false);
-  const cli = await saveAgent(dir, {kind:"deepseek_cli",endpoint:join(bin,"dsh"),name:"cli"});
-  expect(() => setHarnessAuth(dir, {...cli,enabled:true})).toThrow("变更");
+});
+
+it("retains the writer reservation if Harness disconnects during a prompt", async () => {
+  const dir = makeTmp();
+  vi.stubEnv("RELAY_TEST_HARNESS", "disconnect");
+  const { endpoint } = harnessApp(dir);
+  const result = await runDeepseekTurn({
+    endpoint, desktop: true, readOnly: false, workspacePath: dir,
+    signal: new AbortController().signal, prompt: "Write a short note", timeoutMs: 2000,
+  });
+  expect(result).toMatchObject({ ok: false, unconfirmed: true });
+});
+
+it("refuses a standalone program in place of either desktop application",async()=>{
+  const dir=makeTmp();
+  expect(inspectDeepseekDesktop("/").status).toBe("unavailable");
+  for (const kind of ["zcode_desktop","deepseek_desktop"]) {
+    const agent = await saveAgent(dir,{kind, name:"Invalid",endpoint:process.execPath});
+    expect(agent.status).toBe("unavailable");
+    expect(agent.endpoint).toBe(process.execPath);
+  }
   closeDatabase(dir);
 });

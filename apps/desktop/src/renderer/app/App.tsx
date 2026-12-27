@@ -738,15 +738,6 @@ export function App() {
             return saved;
           }}
           onFetchModels={(params) => window.relay.fetchModels(params)}
-          onHarnessAuth={(agent, enabled) =>
-            attempt(async () => {
-              await window.relay.setHarnessAuth(agent.id, agent.checkedAt, enabled);
-              await loadAgents();
-              await loadGroups();
-              await loadDirectThreads();
-              notify("已更新授权方式，请重新验证对话");
-            })
-          }
           onTestAgent={(id) =>
             attempt(async () => {
               const res = await window.relay.testAgent(id);

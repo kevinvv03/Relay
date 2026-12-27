@@ -365,7 +365,6 @@ function rowToAgent(r: {
   protocol?: string;
   models_json?: string;
   has_secret: number;
-  harness_auth: number;
   status: string;
   detail: string;
   checked_at: string;
@@ -383,7 +382,6 @@ function rowToAgent(r: {
     protocol,
     models: parseModelsJson(r.models_json, r.model),
     hasSecret: Boolean(r.has_secret),
-    useHarnessAuth: r.kind === "deepseek_desktop" && r.harness_auth === 1,
     status: r.status,
     detail: r.detail,
     checkedAt: r.checked_at,
@@ -396,7 +394,7 @@ export function listAgents(dataDir: string): Data[] {
   return withDb(dataDir, (db) => {
     const rows = db
       .prepare(
-        `SELECT id, name, kind, endpoint, model, protocol, models_json, has_secret, harness_auth, status, detail, checked_at, created_at
+        `SELECT id, name, kind, endpoint, model, protocol, models_json, has_secret, status, detail, checked_at, created_at
          FROM agent_connections ORDER BY created_at ASC`,
       )
       .all() as Array<Parameters<typeof rowToAgent>[0]>;
@@ -525,8 +523,6 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
        (id, name, kind, endpoint, model, protocol, models_json, has_secret, status, detail, checked_at, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
-         harness_auth = CASE WHEN kind = excluded.kind AND endpoint = excluded.endpoint
-                             THEN harness_auth ELSE 0 END,
          name = excluded.name,
          kind = excluded.kind,
          endpoint = excluded.endpoint,
@@ -553,7 +549,7 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
     );
     const saved = db
       .prepare(
-        `SELECT id, name, kind, endpoint, model, protocol, models_json, has_secret, harness_auth, status, detail, checked_at, created_at
+        `SELECT id, name, kind, endpoint, model, protocol, models_json, has_secret, status, detail, checked_at, created_at
          FROM agent_connections WHERE id = ?`,
       )
       .get(id) as Parameters<typeof rowToAgent>[0];
@@ -584,7 +580,7 @@ export function removeAgent(dataDir: string, params: Data): Data {
 
 // A version check is enough to add a connection. Only an explicit test runs
 // the model. Do not put its raw output or local diagnostics in the database.
-async function verifyResponse(kind: string, endpoint: string, useHarnessAuth: boolean) {
+async function verifyResponse(kind: string, endpoint: string) {
   const workspacePath = mkdtempSync(join(tmpdir(), "relay-probe-"));
   const marker = String(randomInt(100_000_000, 1_000_000_000));
   // A cold desktop host loads its own system instructions before inference.
@@ -599,25 +595,19 @@ async function verifyResponse(kind: string, endpoint: string, useHarnessAuth: bo
   };
   try {
     const result = kind.startsWith("zcode_")
-      ? await runZcodeTurn({ ...options, readOnly: true })
-      : await runDeepseekTurn({ ...options, useHarnessAuth });
+      ? await runZcodeTurn({ ...options, desktop: kind === "zcode_desktop", noTools: true, readOnly: true })
+      : await runDeepseekTurn({ ...options, desktop: kind === "deepseek_desktop", readOnly: true });
     if (options.signal.aborted)
       return { status: "error", detail: "模型测试超过 60 秒，请稍后重试" };
     if (result.ok && result.reply.trim() === marker)
-      return { status: "available", detail: "已收到模型的测试回复" };
+      return { status: "available", detail: kind.endsWith("_desktop") ? "已收到桌面引擎的测试回复" : "已收到模型的测试回复" };
     if (result.ok && result.reply.trim())
       return { status: "error", detail: "回复内容与测试要求不一致，请重试或检查所选模型" };
-    if (result.error?.startsWith("ZCode 尚未选择模型"))
-      return { status: "error", detail: zcodeModelHint(endpoint) };
-    if (result.error?.startsWith("DeepSeek Harness 缺少模型凭据")) {
-      const action = useHarnessAuth
-        ? "已请求使用已保存的授权，请检查 Harness 账号与所选模型的权限"
-        : kind === "deepseek_desktop"
-          ? "请按需启用下方的桌面授权，或配置 headless 的模型凭据"
-          : "请按服务商说明为 headless 配置模型凭据";
-      return { status: "error", detail: "dsh headless 缺少模型凭据。" + action };
-    }
-    return { status: "error", detail: "未收到预期回复，请在应用中检查模型、网络和授权" };
+    const detail = result.error?.startsWith("ZCode 尚未选择模型") ? zcodeModelHint(endpoint)
+      : kind === "deepseek_desktop" || kind === "zcode_desktop" ? result.error
+      : result.error?.startsWith("DeepSeek Harness 缺少模型凭据") ? "请为独立终端配置模型凭据"
+      : "未收到预期回复，请在应用中检查模型、网络和授权";
+    return { status: "error", detail };
   } finally {
     rmSync(workspacePath, { recursive: true, force: true });
   }
@@ -629,7 +619,7 @@ export async function testAgent(dataDir: string, params: Data): Promise<Data> {
   const row = withDb(dataDir, (db) =>
     db
       .prepare(
-        `SELECT id, name, kind, endpoint, model, protocol, models_json, has_secret, harness_auth, status, detail, checked_at, created_at
+        `SELECT id, name, kind, endpoint, model, protocol, models_json, has_secret, status, detail, checked_at, created_at
          FROM agent_connections WHERE id = ?`,
       )
       .get(id),
@@ -702,40 +692,24 @@ export async function testAgent(dataDir: string, params: Data): Promise<Data> {
 
   if (responseTests.has(row.kind) && status === "available") {
     if (params.verifyResponse === true)
-      ({status, detail} = await verifyResponse(row.kind, row.endpoint, row.kind === "deepseek_desktop" && row.harness_auth === 1));
+      ({status, detail} = await verifyResponse(row.kind, row.endpoint));
     else status = "detected";
   }
 
   return withDb(dataDir, (db) => {
     const updatedRow = db.prepare(
-      "UPDATE agent_connections SET status = ?, detail = ?, models_json = ?, checked_at = ? WHERE id = ? AND kind = ? AND endpoint = ? AND checked_at = ? AND harness_auth = ?",
-    ).run(status, detail, modelsJson, nowIso(), id, row.kind, row.endpoint, row.checked_at, row.harness_auth);
+      "UPDATE agent_connections SET status = ?, detail = ?, models_json = ?, checked_at = ? WHERE id = ? AND kind = ? AND endpoint = ? AND checked_at = ?",
+    ).run(status, detail, modelsJson, nowIso(), id, row.kind, row.endpoint, row.checked_at);
     if (!updatedRow.changes) throw new Error("连接已变更，请重新测试");
     const updated = db
       .prepare(
-        `SELECT id, name, kind, endpoint, model, protocol, models_json, has_secret, harness_auth, status, detail, checked_at, created_at
+        `SELECT id, name, kind, endpoint, model, protocol, models_json, has_secret, status, detail, checked_at, created_at
          FROM agent_connections WHERE id = ?`,
       )
       .get(id) as Parameters<typeof rowToAgent>[0];
     const result = rowToAgent(updated);
     if (steps) result.steps = steps;
     return result;
-  });
-}
-
-export function setHarnessAuth(dataDir: string, params: Data): Data {
-  const { id, enabled, checkedAt } = params;
-  if (typeof id !== "string" || typeof enabled !== "boolean" || typeof checkedAt !== "string")
-    throw new Error("授权参数无效");
-  return withTx(dataDir, db => {
-    const updated = db.prepare(`UPDATE agent_connections
-      SET harness_auth = ?, checked_at = ?, status = 'unverified', detail = '授权方式已更改，请重新验证对话'
-      WHERE id = ? AND kind = 'deepseek_desktop' AND checked_at = ?`)
-      .run(Number(enabled), nowIso(), id, checkedAt);
-    if (!updated.changes) throw new Error("应用连接已变更，请刷新后重试");
-    db.prepare("UPDATE groups SET revision = revision + 1 WHERE id IN (SELECT group_id FROM group_members WHERE agent_id = ?)").run(id);
-    db.prepare("UPDATE group_members SET session_id = '' WHERE agent_id = ?").run(id);
-    return { enabled };
   });
 }
 
