@@ -148,8 +148,8 @@ export async function fetchDirectHistory(
 export async function fetchRemoteChatState(
   host: PairedHostConfig,
   groupId: string,
-  page: {before?:number;after?:number;refresh?:string[]} = {},
-): Promise<{ messages: RemoteMessage[]; activeRun: RemoteRun | null; hasOlder:boolean;allowRemoteWrite:boolean }> {
+  page: {before?:number;after?:number;refresh?:string[];historyRevision?:number} = {},
+): Promise<{ messages: RemoteMessage[]; activeRun: RemoteRun | null; hasOlder:boolean;allowRemoteWrite:boolean;historyRevision?:number }> {
   return callRemoteRpc(host, "chat.state", { groupId, limit: 60, ...page });
 }
 

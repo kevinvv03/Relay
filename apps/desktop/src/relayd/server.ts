@@ -12,6 +12,7 @@ import { chatDispatch } from "./chat.js";
 import { ensureDataDir, type Data } from "./db.js";
 import { conversationDispatch } from "./conversations.js";
 import { directDispatch } from "./direct.js";
+import { originalTurn } from "./turnRevision.js";
 import { groupDispatch } from "./groups.js";
 import { logError, logInfo, readRecentLogs } from "./logger.js";
 import { remoteDispatch } from "./remoteBridge.js";
@@ -93,14 +94,17 @@ export async function dispatch(
       delete params._reviewKey;
       result = chatDispatch(dataDir, method, { ...params, _desktop: desktop });
     } else if (method.startsWith("direct.")) {
-      result = directDispatch(dataDir, method, params);
+      const desktop = !!reviewKey && params._reviewKey === reviewKey && typeof params._remoteWrite !== "boolean";
+      delete params._reviewKey;
+      result = directDispatch(dataDir, method, {...params,_desktop:desktop});
     } else if (method.startsWith("role.")) {
       result = roleDispatch(dataDir, method, params);
     } else if (method.startsWith("group.")) {
       result = groupDispatch(dataDir, method, params);
     } else if (method.startsWith("conversation.")) {
       if (!reviewKey || params._reviewKey !== reviewKey) throw Error("仅限桌面端管理会话");
-      result = await conversationDispatch(dataDir, method, params);
+      result = method === "conversation.originalTurn" ? originalTurn(dataDir,params) :
+        await conversationDispatch(dataDir, method, params);
     } else if (method.startsWith("remote.")) {
       result = await remoteDispatch(dataDir, method, params, dispatch);
     } else {

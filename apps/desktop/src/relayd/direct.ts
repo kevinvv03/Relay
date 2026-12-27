@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { assertIdle, assertOpen, forgetOwner, recordCreatedThread } from "./conversationStore.js";
 import { inputRecorder } from "./agentInput.js";
+import { activeDirect, marker, revise, revisionPreview, visibleDirect } from "./turnRevision.js";
 import { iconForKind } from "./agents.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { logError, logInfo } from "./logger.js";
@@ -66,6 +67,7 @@ function parseImagesJson(raw: string | undefined): string[] {
 }
 
 interface DirectMessageRow {
+  revised?:string;
   id: string;
   thread_id: string;
   role: string;
@@ -122,6 +124,8 @@ function rowToThread(r: DirectThreadRow, lastSnippet = ""): Data {
 }
 
 function rowToMessage(r: DirectMessageRow): Data {
+  if (r.revised) return {id:r.id,threadId:r.thread_id,role:"system",...marker(r.revised),
+    status:"sent",createdAt:r.created_at,updatedAt:r.updated_at};
   return {
     id: r.id,
     threadId: r.thread_id,
@@ -172,7 +176,7 @@ export function listDirectThreads(dataDir: string): Data[] {
       .all() as unknown as DirectThreadRow[];
 
     const lastStmt = db.prepare(
-      `SELECT content FROM direct_messages WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1`,
+      `SELECT content FROM direct_messages WHERE thread_id = ? AND ${activeDirect} ORDER BY rowid DESC LIMIT 1`,
     );
     return rows.map((r) => {
       const last = lastStmt.get(r.id) as { content?: string } | undefined;
@@ -286,8 +290,9 @@ export function getDirectState(dataDir: string, threadId: string): Data {
   const messages = withDb(dataDir, (db) =>
     db
       .prepare(
-        `SELECT id, thread_id, role, content, reasoning, status, error, model_used, images_json, created_at, updated_at
-         FROM direct_messages WHERE thread_id = ? ORDER BY created_at ASC`,
+        `SELECT id, thread_id, role, content, reasoning, status, error, model_used, images_json, created_at, updated_at,
+           (SELECT action FROM turn_revisions t WHERE t.kind='direct' AND t.message_id=direct_messages.id) AS revised
+         FROM direct_messages WHERE thread_id = ? AND ${visibleDirect} ORDER BY rowid`,
       )
       .all(threadId),
   ) as unknown as DirectMessageRow[];
@@ -298,6 +303,8 @@ export function getDirectState(dataDir: string, threadId: string): Data {
     )),
     messages: messages.map(rowToMessage),
     streaming: activeDirectControllers.has(threadId),
+    lastTurn: activeDirectControllers.has(threadId) ? undefined :
+      withDb(dataDir, db=>revisionPreview(db,{kind:"direct",id:threadId})),
   };
 }
 
@@ -372,7 +379,7 @@ export function directContext(
   let media = 0;
   withDb(dataDir, db=>{
     const rows = db.prepare(`SELECT role, content, images_json, status FROM direct_messages
-      WHERE thread_id=? AND id!=? ORDER BY created_at DESC, rowid DESC`).iterate(threadId,assistantId);
+      WHERE thread_id=? AND id!=? AND ${activeDirect} ORDER BY created_at DESC, rowid DESC`).iterate(threadId,assistantId);
     let reply: ChatTurnMessage | undefined;
     for (const row of rows) {
       const content = String(row.content);
@@ -395,11 +402,11 @@ export function directContext(
   return recent.reverse();
 }
 
-function startAssistantGeneration(
+function prepareAssistantGeneration(
   dataDir: string,
   thread: DirectThreadRow,
   secret: string,
-): Data {
+) {
   const threadId = thread.id;
   if (activeDirectControllers.has(threadId)) {
     throw new Error("当前会话正在生成中，请先停止");
@@ -422,9 +429,8 @@ function startAssistantGeneration(
   const messages = directContext(dataDir, threadId, assistantId, thread.system_prompt);
 
   const controller = new AbortController();
-  activeDirectControllers.set(threadId, controller);
-
-  void (async () => {
+  const launch = async () => {
+    activeDirectControllers.set(threadId, controller);
     try {
       let lastFlush = 0;
       const flushDelta = (text: string, reasoning = "") => {
@@ -648,16 +654,20 @@ function startAssistantGeneration(
         activeDirectControllers.delete(threadId);
       }
     }
-  })();
+  };
 
-  return { messageId: assistantId, threadId };
+  return { launch, messageId: assistantId, threadId };
 }
 
 export function sendDirectMessage(dataDir: string, params: Data): Data {
+  return sendOrRevise(dataDir,params,false);
+}
+
+function sendOrRevise(dataDir:string, params:Data, revision:boolean):Data {
   const threadId = validText(params.threadId, 128).trim();
-  const images = sanitizeImages(params.images);
+  const images = revision ? [] : sanitizeImages(params.images);
   const rawContent = typeof params.content === "string" ? params.content.trim() : "";
-  if (!rawContent && images.length === 0) {
+  if (!(revision && params.action === "withdraw") && !rawContent && images.length === 0) {
     throw new Error("请输入消息内容或附加图片");
   }
   const content = rawContent ? validText(rawContent, 32000).trim() : "";
@@ -669,14 +679,18 @@ export function sendDirectMessage(dataDir: string, params: Data): Data {
 
   const userMsgId = randomUUID().replaceAll("-", "");
   const now = nowIso();
-  const isFirstMessage = withDb(dataDir, (db) => {
-    const cnt = db
-      .prepare("SELECT count(*) AS cnt FROM direct_messages WHERE thread_id = ?")
-      .get(threadId) as { cnt: number };
-    return cnt.cnt === 0;
-  });
-
-  withTx(dataDir, (db) => {
+  const started = withTx(dataDir, (db) => {
+    if (revision) {
+      revise(db,{kind:"direct",id:threadId},params);
+      db.prepare("DELETE FROM direct_bindings WHERE id=?").run(threadId);
+    }
+    const isFirstMessage = !db.prepare(`SELECT 1 FROM direct_messages WHERE thread_id=? AND ${activeDirect} LIMIT 1`)
+      .get(threadId);
+    if (revision && params.action === "withdraw") {
+      if (isFirstMessage && thread.auto_title)
+        db.prepare("UPDATE direct_threads SET title=?,updated_at=? WHERE id=?").run(thread.agent_name || "私聊",now,threadId);
+      return;
+    }
     db.prepare(
       `INSERT INTO direct_messages
        (id, thread_id, role, content, reasoning, status, error, model_used, images_json, created_at, updated_at)
@@ -685,18 +699,19 @@ export function sendDirectMessage(dataDir: string, params: Data): Data {
     if (isFirstMessage && thread.auto_title) {
       const autoTitle = (content || "图片对话").replace(/\s+/g, " ").trim().slice(0, 28);
       if (autoTitle) {
-        db.prepare("UPDATE direct_threads SET title = ?, auto_title = 0, updated_at = ? WHERE id = ?").run(
+        db.prepare("UPDATE direct_threads SET title = ?, updated_at = ? WHERE id = ?").run(
           autoTitle,
           now,
           threadId,
         );
       }
     }
+    return prepareAssistantGeneration(dataDir,queryThread(dataDir,threadId)!,String(params._secret ?? "").trim());
   });
-
-  const secret = String(params._secret ?? "").trim();
-  const started = startAssistantGeneration(dataDir, thread, secret);
-  return { userMessageId: userMsgId, ...started };
+  if (!started) return {withdrawn:true};
+  const {launch,...receipt} = started;
+  void launch();
+  return { userMessageId: userMsgId, ...receipt };
 }
 
 export function regenerateDirectMessage(dataDir: string, params: Data): Data {
@@ -711,17 +726,18 @@ export function regenerateDirectMessage(dataDir: string, params: Data): Data {
     db
       .prepare(
         `SELECT id FROM direct_messages WHERE thread_id = ? AND role = 'assistant'
-         ORDER BY created_at DESC LIMIT 1`,
+         AND ${activeDirect} AND rowid=(SELECT rowid FROM direct_messages
+           WHERE thread_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1)`,
       )
-      .get(threadId),
+      .get(threadId,threadId),
   ) as { id: string } | undefined;
-  if (lastAssistant) {
-    withDb(dataDir, (db) => {
-      db.prepare("DELETE FROM direct_messages WHERE id = ?").run(lastAssistant.id);
-    });
-  }
-  const secret = String(params._secret ?? "").trim();
-  return startAssistantGeneration(dataDir, thread, secret);
+  if (!lastAssistant) throw Error("没有可重新生成的回复");
+  const {launch,...receipt} = withTx(dataDir, db=>{
+    db.prepare("DELETE FROM direct_messages WHERE id = ?").run(lastAssistant.id);
+    return prepareAssistantGeneration(dataDir,thread,String(params._secret ?? "").trim());
+  });
+  void launch();
+  return receipt;
 }
 
 export function stopDirectGeneration(dataDir: string, params: Data): Data {
@@ -764,6 +780,7 @@ export function directDispatch(
     return getDirectState(dataDir, validText(params.threadId, 128).trim());
   }
   if (method === "direct.send") return sendDirectMessage(dataDir, params);
+  if (method === "direct.revise") return sendOrRevise(dataDir,params,true);
   if (method === "direct.regenerate") return regenerateDirectMessage(dataDir, params);
   if (method === "direct.stop") return stopDirectGeneration(dataDir, params);
   throw new Error("不支持的私聊操作");

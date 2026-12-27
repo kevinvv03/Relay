@@ -4,6 +4,7 @@ import { applyTurn, nextTurn, startTeam, teamFiles, type TeamWork } from "./pipe
 import { readyTeamTasks } from "./pipelines/teamDependencies.js";
 import { beforeWriting, checkFileScope, checkStagedFiles, planFiles, verifiedFiles, writtenFiles } from "./pipelines/teamFiles.js";
 import { inputRecorder } from "./agentInput.js";
+import { marker, revise, revisionPreview, visibleGroup } from "./turnRevision.js";
 import { deliverCodexMessage } from "./codexQueue.js";
 import { availableRoot, releaseWriter, reserveWriter } from "./workspaceWriters.js";
 import { createRunWorktree } from "./worktree.js";
@@ -379,6 +380,7 @@ export function captureWorkspaceDiff(workspacePath: string): string {
 }
 
 interface MessageRow {
+  revised?: string;
   delivery_round?: number;
   cursor?:number;
   id: string;
@@ -441,6 +443,10 @@ interface RunStepRow {
 }
 
 function rowToMessage(r: MessageRow): Data {
+  if (r.revised) return {
+    cursor:r.cursor,id:r.id,groupId:r.group_id,senderKind:"system",memberName:"",
+    ...marker(r.revised), status:"sent", mode:"chat",createdAt:r.created_at,updatedAt:r.updated_at,
+  };
   return {
     cursor:r.cursor,
     id: r.id,
@@ -1598,6 +1604,7 @@ const testLabels = {
 } as const;
 
 interface Checkpoint {
+  turnSource?: {user:string; plain:boolean; bound:string[]};
   binding: string;
   pendingEpoch?: number;
   confirmOnRestart?: boolean;
@@ -2131,7 +2138,7 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
         });
         const flusher = makeDeltaFlusher(dataDir, String(msg.id));
         const beforeSnapshot = readOnly ? snapshotWorkspaceChanges(workspacePath) : null;
-        const res = await executeMember({
+        const call:MemberCall = {
           messageId: String(msg.id),
           dataDir,
           runId,
@@ -2152,7 +2159,14 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
               (readOnly && member.agentKind === "antigravity_desktop" && !workspacePath)))),
           secrets,
           onDelta: turn && index === turns.length - 1 ? undefined : flusher.onDelta,
-        });
+        };
+        // Record the actual dispatch mode before contact, including failed or
+        // cancelled calls, so a later withdrawal only detaches affected hosts.
+        if (point.turnSource && !call.ephemeral && member.agentKind !== "openai_compat") {
+          point.turnSource.bound.push(String(member.id));
+          checkpoint();
+        }
+        const res = await executeMember(call);
         flusher.flush();
         const readonlyViolations = readOnly
           ? findUnexpectedChanges(beforeSnapshot, snapshotWorkspaceChanges(workspacePath))
@@ -2736,21 +2750,28 @@ export function getChatState(dataDir: string, params: Data): Data {
     ensureChatTables(db);
     const limit = typeof params.limit === "number" && Number.isSafeInteger(params.limit)
       ? Math.min(200,Math.max(1,params.limit)) : 80;
-    const before = Number(params.before) || 0;
-    const after = Number(params.after) || 0;
+    // Incremental clients otherwise retain a superseded reply indefinitely.
+    const historyRevision = typeof params._remoteWrite === "boolean" ? Number(db.prepare(
+      "SELECT COUNT(*) AS n FROM turn_revisions WHERE kind='group' AND owner_id=? AND message_id=user_id"
+    ).get(groupId)?.n) : undefined;
+    const resetPage = historyRevision !== undefined && params.historyRevision !== undefined &&
+      params.historyRevision !== historyRevision;
+    const before = !resetPage && Number(params.before) || 0;
+    const after = !resetPage && Number(params.after) || 0;
     const refresh = Array.isArray(params.refresh) ? params.refresh.map(String).slice(0,10) : [];
     const lightweight = typeof params._remoteWrite === "boolean" || params.preview === true;
     const fields = `rowid AS cursor,delivery_round,id,group_id,sender_kind,member_id,member_name,role,content,
+        (SELECT action FROM turn_revisions t WHERE t.kind='group' AND t.message_id=group_messages.id) AS revised,
         status,run_id,mode,verdict,error,created_at,updated_at,
         ${lightweight ? "'' AS diff_text,'[]' AS images_json" : "diff_text,images_json,presentation_json"}`;
-    const msgRows = db.prepare(`SELECT ${fields} FROM group_messages WHERE group_id=?
+    const msgRows = db.prepare(`SELECT ${fields} FROM group_messages WHERE group_id=? AND ${visibleGroup}
       AND rowid ${after ? ">" : "<"} ? ORDER BY rowid ${after ? "ASC" : "DESC"} LIMIT ?`)
       .all(groupId,after || before || Number.MAX_SAFE_INTEGER,limit+1) as unknown as MessageRow[];
     const more = msgRows.length > limit;
     if (more) msgRows.pop();
     if (!after) msgRows.reverse();
     if (after && refresh.length) {
-      const updated = db.prepare(`SELECT ${fields} FROM group_messages WHERE group_id=? AND rowid<=?
+      const updated = db.prepare(`SELECT ${fields} FROM group_messages WHERE group_id=? AND rowid<=? AND ${visibleGroup}
         AND id IN (${refresh.map(()=>"?").join(",")}) ORDER BY rowid`).all(groupId,after,...refresh);
       msgRows.unshift(...updated as unknown as MessageRow[]);
     }
@@ -2775,7 +2796,9 @@ export function getChatState(dataDir: string, params: Data): Data {
           )
           .all(runRow.id) as unknown as RunStepRow[])
       : [];
-    const activeRun = runRow ? rowToRun(runRow) : null;
+    const hidden = runRow && db.prepare("SELECT 1 FROM turn_revisions WHERE kind='group' AND owner_id=? AND run_id=?")
+      .get(groupId,runRow.id);
+    const activeRun = runRow && !hidden ? rowToRun(runRow) : null;
     const writer = db.prepare(`SELECT w.run_id, w.root, a.session, a.start_line, a.prompt_hash
       FROM workspace_writers w LEFT JOIN antigravity_writes a ON a.run_id=w.run_id
       JOIN group_runs g ON g.id=w.run_id WHERE g.group_id=? AND g.state IN ('stopped','failed')
@@ -2789,7 +2812,9 @@ export function getChatState(dataDir: string, params: Data): Data {
           : undefined,
       } : null,
       messages: msgRows.map(rowToMessage),
-      hasOlder: !after && more,
+      hasOlder: !after && more, historyRevision,
+      lastTurn: lightweight || writer || runRow && activeRuns.has(runRow.id)
+        ? undefined : revisionPreview(db,{kind:"group",id:groupId}),
       activeRun: activeRun
         ? { ...activeRun, canExtend: canExtend(activeRun, point), steps: stepRows.map(rowToRunStep),
             teamCalls:point?.team && point.teamCalls ? {
@@ -2842,6 +2867,36 @@ export function sendChat(dataDir: string, params: Data): Data {
   });
   launch?.();
   return receipt;
+}
+
+function reviseChat(dir:string, params:Data):Data {
+  const groupId = validText(params.groupId,128).trim();
+  let launch:(()=>void)|undefined;
+  const result = withTx(dir,db=>{
+    ensureChatTables(db);
+    const group = getGroup(dir,{id:groupId});
+    const turn = revise(db,{kind:"group",id:groupId},params);
+    if (turn.runId) {
+      if (activeRuns.has(turn.runId)) throw Error("请等待当前任务完全结束");
+      const point = readCheckpoint(dir,turn.runId);
+      if (params.action === "edit") assertBinding(dir,group,point);
+      db.prepare("DELETE FROM group_history WHERE run_id=?").run(turn.runId);
+      const clear = db.prepare("UPDATE group_members SET session_id='' WHERE group_id=? AND id=?");
+      // Verified legacy personal turns used a bound thread except for the
+      // workspace-free Antigravity history grant, which was always isolated.
+      const affected = point.turnSource?.bound ?? (point.context?.historyGrant ? [] : point.targets);
+      for (const member of affected) clear.run(groupId,member);
+    }
+    const removed = turn.rows.map(row=>row.id);
+    if (params.action === "withdraw") return {removed};
+    const content = validText(params.content,GROUP_MESSAGE_BYTES).trim();
+    const receipt = prepareChat(dir,{groupId,content,mode:"chat",fresh:turn.fresh || params.fresh === true || undefined,
+      _desktop:true,_secrets:params._secrets},start=>{launch=start;});
+    if (turn.runId && !receipt.run) throw Error("请在编辑后重新 @ 要回复的群成员");
+    return {removed, ...receipt};
+  });
+  launch?.();
+  return result;
 }
 
 function prepareChat(dataDir: string, params: Data, schedule: (start: () => void) => void): Data {
@@ -2957,6 +3012,8 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   });
 
   const point: Checkpoint = {
+    turnSource:mode === "chat" ? {user:String(userMsg.id),bound:[],plain:useContext && body===content &&
+      !images.length && params.deliveryId === undefined} : undefined,
     binding: binding(dataDir, group, mode === "team" && !discussion ? String(targets[0].id) : undefined), pendingEpoch: 1,
     desktopThread, discussion, consultation,
     context: useContext ? withDb(dataDir,db=>prepareContext(db,groupScope(dataDir,group),params,runId,mode,targets.length,
@@ -3346,6 +3403,7 @@ export function chatDispatch(dataDir: string, method: string, params: Data): Dat
   if (method === "chat.owner") return { groupId: getRun(dataDir, validText(params.runId, 128))?.groupId };
   if (method === "chat.state") return getChatState(dataDir, params);
   if (method === "chat.send") return sendChat(dataDir, params);
+  if (method === "chat.revise") return reviseChat(dataDir, params);
   if (method === "chat.reconcile") {
     const runId = validText(params.runId, 128);
     const run = getRun(dataDir, runId);

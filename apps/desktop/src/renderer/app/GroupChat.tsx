@@ -1,4 +1,5 @@
 import { AgentInputButton } from "./AgentInputButton";
+import { RevisedTurn, TurnActions } from "./TurnRevision";
 import { flushSync } from "react-dom";
 import { memberLabel } from "./memberLabel";
 import { retainedScope, ScopeList } from "./ScopeList";
@@ -58,6 +59,7 @@ import {
   type Group,
   type GroupMember,
   type GroupMessage,
+  type LastTurn,
   type GroupRun,
 } from "./model";
 import { shortcuts } from "./shortcuts";
@@ -99,6 +101,7 @@ export function GroupChat({
   onMessagesChange?: (groupId: string, messages: GroupMessage[]) => void;
 }) {
   const [messages, setMessages] = useState<GroupMessage[]>([]);
+  const [lastTurn,setLastTurn] = useState<LastTurn>();
   const [activeRun, setActiveRun] = useState<GroupRun | null>(null);
   const [pendingWriter, setPendingWriter] = useState<{runId:string; root:string; settling:boolean; antigravity?: "unknown" | "conflict" | "reply" | "pending"} | null>(null);
   const { draft, snapshot } = useDraft(`group:${group.id}`);
@@ -211,6 +214,7 @@ export function GroupChat({
       }
       if (state.group) setLiveGroup(state.group);
       setActiveRun(state.activeRun);
+      setLastTurn(state.lastTurn);
       setPendingWriter(state.pendingWriter ?? null);
     } catch (error) {
       if (older) console.warn(String(error));
@@ -814,6 +818,8 @@ export function GroupChat({
               </div>
             ) : (
               filteredMessages.map((msg, idx) => {
+                if (msg.revisionAction) return <RevisedTurn key={msg.id} kind="group" ownerId={group.id}
+                  messageId={msg.id} label={msg.content}/>;
                 const prev = idx > 0 ? filteredMessages[idx - 1] : undefined;
                 const showDate = shouldShowDateDivider(prev, msg);
                 const collapsed = !showDate && shouldCollapseMessage(prev, msg);
@@ -856,6 +862,14 @@ export function GroupChat({
                         className={`chat-row user ${collapsed ? "collapsed" : ""} ${highlightedId === msg.id ? "highlighted" : ""}`.trim()}
                       >
                         <div className="msg-hover-bar user">
+                          <TurnActions kind="group" ownerId={group.id} content={msg.content} fresh={fresh}
+                            turn={!sending && msg.id===lastTurn?.messageId ? lastTurn : undefined}
+                            onRevised={async removed=>{
+                              if (replyTarget && removed.includes(replyTarget.id)) setReplyTarget(null);
+                              page.current = page.current.filter(m=>!removed.includes(m.id));
+                              nearBottomRef.current = true;
+                              await refresh();
+                            }}/>
                           <button
                             type="button"
                             title="引用回复"

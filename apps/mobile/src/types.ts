@@ -75,6 +75,7 @@ export interface ChatMessageItem {
 }
 
 export interface RemoteDirectSummary {
+  historyRevision?: number;
   id: string;
   title: string;
   agentName: string;

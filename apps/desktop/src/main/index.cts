@@ -50,6 +50,7 @@ const allowed = new Set([
   "chat.state",
   "chat.memory",
   "chat.send",
+  "chat.revise",
   "chat.stop",
   "chat.reconcile",
   "chat.pause",
@@ -58,6 +59,7 @@ const allowed = new Set([
   "chat.accept",
   "chat.preview",
   "chat.reviewControl",
+  "conversation.originalTurn",
   "conversation.preview",
   "conversation.change",
   "conversation.archived",
@@ -70,6 +72,7 @@ const allowed = new Set([
   "direct.clear",
   "direct.state",
   "direct.send",
+  "direct.revise",
   "direct.regenerate",
   "direct.stop",
   "remote.status",
@@ -376,13 +379,14 @@ function connect() {
     if (method.startsWith("conversation.")) {
       return callBackend(method, {...(params as object), _reviewKey:reviewKey}, 120000);
     }
-    if (method === "direct.send" || method === "direct.regenerate") {
+    if (method === "direct.send" || method === "direct.regenerate" || method === "direct.revise") {
       const raw =
         params && typeof params === "object"
           ? { ...(params as Record<string, unknown>) }
           : {};
       const threadId = typeof raw.threadId === "string" ? raw.threadId.trim() : "";
-      if (threadId) {
+      if (method === "direct.revise") raw._reviewKey = reviewKey;
+      if (threadId && !(method === "direct.revise" && raw.action === "withdraw")) {
         const st = await callBackend("direct.state", { threadId }, 10000) as {
           thread?: { agentId?: string };
         };
@@ -407,12 +411,14 @@ function connect() {
     if (method === "agent.detect" || method === "agent.startCodexDaemon") {
       return callBackend(method, params, 30000);
     }
-    if (method === "chat.send" || method === "chat.resume" || method === "chat.reviewControl") {
+    if (method === "chat.send" || method === "chat.revise" || method === "chat.resume" || method === "chat.reviewControl") {
       const raw =
         params && typeof params === "object"
           ? { ...(params as Record<string, unknown>) }
           : {};
-      if (method !== "chat.send") {
+      if (method === "chat.revise" && raw.action === "withdraw")
+        return callBackend(method,{...raw,_reviewKey:reviewKey},20000);
+      if (method !== "chat.send" && method !== "chat.revise") {
         const owner = await callBackend("chat.owner", { runId: raw.runId }, 10000) as { groupId?: string };
         raw.groupId = owner.groupId;
       }

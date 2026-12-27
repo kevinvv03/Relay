@@ -206,6 +206,13 @@ try {
     await page.setViewportSize({width,height:780});
     await open("1");
     await visible("发起对话");
+    report={messages:[{id:"before",senderKind:"user",cursor:1,content:"Obsolete text"}],historyRevision:0};
+    await visible("Obsolete text");
+    report={messages:[{id:"after",senderKind:"system",cursor:1,content:"已撤回一轮对话"}],historyRevision:1};
+    await visible("已撤回一轮对话");
+    assert.equal(await page.getByText("Obsolete text",{exact:true}).count(),0);
+    assert.ok(calls.some(c=>c.method==="chat.state" && c.params.after===1 && c.params.historyRevision===0));
+    report=undefined;
     assert.equal(page.url(),origin+"/");
     await page.goBack();
     await visible("桌面会话");

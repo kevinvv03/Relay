@@ -1,4 +1,5 @@
 import { assertOpen } from "./conversationStore.js";
+import { activeDirect } from "./turnRevision.js";
 import { validText, withDb, type Data } from "./db.js";
 import { publicText } from "./remoteRpcPolicy.js";
 
@@ -6,13 +7,15 @@ import { publicText } from "./remoteRpcPolicy.js";
 // configuration and host actions) out of both remote transports.
 export function directSummaries(dir: string) {
   return withDb(dir, db => db.prepare(`
-    SELECT t.id, t.title, t.pinned, a.name AS agentName
+    SELECT t.id, t.title, t.pinned, a.name AS agentName,
+      (SELECT COUNT(*) FROM turn_revisions r WHERE r.kind='direct' AND r.owner_id=t.id AND r.message_id=r.user_id) AS historyRevision
       FROM direct_threads t LEFT JOIN agent_connections a ON a.id=t.agent_id
       WHERE NOT EXISTS (SELECT 1 FROM conversation_archives WHERE kind='direct' AND owner=t.id)
       ORDER BY t.pinned DESC, COALESCE(NULLIF(t.last_message_at,''),t.created_at) DESC
   `).all().map(row => ({
     id: row.id, title: publicText(row.title), pinned: Boolean(row.pinned),
     agentName: publicText(row.agentName ?? ""),
+    ...(row.historyRevision ? {historyRevision:row.historyRevision} : {}),
   })));
 }
 
@@ -30,7 +33,7 @@ export function readDirectHistory(dir: string, params: Data) {
     const rows = db.prepare(`
       SELECT rowid AS cursor, id, role, status, created_at AS createdAt,
              substr(content,1,24001) AS content FROM direct_messages
-      WHERE thread_id=? AND rowid<? AND role IN ('user','assistant')
+      WHERE thread_id=? AND rowid<? AND role IN ('user','assistant') AND ${activeDirect}
       ORDER BY rowid DESC LIMIT 61
     `).iterate(threadId, before);
     let hasOlder = false;

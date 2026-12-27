@@ -243,6 +243,18 @@ export function ensureSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS turn_revisions (
+      kind TEXT NOT NULL, owner_id TEXT NOT NULL, message_id TEXT NOT NULL,
+      user_id TEXT NOT NULL, run_id TEXT NOT NULL, action TEXT NOT NULL,
+      created_at TEXT NOT NULL, PRIMARY KEY (kind, message_id)
+    );
+    CREATE INDEX IF NOT EXISTS turn_revisions_owner ON turn_revisions(kind,owner_id,user_id);
+    CREATE TRIGGER IF NOT EXISTS group_message_delete_revision AFTER DELETE ON group_messages BEGIN
+      DELETE FROM turn_revisions WHERE kind='group' AND message_id=OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS direct_message_delete_revision AFTER DELETE ON direct_messages BEGIN
+      DELETE FROM turn_revisions WHERE kind='direct' AND message_id=OLD.id;
+    END;
     CREATE TABLE IF NOT EXISTS agent_inputs (
       kind TEXT NOT NULL CHECK (kind IN ('group', 'direct')),
       owner_id TEXT NOT NULL,

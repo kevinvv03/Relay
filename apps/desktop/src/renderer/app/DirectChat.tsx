@@ -1,4 +1,5 @@
 import { AgentInputButton } from "./AgentInputButton";
+import { RevisedTurn, TurnActions } from "./TurnRevision";
 import { ClaudeHandoff } from "./ClaudeHandoff";
 import { SendButton } from "./SendButton";
 import { useDraft } from "./drafts";
@@ -24,7 +25,7 @@ import {
 } from "./imageAttachments";
 import { MarkdownView } from "./MarkdownView";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
-import type { DirectMessage, DirectThread } from "./model";
+import type { DirectMessage, DirectThread, LastTurn } from "./model";
 import { ModelSelector } from "./ModelSelector";
 import { DEFAULT_USER_PROFILE, type UserProfile } from "./userProfile";
 
@@ -68,6 +69,7 @@ export function DirectChat({
   onNotify: (msg: string) => void;
 }) {
   const [messages, setMessages] = useState<DirectMessage[]>([]);
+  const [lastTurn,setLastTurn] = useState<LastTurn>();
   const [streaming, setStreaming] = useState(false);
   const [canOpenClaude, setCanOpenClaude] = useState(false);
   const { draft, snapshot } = useDraft(`direct:${thread.id}`);
@@ -105,6 +107,7 @@ export function DirectChat({
     try {
       const state = await window.relay.directState(thread.id);
       setMessages(state.messages);
+      setLastTurn(state.lastTurn);
       setStreaming(state.streaming);
       setCanOpenClaude(state.canOpenClaude === true);
       onThreadUpdated(state.thread);
@@ -289,12 +292,17 @@ export function DirectChat({
               </div>
             ) : (
               messages.map((msg, idx) => {
+                if (msg.revisionAction) return <RevisedTurn key={msg.id} kind="direct" ownerId={thread.id}
+                  messageId={msg.id} label={msg.content}/>;
                 const isLastAssistant =
                   msg.role === "assistant" && idx === messages.length - 1;
                 if (msg.role === "user") {
                   return (
                     <div key={msg.id} className="chat-row user">
                       <div className="msg-hover-bar user">
+                        <TurnActions kind="direct" ownerId={thread.id} content={msg.content}
+                          turn={!streaming && !sending && msg.id===lastTurn?.messageId ? lastTurn : undefined}
+                          onRevised={async()=>{nearBottomRef.current=true;await refresh();}}/>
                         <button
                           type="button"
                           title="复制"
