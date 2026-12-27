@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="525" viewBox="0 0 1160 525" role="img" aria-labelledby="title desc" lang="en">
+  <title id="title">From request to acceptance</title>
+  <desc id="desc">Start at HEAD. Review independently, reconcile disputed findings and check tests against the same revision.</desc>
+  <style>text{font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}</style>
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#76849f"/></marker></defs>
+  <rect width="1160" height="525" fill="#f7f9fd" rx="22"/>
+  <text x="32" y="49" font-size="28" font-weight="700" fill="#19213b" text-anchor="start">From request to acceptance</text>
+  <rect x="32" y="82" width="332" height="132" rx="15" fill="#f1eeff" stroke="#d9d2fd" stroke-width="1.5"/>
+  <text x="51" y="119" font-size="19" font-weight="720" fill="#5b49c6" text-anchor="start">01</text>
+  <text x="93" y="119" font-size="21" font-weight="680" fill="#19213b" text-anchor="start">Isolate the change</text>
+  <text x="51" y="159" font-size="17" font-weight="480" fill="#475772" text-anchor="start">Start a Git worktree at HEAD.</text>
+  <text x="51" y="187" font-size="17" font-weight="480" fill="#475772" text-anchor="start">Local edits stay in place.</text>
+  <rect x="414" y="82" width="332" height="132" rx="15" fill="#eaf4ff" stroke="#c7ddf5" stroke-width="1.5"/>
+  <text x="433" y="119" font-size="19" font-weight="720" fill="#1b5a9a" text-anchor="start">02</text>
+  <text x="475" y="119" font-size="21" font-weight="680" fill="#19213b" text-anchor="start">Deliver a revision</text>
+  <text x="433" y="159" font-size="17" font-weight="480" fill="#475772" text-anchor="start">Implement the request.</text>
+  <text x="433" y="187" font-size="17" font-weight="480" fill="#475772" text-anchor="start">Capture the revision for review.</text>
+  <rect x="796" y="82" width="332" height="132" rx="15" fill="#eaf4ff" stroke="#c7ddf5" stroke-width="1.5"/>
+  <text x="815" y="119" font-size="19" font-weight="720" fill="#1b5a9a" text-anchor="start">03</text>
+  <text x="857" y="119" font-size="21" font-weight="680" fill="#19213b" text-anchor="start">Review independently</text>
+  <text x="815" y="159" font-size="17" font-weight="480" fill="#475772" text-anchor="start">Check the diff in a new read-only</text>
+  <text x="815" y="187" font-size="17" font-weight="480" fill="#475772" text-anchor="start">thread. Document each blocker.</text>
+  <path d="M372 148h33" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <path d="M754 148h33" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <path d="M962 222v53" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <path d="M821 243H580v32" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <text x="976" y="254" font-size="16" font-weight="650" fill="#934917" text-anchor="start">Blocked</text>
+  <text x="618" y="233" font-size="16" font-weight="650" fill="#047465" text-anchor="start">Approved</text>
+  <rect x="796" y="285" width="332" height="132" rx="15" fill="#fff3e7" stroke="#ffddbe" stroke-width="1.5"/>
+  <text x="815" y="322" font-size="19" font-weight="720" fill="#934917" text-anchor="start">04</text>
+  <text x="857" y="322" font-size="21" font-weight="680" fill="#19213b" text-anchor="start">Resolve findings</text>
+  <text x="815" y="362" font-size="17" font-weight="480" fill="#475772" text-anchor="start">Developer proposes a fix.</text>
+  <text x="815" y="390" font-size="17" font-weight="480" fill="#475772" text-anchor="start">Reviewer confirms or withdraws.</text>
+  <rect x="414" y="285" width="332" height="132" rx="15" fill="#eaf4ff" stroke="#c7ddf5" stroke-width="1.5"/>
+  <text x="433" y="322" font-size="19" font-weight="720" fill="#1b5a9a" text-anchor="start">05</text>
+  <text x="475" y="322" font-size="21" font-weight="680" fill="#19213b" text-anchor="start">Check tests</text>
+  <text x="433" y="362" font-size="17" font-weight="480" fill="#475772" text-anchor="start">Pass tests or justify an exemption</text>
+  <text x="433" y="390" font-size="17" font-weight="480" fill="#475772" text-anchor="start">for this exact revision.</text>
+  <rect x="32" y="285" width="332" height="132" rx="15" fill="#e6f7f1" stroke="#bce9dd" stroke-width="1.5"/>
+  <text x="51" y="322" font-size="19" font-weight="720" fill="#047465" text-anchor="start">06</text>
+  <text x="93" y="322" font-size="21" font-weight="680" fill="#19213b" text-anchor="start">Accept manually</text>
+  <text x="51" y="362" font-size="17" font-weight="480" fill="#475772" text-anchor="start">Recheck the revision for changes.</text>
+  <text x="51" y="390" font-size="17" font-weight="480" fill="#475772" text-anchor="start">Integrate the worktree separately.</text>
+  <path d="M406 351h-33" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <path d="M1136 351h9V68H580v7" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <rect x="32" y="446" width="1096" height="54" rx="15" fill="#ffffff" stroke="#d9e0ec" stroke-width="1.5"/>
+  <text x="580" y="480" font-size="18" font-weight="550" fill="#19213b" text-anchor="middle">Pause after two unresolved exchanges. Up to two automatic reworks by default, each with a fresh review.</text>
+</svg>
