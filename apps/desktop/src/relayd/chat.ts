@@ -1,4 +1,4 @@
-import { parseMentions } from "./mentions.js";
+import { parseMentions, teamDelivery } from "./mentions.js";
 export { parseMentions };
 import { deliverCodexMessage } from "./codexQueue.js";
 import { availableRoot, releaseWriter, reserveWriter } from "./workspaceWriters.js";
@@ -1051,7 +1051,11 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
 }> {
   const agent = loadAgentForMember(opts.dataDir, String(opts.member.agentId));
   const kind = String(agent.kind);
-  if (opts.readOnly && !["codex_desktop","codex_cli","openai_compat"].includes(kind)) {
+  // A discussion may use a fresh, workspace-free Antigravity conversation.
+  // Never substitute a project grant or a bound developer conversation.
+  const privateOpinion = point.discussion && opts.ephemeral && !opts.workspacePath &&
+    kind === "antigravity_desktop" && !point.remoteReadOnly;
+  if (opts.readOnly && !privateOpinion && !["codex_desktop","codex_cli","openai_compat"].includes(kind)) {
     return {ok:false,reply:"",error:"该连接无法保证只读隔离，请使用 Codex 或 API 连接"};
   }
   if (opts.images?.length && !["codex_desktop", "openai_compat"].includes(kind)) {
@@ -1452,6 +1456,8 @@ interface Checkpoint {
   plan?: ReturnType<typeof parseLeaderPlan>;
   results?: TeamMemberResult[];
   completed?: number;
+  discussion?: boolean;
+  missingReplies?: number;
 }
 
 function canExtend(run: Data, point?: Checkpoint) {
@@ -1569,16 +1575,20 @@ async function runPipeline(opts: {
       insertMessage(dataDir, {groupId, senderKind:"system", runId, mode,
         content:"已从 HEAD 建立独立工作树，原目录的未提交改动不会带入。交付保留在 " + workspacePath});
     }
-    if (mode === "chat") {
+    if (mode === "chat" || point.discussion) {
       for (const member of opts.targets.slice(point.completed ?? 0)) {
         if (ctx.paused) return;
         if (ctx.controller.signal.aborted) {
           updateRun(dataDir, runId, { state: "stopped", activeMemberId: "" });
           return;
         }
-        updateRun(dataDir, runId, { activeMemberId: String(member.id) });
+        updateRun(dataDir, runId, {
+          activeMemberId: String(member.id),
+          ...(point.discussion ? { currentStep: (point.completed ?? 0) + 1 } : {}),
+        });
         const roleSpec = memberRoleSpec(dataDir, member);
-        const readOnly = !point.desktopThread && (point.remoteReadOnly || roleSpec.accessMode !== "workspace_write");
+        const readOnly = Boolean(point.discussion) ||
+          (!point.desktopThread && (point.remoteReadOnly || roleSpec.accessMode !== "workspace_write"));
         const msg = insertMessage(dataDir, {
           groupId,
           senderKind: "agent",
@@ -1597,12 +1607,14 @@ async function runPipeline(opts: {
           runId,
           ctx,
           member,
-          workspacePath,
+          workspacePath: point.discussion && member.agentKind === "antigravity_desktop" ? "" : workspacePath,
           prompt: requirement,
-          systemPrompt: point.desktopThread ? "" : buildExecutionPrompt(roleSpec),
+          systemPrompt: point.discussion
+            ? [roleSpec.effectivePrompt, "本轮仅讨论。请独立陈述你的看法、依据和不确定性，不要修改文件、执行任务或代替其他成员作答。"].join("\n")
+            : point.desktopThread ? "" : buildExecutionPrompt(roleSpec),
           images,
           readOnly,
-          ephemeral: Boolean(point.remoteReadOnly),
+          ephemeral: Boolean(point.remoteReadOnly || point.discussion),
           secrets,
           onDelta: flusher.onDelta,
         });
@@ -1626,7 +1638,7 @@ async function runPipeline(opts: {
         }
         const diff = readOnly ? "" : captureWorkspaceDiff(workspacePath);
         if (res.ok) {
-          const verdict = !point.desktopThread && roleSpec.structuredVerdict
+          const verdict = !point.discussion && !point.desktopThread && roleSpec.structuredVerdict
             ? parseReviewVerdict(res.reply).verdict
             : "";
           const violationWarning =
@@ -1647,17 +1659,22 @@ async function runPipeline(opts: {
             status: cancelled ? "cancelled" : "failed",
             error: res.error,
           });
-          updateRun(dataDir, runId, {
-            state: cancelled ? "stopped" : "failed",
-            activeMemberId: "",
-          });
-          return;
+          if (!point.discussion || cancelled || readonlyViolations.length) {
+            updateRun(dataDir, runId, { state: cancelled ? "stopped" : "failed", activeMemberId: "" });
+            return;
+          }
+          point.missingReplies = (point.missingReplies ?? 0) + 1;
         }
         point.completed = (point.completed ?? 0) + 1;
         checkpoint();
       }
-      updateRun(dataDir, runId, { state: "accepted", activeMemberId: "" });
-  logInfo("chat.completed", { groupId, runId }, dataDir);
+      if (ctx.controller.signal.aborted || ctx.paused) return;
+      if (point.missingReplies) {
+        insertMessage(dataDir, { groupId, runId, mode, senderKind: "system",
+          content: `本轮收到 ${opts.targets.length - point.missingReplies}/${opts.targets.length} 份观点，请查看未回复成员的连接状态。` });
+      }
+      updateRun(dataDir, runId, { state: point.missingReplies ? "failed" : "accepted", activeMemberId: "" });
+      logInfo("chat.completed", { groupId, runId }, dataDir);
       return;
     }
 
@@ -2596,7 +2613,12 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   const group = getGroup(dataDir, { id: groupId });
   const members = group.members as Data[];
   if (!members.length) throw new Error("请先配置群成员");
-  let targets = parseMentions(typeof params.body === "string" ? params.body : content, members);
+  const body = typeof params.body === "string" ? params.body : content;
+  const delivery = mode === "team" ? teamDelivery(body, members) : null;
+  const discussion = delivery?.discussion === true;
+  let targets = delivery?.targets ?? parseMentions(body, members);
+  if (discussion && !targets.length) throw new Error("没有匹配到受邀成员，请重新选择");
+  if (mode === "team" && /^\/(?:讨论|分工)$/u.test(body.trim())) throw new Error("请输入问题或任务");
 
   const desktopThread = params.desktopThread;
   if (desktopThread !== undefined) {
@@ -2652,7 +2674,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
     mode === "repair_review"
       ? DEFAULT_ROUNDS * 2
       : mode === "team"
-        ? MAX_TEAM_DELEGATIONS + 2
+        ? discussion ? targets.length : MAX_TEAM_DELEGATIONS + 2
         : 0;
   withTx(dataDir, (db) => {
     ensureChatTables(db);
@@ -2661,7 +2683,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
         "SELECT id FROM group_runs WHERE group_id = ? AND state IN ('running', 'paused') LIMIT 1",
       )
       .get(groupId) as { id?: string } | undefined;
-    if (params._remoteWrite !== false && (mode === "chat" || mode === "team") &&
+    if (!discussion && params._remoteWrite !== false && (mode === "chat" || mode === "team") &&
         (desktopThread || (mode === "team" ? members : targets).some(m => memberRoleSpec(dataDir, m).accessMode === "workspace_write"))) {
       availableRoot(db, String(group.workspacePath ?? ""));
     }
@@ -2679,7 +2701,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
 
   const point: Checkpoint = {
     binding: binding(dataDir, group), pendingEpoch: 1,
-    desktopThread,
+    desktopThread, discussion,
     confirmOnRestart: Boolean(desktopThread) || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
       withDb(dataDir, db => Boolean(db.prepare(`SELECT 1 FROM group_members m
         JOIN agent_connections a ON a.id=m.agent_id WHERE m.group_id=? AND a.has_secret=1`).get(groupId))),

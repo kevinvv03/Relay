@@ -11,7 +11,7 @@ export const MODE_OPTIONS: {
   { id: "chat", label: "对话", desc: "@ 成员回复，按角色权限执行" },
   { id: "review_once", label: "仅审查", desc: "预览当前改动，由审查者只读核对" },
   { id: "repair_review", label: "修复与复审", desc: "在独立工作树修复，交接审查并自动返修" },
-  { id: "team", label: "团队协作", desc: "由负责人分配子任务，汇总成员结果" },
+  { id: "team", label: "团队协作", desc: "请大家谈谈看法，或由负责人分配任务并汇总" },
 ];
 
 export function CollaborationModeSelector({

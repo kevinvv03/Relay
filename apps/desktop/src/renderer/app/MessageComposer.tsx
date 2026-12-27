@@ -1,5 +1,5 @@
 import { SendButton } from "./SendButton";
-import { parseMentions } from "../../relayd/mentions";
+import { parseMentions, teamDelivery } from "../../relayd/mentions";
 import { useDraft } from "./drafts";
 import { useEffect, useRef, useState } from "react";
 import { AtSign, FileText, ImagePlus, Paperclip, Smile, Square, X } from "lucide-react";
@@ -188,7 +188,9 @@ export function MessageComposer({
   };
 
   const recipients = mode === "chat" ? parseMentions(input, members) : [];
-  const orphan = input.trim() === "@";
+  const team = mode === "team" ? teamDelivery(input, members) : null;
+  const orphan = input.trim() === "@" || Boolean(team &&
+    (input.trim() === "/讨论" || input.trim() === "/分工" || (team.discussion && !team.targets.length)));
   const hasContent = !orphan && Boolean(input.trim() || attachments.length > 0 || images.length > 0);
 
   const desktop = mode === "chat" && !replyTarget && !images.length && !attachments.length
@@ -319,6 +321,19 @@ export function MessageComposer({
             </div>
           )}
 
+          {team && (
+            <div className="delivery-hint" role="status">
+              <span>{team.discussion ? team.targets.length
+                ? "逐一发言 · " + team.targets.map(m => "@" + m.displayName).join("、")
+                : "未找到受邀成员，请检查 @ 名称"
+                : "负责人分工并汇总"}</span>
+              <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => {
+                const body = input.trimStart().replace(/^\/(?:讨论|分工)(?:\s+|$)/u, "");
+                onInputChange((team.discussion ? "/分工 " : "/讨论 ") + body);
+                textareaRef.current?.focus();
+              }}>{team.discussion ? "改为分工" : "逐一发言"}</button>
+            </div>
+          )}
           {mode === "chat" && hasContent && (
             <div className="delivery-hint" role="status">
               {recipients.length ? "将通知 " + recipients.map(m => "@" + m.displayName).join("、") :
