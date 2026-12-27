@@ -50,7 +50,7 @@ function fixture() {
     call("send", { mode: "repair_review", content: "@Dev original requirement", ...args }).run as Data;
   const state = () => call("state").activeRun as Data;
   const idle = async () => {
-    await expect.poll(() => state().state).not.toBe("running");
+    await expect.poll(() => state().state, {timeout:8000}).not.toBe("running");
     return state();
   };
   vi.spyOn(codex, "resolveCodexSocket").mockReturnValue("fixture");
@@ -114,9 +114,19 @@ it("routes a failed test once, requires fresh evidence and honors the round limi
 const rejection = (blocking: string[], resolved: { id: string; evidence: string }[] = []) =>
   ok(JSON.stringify({ verdict: "changes_required", blocking, resolved, summary: "review" }));
 
+function position(prompt: string, decision: string, evidence = "result.txt:1 observed") {
+  const {version} = JSON.parse(prompt.split("只输出 JSON，结构为 ").at(-1)!);
+  const issues = JSON.parse(prompt.split("待核验项：").at(-1)!.split("\n")[0]) as {id:string}[];
+  return ok(JSON.stringify({version,items:issues.map(({id})=>({
+    id, decision, evidence,
+    ...(["repair","dispute"].includes(decision) ? {plan:"amend line one"} : {}),
+  }))}));
+}
+
 function reviews(t: ReturnType<typeof fixture>, reports: ReturnType<typeof ok>[], same = false) {
   let n = 0;
   t.turn.mockImplementation(async o => {
+    if (o.systemPrompt?.startsWith("阻塞项核验")) return position(o.prompt,o.systemPrompt.includes("你是开发者")?"repair":"accept");
     if (o.readOnly) return reports[n++] ?? approved();
     writeFileSync(join(o.workspacePath, "result.txt"), same ? "unchanged" : "revision " + n);
     return ok("done");
@@ -130,9 +140,11 @@ it("spends the second retry only on the new finding and accepts the final verifi
   const runId = t.send().id;
   const final = await t.idle();
   expect(final).toMatchObject({ round: 3, maxRounds: 3, latestVerdict: "approved", canExtend: false });
-  expect(t.turn.mock.calls.map(([o]) => o.readOnly)).toEqual([false, true, false, true, false, true]);
-  expect(t.turn.mock.calls[4][0].prompt).toContain("new blocker");
-  expect(t.turn.mock.calls[4][0].prompt).not.toContain("old blocker");
+  expect(t.turn.mock.calls.map(([o]) => o.readOnly)).toEqual([false, true, true, true, false, true, true, true, false, true]);
+  expect(t.turn.mock.calls[8][0].prompt).toContain("new blocker");
+  expect(t.turn.mock.calls[8][0].prompt).not.toContain("old blocker");
+  expect(t.turn.mock.calls[8][0].prompt).toContain("amend line one");
+  expect(t.turn.mock.calls[9][0].prompt).not.toContain("amend line one");
   t.call("reviewControl", { runId, epoch: final.controlEpoch, action: "test", status: "passed", detail: "verified", version: final.version });
   t.call("accept", { runId, version: final.version });
   expect(t.state().state).toBe("accepted");
@@ -151,7 +163,162 @@ it.each([
   expect(final).toMatchObject({ latestVerdict: expected, canExtend: false });
   expect(() => t.call("reviewControl", { runId, action: "extend", epoch: final.controlEpoch, version: final.version })).toThrow();
   expect(() => t.call("accept", { runId, version: final.version })).toThrow();
-  expect(t.turn).toHaveBeenCalledTimes(4);
+  expect(t.turn).toHaveBeenCalledTimes(6);
+});
+
+it("requires agreement again after a disputed return, with no write while in dispute", {timeout:20000}, async () => {
+  const t = fixture();
+  let writes=0, assessments=0;
+  t.turn.mockImplementation(async o=>{
+    if (!o.readOnly) {
+      writes++;
+      writeFileSync(join(o.workspacePath, "result.txt"), "one");
+      return ok("submitted");
+    }
+    if (o.systemPrompt?.startsWith("阻塞项核验")) {
+      assessments++;
+      expect(o.ephemeral).toBe(true);
+      if (assessments===3) expect(o.prompt).toContain("counter evidence");
+      if (assessments===5) return ok("not a decision");
+      return o.systemPrompt.includes("你是开发者") ? position(o.prompt,"dispute") :
+        position(o.prompt,"contest","counter evidence");
+    }
+    return rejection(["unresolved"]);
+  });
+  const runId = t.send().id;
+  const paused = await t.idle();
+  expect(paused).toMatchObject({state:"awaiting_accept",latestVerdict:"needs_info",canExtend:false});
+  expect(assessments).toBe(4);
+  expect(writes).toBe(1);
+  expect(() => t.call("accept",{runId,version:paused.version})).toThrow();
+  t.call("reviewControl",{runId,epoch:paused.controlEpoch,action:"return",detail:"recheck the boundary"});
+  expect((await t.idle()).latestVerdict).toBe("needs_info");
+  expect(assessments).toBe(5);
+  expect(writes).toBe(1);
+});
+
+it("keeps the same version on a substantiated withdrawal and still runs independent review", async () => {
+  const t = fixture();
+  let writes=0, reviews=0;
+  t.turn.mockImplementation(async o=>{
+    if (!o.readOnly) {
+      writes++;
+      writeFileSync(join(o.workspacePath, "result.txt"), "guard");
+      return ok("submitted");
+    }
+    if (o.systemPrompt?.startsWith("阻塞项核验"))
+      return o.systemPrompt.includes("你是开发者") ? position(o.prompt,"dispute","app:1 has guard") :
+        position(o.prompt,"withdraw","confirmed early exit");
+    expect(o.prompt).not.toContain("confirmed early exit");
+    return ++reviews===1 ? rejection(["check null"]) : approved();
+  });
+  const runId=t.send().id;
+  const fresh=await t.idle();
+  expect(fresh.latestVerdict).toBe("approved");
+  expect(writes).toBe(1);
+  expect(reviews).toBe(2);
+  expect(fresh.findings).toMatchObject([{closed:{version:fresh.version,evidence:"confirmed early exit"}}]);
+  expect(() => t.call("accept",{runId,version:fresh.version})).toThrow("测试");
+});
+
+it("binds a withdrawal to its original version and only repairs the agreed finding", async () => {
+  const t = fixture();
+  let writes = 0;
+  let original = "";
+  t.turn.mockImplementation(async o => {
+    if (!o.readOnly) {
+      writes++;
+      if (writes === 2) {
+        expect(o.prompt).toContain("correct line one");
+        expect(o.prompt).not.toMatch(/obsolete rule|keep line two/);
+      }
+      writeFileSync(join(o.workspacePath, "result.txt"), "value " + writes);
+      return ok("done");
+    }
+    if (o.systemPrompt?.startsWith("阻塞项核验")) {
+      const {version} = JSON.parse(o.prompt.split("只输出 JSON，结构为 ").at(-1)!);
+      original = version;
+      const dev = o.systemPrompt.includes("你是开发者");
+      return ok(JSON.stringify({ version, items: dev ? [
+        {id:"B1", decision:"repair", evidence:"line one is missing", plan:"correct line one"},
+        {id:"B2", decision:"dispute", evidence:"line two meets the requirement", plan:"keep line two"},
+      ] : [
+        {id:"B1", decision:"accept", evidence:"confirmed missing line"},
+        {id:"B2", decision:"withdraw", evidence:"checked the current requirement"},
+      ] }));
+    }
+    if (writes === 1) return rejection(["missing line", "obsolete rule"]);
+    return ok(JSON.stringify({verdict:"approved", summary:"done", blocking:[],
+      resolved:[{id:"B1", evidence:"verified line one"}]}));
+  });
+  const runId = t.send().id;
+  const reviewed = await t.idle();
+  expect(writes).toBe(2);
+  expect(original).toBeTruthy();
+  expect(original).not.toBe(reviewed.version);
+  expect(reviewed.findings).toMatchObject([
+    {id:"B1", closed:{version:reviewed.version, evidence:"verified line one"}},
+    {id:"B2", closed:{version:original, evidence:"checked the current requirement"}},
+  ]);
+  expect(() => t.call("accept", {runId, version:reviewed.version})).toThrow("测试");
+  t.call("reviewControl", {runId, action:"test", epoch:reviewed.controlEpoch,
+    status:"passed", version:reviewed.version, detail:"verified both requirements"});
+  t.call("accept", {runId, version:reviewed.version});
+  expect(t.state().state).toBe("accepted");
+});
+
+it("rechecks the snapshot before a review agreement can authorize a write", async () => {
+  const t = fixture();
+  let writes=0;
+  t.turn.mockImplementation(async o=>{
+    if (!o.readOnly) {
+      writes++;
+      writeFileSync(join(o.workspacePath, "result.txt"), "one");
+      return ok("done");
+    }
+    if (!o.systemPrompt?.startsWith("阻塞项核验")) return rejection(["one"]);
+    if (o.systemPrompt.includes("你是开发者")) return position(o.prompt,"repair");
+    writeFileSync(join(o.workspacePath, "external.txt"), "changed after assessment");
+    return position(o.prompt,"accept");
+  });
+  t.send();
+  expect((await t.idle()).state).toBe("failed");
+  expect(writes).toBe(1);
+});
+
+it("persists the developer position across a pause without repeating a model call", {timeout:15000}, async () => {
+  const t = fixture();
+  const gate = Promise.withResolvers<void>();
+  let prompt = "";
+  let writes = 0;
+  t.turn.mockImplementation(async o=>{
+    if (!o.readOnly) {
+      writeFileSync(join(o.workspacePath, "result.txt"), String(++writes));
+      return ok("done");
+    }
+    if (!o.systemPrompt?.startsWith("阻塞项核验"))
+      return writes===1 ? rejection(["missing test"]) : ok(JSON.stringify({verdict:"approved",summary:"done",
+        blocking:[],resolved:[{id:"B1",evidence:"new test"}]}));
+    if (o.systemPrompt.includes("你是开发者")) {
+      expect(prompt).toBe("");
+      prompt = o.prompt;
+      await gate.promise;
+      return position(o.prompt,"repair");
+    }
+    expect(o.prompt).toContain("amend line one");
+    return position(o.prompt,"accept");
+  });
+  const runId=t.send().id;
+  await expect.poll(()=>prompt,{timeout:5000}).not.toBe("");
+  t.call("pause",{runId});
+  gate.resolve();
+  await expect.poll(()=>String(t.db.prepare("SELECT payload FROM run_checkpoints WHERE run_id=?").get(String(runId))?.payload))
+    .toContain("amend line one");
+  expect(writes).toBe(1);
+  t.call("resume",{runId});
+  expect((await t.idle()).latestVerdict).toBe("approved");
+  expect(writes).toBe(2);
+  expect(t.turn).toHaveBeenCalledTimes(6);
 });
 
 it("grants one additional repair only for the current authorized delivery", { timeout: 20000 }, async () => {
@@ -169,7 +336,7 @@ it("grants one additional repair only for the current authorized delivery", { ti
   expect(() => t.call("reviewControl", more)).toThrow();
   writeFileSync(join(String(fourth.workspace), "result.txt"), "external edit");
   expect(() => t.call("reviewControl", { ...more, epoch: fourth.controlEpoch, version: fourth.version })).toThrow();
-  expect(t.turn).toHaveBeenCalledTimes(8);
+  expect(t.turn).toHaveBeenCalledTimes(14);
 });
 
 it("preserves a saved limit on resume and rejects a superseded grant", { timeout: 20000 }, async () => {
@@ -182,13 +349,13 @@ it("preserves a saved limit on resume and rejects a superseded grant", { timeout
   t.call("resume", { runId });
   const older = await t.idle();
   expect(older).toMatchObject({ round: 2, maxRounds: 2, canExtend: true });
-  expect(t.turn).toHaveBeenCalledTimes(4);
+  expect(t.turn).toHaveBeenCalledTimes(6);
   t.send();
   await t.idle();
   expect(() => t.call("reviewControl", {
     runId, action: "extend", version: older.version, epoch: older.controlEpoch,
   })).toThrow();
-  expect(t.turn).toHaveBeenCalledTimes(6);
+  expect(t.turn).toHaveBeenCalledTimes(8);
 });
 
 it.each(["error", "not_run"])("stores %s without authorizing a write or acceptance", async status => {
