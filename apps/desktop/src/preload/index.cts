@@ -69,8 +69,8 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "chat.reconcile", { groupId, runId }),
   chatPause: (runId: string) =>
     ipcRenderer.invoke("relay", "chat.pause", { runId }),
-  chatResume: (runId: string) =>
-    ipcRenderer.invoke("relay", "chat.resume", { runId }),
+  chatResume: (runId: string, teamCallLimit?: number) =>
+    ipcRenderer.invoke("relay", "chat.resume", { runId, teamCallLimit }),
   chatAccept: (runId: string, version?: string) =>
     ipcRenderer.invoke("relay", "chat.accept", { runId, version }),
   chatPreview: (groupId: string) => ipcRenderer.invoke("relay", "chat.preview", {groupId}),

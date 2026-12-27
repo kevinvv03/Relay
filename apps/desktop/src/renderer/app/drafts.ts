@@ -9,6 +9,7 @@ interface Draft {
   images: ImageAttachment[];
   attachments: AttachedSnippet[];
   replyTarget: { id: string; sender: string; snippet: string } | null;
+  teamCallLimit?: number;
 }
 
 const empty = (mode: ChatMode = "chat"): Draft => ({

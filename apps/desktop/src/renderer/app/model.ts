@@ -336,6 +336,7 @@ export type GroupRun = {
   requirement: string;
   round: number;
   maxRounds: number;
+  teamCalls?: {used:number; limit:number; estimatedTotal:number; exhausted:boolean};
   activeMemberId: string;
   latestDiff: string;
   latestVerdict: string;
@@ -472,6 +473,7 @@ declare global {
         mode: ChatMode;
         desktopThread?: string;
         desktopMember?: string;
+        teamCallLimit?: number;
         images?: string[];
       }): Promise<{
         message: GroupMessage;
@@ -481,7 +483,7 @@ declare global {
       chatStop(runId: string): Promise<{ run: GroupRun }>;
       chatReconcile(groupId: string, runId: string): Promise<{ok: boolean}>;
       chatPause(runId: string): Promise<{ run: GroupRun }>;
-      chatResume(runId: string): Promise<{ run: GroupRun }>;
+      chatResume(runId: string, teamCallLimit?: number): Promise<{ run: GroupRun }>;
       chatPreview(groupId: string): Promise<{diff:string;digest:string;sections:string[]}>;
       chatReviewControl(params: {runId:string;action:string;epoch:number;version?:string;sections?:number[];status?:string;detail?:string}): Promise<{run:GroupRun}>;
       chatAccept(runId: string, version?: string): Promise<{ run: GroupRun }>;
