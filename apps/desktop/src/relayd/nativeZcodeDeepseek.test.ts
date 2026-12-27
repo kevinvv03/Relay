@@ -125,6 +125,23 @@ else {
     }
   });
 
+  it("captures the actual CLI argument or stdin without session IDs or option flags", async () => {
+    const endpoint = join(makeTmp(),"fixture");
+    writeFileSync(endpoint, "#!/usr/bin/env node\nconst args=process.argv.slice(2);\n"+
+      "console.log(JSON.stringify(args[0]==='-p'?args[1]:require('node:fs').readFileSync(0,'utf8')));\n",
+      {mode:0o700});
+    const onInput = vi.fn();
+    const opts = {endpoint,signal:new AbortController().signal,prompt:"--note",systemPrompt:"  - role  ",onInput};
+    const z = await runZcodeTurn({...opts,sessionId:"--invalid"});
+    const d = await runDeepseekTurn({...opts,sessionId:"session-valid"});
+    expect(JSON.parse(z.reply)).toBe(" - role\n\n--note");
+    expect(JSON.parse(d.reply)).toBe("- role\n\n--note");
+    expect(onInput.mock.calls).toEqual([
+      [{resumed:false,messages:[{role:"user",content:JSON.parse(z.reply)}]}],
+      [{resumed:true,messages:[{role:"user",content:JSON.parse(d.reply)}]}],
+    ]);
+  });
+
   it("extracts session IDs only from explicit header lines, never prose", () => {
     expect(extractZcodeSessionId("use sess_example123 in your test")).toBe("");
     expect(extractZcodeSessionId("session_id: sess_real456")).toBe("sess_real456");
@@ -383,6 +400,21 @@ it("respects a custom model, rejects unconfirmed account selection, and never re
     expect(result.detail).not.toMatch(/private-diagnostic|ACP|headless/);
     closeDatabase(dir);
   }
+});
+
+it("records one ACP input per actual Harness prompt, including a resumed session", async () => {
+  const workspacePath = makeTmp(), {endpoint,entries} = harnessApp(workspacePath);
+  const onInput = vi.fn();
+  const opts = {endpoint,desktop:true,workspacePath,onInput,signal:new AbortController().signal};
+  const first = await runDeepseekTurn({...opts,systemPrompt:"  role ",prompt:"start"});
+  expect(first.ok).toBe(true);
+  expect((await runDeepseekTurn({...opts,sessionId:first.sessionId,prompt:"next"})).ok).toBe(true);
+  const sent = entries().filter(e=>e.method==="session/prompt").map(e=>e.params.prompt[0].text);
+  expect(sent).toEqual(["role\n\nstart","next"]);
+  expect(onInput.mock.calls).toEqual([
+    [{resumed:false,model:'["deepseek-account","deepseek-v4-flash"]',messages:[{role:"user",content:sent[0]}]}],
+    [{resumed:true,messages:[{role:"user",content:sent[1]}]}],
+  ]);
 });
 
 it("retains the writer reservation if Harness disconnects during a prompt", async () => {

@@ -243,6 +243,25 @@ export function ensureSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS agent_inputs (
+      kind TEXT NOT NULL CHECK (kind IN ('group', 'direct')),
+      owner_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      PRIMARY KEY (kind, owner_id, message_id)
+    );
+    CREATE TRIGGER IF NOT EXISTS group_message_delete_input AFTER DELETE ON group_messages BEGIN
+      DELETE FROM agent_inputs WHERE kind='group' AND owner_id=OLD.group_id AND message_id=OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS direct_message_delete_input AFTER DELETE ON direct_messages BEGIN
+      DELETE FROM agent_inputs WHERE kind='direct' AND owner_id=OLD.thread_id AND message_id=OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS group_delete_inputs AFTER DELETE ON groups BEGIN
+      DELETE FROM agent_inputs WHERE kind='group' AND owner_id=OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS direct_thread_delete_inputs AFTER DELETE ON direct_threads BEGIN
+      DELETE FROM agent_inputs WHERE kind='direct' AND owner_id=OLD.id;
+    END;
     CREATE INDEX IF NOT EXISTS idx_direct_messages_thread
       ON direct_messages (thread_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_group_messages_group_created

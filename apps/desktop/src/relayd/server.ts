@@ -6,6 +6,7 @@ import { getGroup } from "./groups.js";
 import { chmodSync, existsSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
+import { readAgentInput } from "./agentInput.js";
 import { agentDispatch } from "./agents.js";
 import { chatDispatch } from "./chat.js";
 import { ensureDataDir, type Data } from "./db.js";
@@ -62,7 +63,11 @@ export async function dispatch(
   const startedAt = Date.now();
   try {
     let result: Data;
-    if (method === "agent.connectAntigravity" || method === "agent.disconnectAntigravity") {
+    if (method === "agent.input") {
+      if (!reviewKey || params._reviewKey !== reviewKey || typeof params._remoteWrite === "boolean")
+        throw new Error("仅限本机桌面查看 Agent 输入");
+      result = readAgentInput(dataDir, params);
+    } else if (method === "agent.connectAntigravity" || method === "agent.disconnectAntigravity") {
       if (!reviewKey || params._reviewKey !== reviewKey || typeof params._remoteWrite === "boolean")
         throw new Error("请在 Relay 桌面端管理 Antigravity 连接");
       result = method === "agent.connectAntigravity"

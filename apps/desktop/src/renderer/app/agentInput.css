@@ -1,0 +1,66 @@
+.msg-head.agent {
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  row-gap: 2px;
+}
+
+.msg-head.agent .agent-input-trigger {
+  padding: 2px 6px;
+  gap: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.msg-head.agent .agent-input-trigger:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.agent-input .modal-body {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+  overscroll-behavior: contain;
+}
+
+.agent-input .modal-body:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+
+.agent-input .modal-body p { color: var(--text-secondary); }
+.agent-input [role="alert"] { color: var(--status-danger); }
+.agent-input > [role="alert"] { padding: 8px 20px 0; }
+.agent-input-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-bottom: 6px;
+}
+
+.agent-input-meta span { color: var(--text-secondary); }
+.agent-input-part {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+
+.agent-input-part h4 { font-size: var(--text-sm); }
+.agent-input-part h4 span {
+  margin-inline-start: 6px;
+  color: var(--text-tertiary);
+  font: var(--text-xs) var(--font-mono);
+}
+
+.agent-input-part pre {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--text-sm)/1.65 var(--font-mono);
+  user-select: text;
+}

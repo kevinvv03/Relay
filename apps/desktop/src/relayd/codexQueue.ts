@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
+import type { InputRecorder } from "./agentInput.js";
 import type { Data } from "./db.js";
 import { CodexWsClient } from "./nativeCodex.js";
 
@@ -12,6 +13,7 @@ interface Delivery {
   signal: AbortSignal;
   beforeSend: () => void;
   timeoutMs: number;
+  onInput?: InputRecorder;
   onDelta?: (text: string) => void;
 }
 
@@ -53,6 +55,7 @@ export async function deliverCodexMessage(opts: Delivery) {
       throw Error("请等待 Codex 原会话完成当前轮次并清空队列");
     signal.throwIfAborted();
     opts.beforeSend();
+    opts.onInput?.({resumed:true, messages:[{role:"user",content:text}]});
     attempted = true;
     const { queuedSubmission } = await rpc("thread/queue/add", {
       clientUserMessageId: messageId, input: [{ type: "text", text }],

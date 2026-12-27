@@ -32,6 +32,7 @@ const allowed = new Set([
   "agent.startCodexDaemon",
   "agent.bindAntigravitySession",
   "agent.prepareAntigravity",
+  "agent.input",
   "agent.connectAntigravity",
   "agent.disconnectAntigravity",
   "role.list",
@@ -259,7 +260,7 @@ function connect() {
     if (method === "agent.connectAntigravity" || method === "agent.disconnectAntigravity") {
       return callBackend(method, { _reviewKey: reviewKey }, 60000);
     }
-    if (method.startsWith("review.") || method === "agent.prepareAntigravity") {
+    if (method.startsWith("review.") || method === "agent.prepareAntigravity" || method === "agent.input") {
       return callBackend(method, {...(params as object), _reviewKey:reviewKey});
     }
     if (method === "system.openLogsDir") {

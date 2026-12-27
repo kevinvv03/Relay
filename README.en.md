@@ -94,6 +94,14 @@ These desktop features are in development. The v0.4.0 installers predate this wo
 
 **Control usage.** Delegation and slide runs default to 48 dispatches, adjustable on the desktop up to 120. Profiles, plans, claims, reassignments, work and reviews count. At the limit, the run pauses for an explicit increase. One dispatch can involve several provider calls. Check provider records for billing. After a restart, resume only from verifiable records and reconcile uncertain writes with the host first.
 
+### Inspect each Agent input
+
+In a desktop group or direct chat, select **查看输入** next to an Agent reply. Compare two replies to see which earlier statements each member received. For reviews, claims, reassignments and revisions, open the reply for the specific step. **复制全部** copies the text.
+
+- Relay records the text prepared for that call, including separate instructions, history, the user request and output constraints when supplied. A client that accepts one combined prompt shows that prompt. Images are counted. Native history and instructions added by the host remain outside this view.
+- Records stay on the desktop and are deleted with their messages. Mobile clients cannot request them. Connection credentials are excluded and common credential patterns in text are masked. Check for sensitive content before sharing.
+- A record cannot confirm model receipt. Earlier messages and attempts with no recorded input have no snapshot. Antigravity connection checks are excluded.
+
 ### Group context and follow-up work
 
 Open **群记忆与交付续作** in the desktop group header.

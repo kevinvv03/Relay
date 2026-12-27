@@ -252,6 +252,24 @@ export type DirectThread = {
   agentIconDataUrl?: string;
 };
 
+export type AgentInputRequest = {
+  kind: "group" | "direct";
+  ownerId: string;
+  messageId: string;
+};
+
+export type AgentInput = {
+  agentKind: string;
+  model: string;
+  resumed: boolean;
+  redacted: boolean;
+  messages: {
+    role: "system" | "developer" | "user" | "assistant" | "schema";
+    content: string;
+    imageCount: number;
+  }[];
+};
+
 export type DirectMessage = {
   id: string;
   threadId: string;
@@ -381,6 +399,7 @@ export type Group = {
 declare global {
   interface Window {
     relay: {
+      agentInput(params: AgentInputRequest): Promise<{ input: AgentInput | null }>;
       nextReview(): Promise<{item:null|{id:string;workspace:string;requirement:string;state:string;report:string}}>;
       reviewScope(id:string):Promise<{sections:string[]}>;
       approveReview(id:string,sections:number[]):Promise<unknown>;

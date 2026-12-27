@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getAgentManifest } from "../adapters/manifests.js";
 import { checkAgentCompatibility } from "../compatibility.js";
 import { findUnexpectedChanges } from "../chat.js";
@@ -28,6 +28,10 @@ rl.on("line", (line) => {
         agentCapabilities: { loadSession: true },
       },
     });
+    return;
+  }
+  if (msg.id && msg.method === "session/load") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
     return;
   }
   if (msg.id && msg.method === "session/new") {
@@ -132,7 +136,9 @@ describe("ACP standard transport & read-only isolation", () => {
   });
 
   it("enforces read-only permission denial and records unknown session updates", async () => {
+    const onInput = vi.fn();
     const ro = await runAcpSession({
+      onInput,
       command: process.execPath,
       args: [mockBin],
       prompt: "review",
@@ -145,7 +151,12 @@ describe("ACP standard transport & read-only isolation", () => {
     expect(ro.reply).toBe("decision:opt_reject");
     expect(ro.unknownUpdateTypes).toEqual(["future_custom_event"]);
 
+    expect(onInput).toHaveBeenCalledExactlyOnceWith({
+      resumed: false, messages: [{ role: "user", content: "review" }],
+    });
     const rw = await runAcpSession({
+      onInput,
+      sessionId: ro.sessionId,
       command: process.execPath,
       args: [mockBin],
       prompt: "edit",
@@ -155,6 +166,9 @@ describe("ACP standard transport & read-only isolation", () => {
     });
     expect(rw.ok).toBe(true);
     expect(rw.reply).toBe("decision:opt_allow");
+    expect(onInput).toHaveBeenLastCalledWith({
+      resumed: true, messages: [{ role: "user", content: "edit" }],
+    });
   });
 
   it("declares acp_stdio manifest and detects read-only workspace mutations", () => {

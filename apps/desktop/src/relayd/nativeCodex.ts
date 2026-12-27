@@ -14,6 +14,7 @@ import { createConnection, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { Data } from "./db.js";
+import type { InputRecorder } from "./agentInput.js";
 import { logInfo } from "./logger.js";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -547,6 +548,7 @@ export async function runCodexDesktopTurn(opts: {
   systemPrompt?: string;
   signal: AbortSignal;
   threadId?: string;
+  onInput?: InputRecorder;
   onThreadCreated?: (threadId: string) => void;
   onDelta?: (text: string) => void;
   timeoutMs?: number;
@@ -701,13 +703,22 @@ export async function runCodexDesktopTurn(opts: {
     }
 
     if (opts.signal.aborted) throw new Error("任务已取消");
-    starting = true;
-    unconfirmed = true;
-    const turnRes = await client.rpc("turn/start", {
+    const request = {
       threadId,
       ...(opts.outputSchema ? {outputSchema:opts.outputSchema} : {}),
       input: [{ type: "text", text: opts.prompt }, ...(opts.images ?? []).map(url => ({type:"image",url}))],
+    };
+    opts.onInput?.({
+      model: settings.model, resumed: Boolean(existingThreadId),
+      messages: [
+        ...(settings.developerInstructions ? [{role:"developer" as const, content:settings.developerInstructions}] : []),
+        {role:"user", content:opts.prompt, ...(opts.images?.length ? {imageCount:opts.images.length} : {})},
+        ...(request.outputSchema ? [{role:"schema" as const, content:JSON.stringify(request.outputSchema)}] : []),
+      ],
     });
+    starting = true;
+    unconfirmed = true;
+    const turnRes = await client.rpc("turn/start", request);
     const turn = turnRes.turn as Data | undefined;
     turnId = String(turn?.id ?? "");
 

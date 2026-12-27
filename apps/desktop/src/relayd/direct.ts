@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { assertIdle, assertOpen, forgetOwner, recordCreatedThread } from "./conversationStore.js";
+import { inputRecorder } from "./agentInput.js";
 import { iconForKind } from "./agents.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { logError, logInfo } from "./logger.js";
@@ -434,6 +435,7 @@ function startAssistantGeneration(
       };
 
       const kind = thread.agent_kind ?? "";
+      const onInput = inputRecorder(dataDir, "direct", assistantId, kind);
       let ok = false;
       let reply = "";
       let reasoning = "";
@@ -449,6 +451,7 @@ function startAssistantGeneration(
             ? "anthropic_messages"
             : "openai_chat";
         const res = await callOpenAiCompatibleStream({
+          onInput,
           endpoint: thread.agent_endpoint ?? "",
           protocol,
           model,
@@ -468,6 +471,7 @@ function startAssistantGeneration(
         const cwd = join(dataDir, "direct-sandbox", threadId);
         mkdirSync(cwd, { recursive: true, mode: 0o700 });
         const result = await runClaudeTurn({
+          onInput,
           kind, endpoint, model, sessionId: bound?.session, workspacePath: cwd,
           prompt: bound || messages.filter(m => m.role === "user").length === 1 ? last?.content ?? "" : history,
           systemPrompt: thread.system_prompt, signal: controller.signal,
@@ -486,6 +490,7 @@ function startAssistantGeneration(
         const cwd = join(dataDir, "direct-sandbox",threadId);
         mkdirSync(cwd,{recursive:true});
         const res = await runCodexDesktopTurn({
+          onInput,
           socketPath: endpoint,
           workspacePath: cwd,
           prompt: bound || messages.filter(m=>m.role==="user").length===1 ? last?.content ?? "" : history,
@@ -518,6 +523,7 @@ function startAssistantGeneration(
           ? last?.content ?? ""
           : [thread.system_prompt, history].filter(Boolean).join("\n");
         const res = await runAntigravityDesktopTurn({
+          onInput,
           dataDir,
           runId: assistantId,
           conversationId: bound?.session ?? "",
@@ -543,6 +549,7 @@ function startAssistantGeneration(
           .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content}`)
           .join("\n\n");
         const res = await runZcodeTurn({
+          onInput,
           desktop: kind === "zcode_desktop", noTools: true,
           endpoint: thread.agent_endpoint || (kind === "zcode_desktop" ? "/Applications/ZCode.app" : "zcode"),
           workspacePath: directCwd,
@@ -563,6 +570,7 @@ function startAssistantGeneration(
           .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content}`)
           .join("\n\n");
         const res = await runDeepseekTurn({
+          onInput,
           desktop: kind === "deepseek_desktop", readOnly: true,
           endpoint:
             thread.agent_endpoint ||
@@ -591,6 +599,7 @@ function startAssistantGeneration(
             (thread.system_prompt ? `${thread.system_prompt}\n\n` : "") +
             (conversation || messages.filter((m) => m.role === "user").pop()?.content || "");
           const res = await runAcpSession({
+            onInput,
             command: parsed.command,
             args: parsed.args,
             cwd: directCwd,

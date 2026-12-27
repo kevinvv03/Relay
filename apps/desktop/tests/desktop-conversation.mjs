@@ -199,6 +199,34 @@ try {
   await see("Beta only");
   // The test endpoint refuses requests. Do not clear a still active turn.
   await page.locator(".msg-status-tag.error").waitFor();
+  const trigger = page.locator(".chat-row.agent").getByRole("button", {name:"查看输入", exact:true});
+  assert.equal(await page.locator(".chat-row.user .agent-input-trigger").count(), 0);
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  const inspector = page.getByRole("dialog", {name:"查看输入", exact:true});
+  const lastPrompt = inspector.locator(".agent-input-part[data-role='user'] pre").last();
+  assert.equal(await lastPrompt.textContent(), "Beta only");
+  assert.doesNotMatch(await inspector.innerText(), /Never send this to Beta/);
+  assert.ok(await inspector.evaluate(e => e.scrollWidth <= e.clientWidth));
+  await shot("direct-failed-input");
+  // Keep even synthetic prompt text out of the system clipboard.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable:true, value:{writeText:async text => { window.copiedInput = text; }},
+    });
+  });
+  try {
+    await inspector.getByRole("button", {name:"复制全部", exact:true}).click();
+    await inspector.getByText("已复制", {exact:true}).waitFor();
+    const copied = await page.evaluate(() => window.copiedInput);
+    assert.match(copied, /【用户输入】\nBeta only$/);
+    assert.doesNotMatch(copied, /Never send this to Beta/);
+  } finally {
+    await page.evaluate(() => { delete navigator.clipboard; delete window.copiedInput; });
+  }
+  await page.keyboard.press("Escape");
+  await inspector.waitFor({state:"hidden"});
+  assert.ok(await trigger.evaluate(e => e === document.activeElement));
   await page.setViewportSize({width:1240,height:820});
   await act("Direct Beta","清空历史");
   await button("确认清空").waitFor();
@@ -214,6 +242,7 @@ try {
   await button("确认清空").click();
   await closed();
   assert.equal(await messages(),0);
+  await trigger.waitFor({state:"detached"});
   await row("Group Alpha").press("Shift+F10");
   const menu = page.getByRole("menu",{name:"Group Alpha"});
   await menu.waitFor();

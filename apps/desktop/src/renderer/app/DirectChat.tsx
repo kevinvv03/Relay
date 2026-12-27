@@ -1,3 +1,4 @@
+import { AgentInputButton } from "./AgentInputButton";
 import { ClaudeHandoff } from "./ClaudeHandoff";
 import { SendButton } from "./SendButton";
 import { useDraft } from "./drafts";
@@ -371,6 +372,9 @@ export function DirectChat({
                         )}
                         {msg.status === "cancelled" && (
                           <span className="msg-status-tag">已停止</span>
+                        )}
+                        {msg.role === "assistant" && (
+                          <AgentInputButton kind="direct" ownerId={thread.id} messageId={msg.id} />
                         )}
                       </div>
                       <div className="agent-open-body">
