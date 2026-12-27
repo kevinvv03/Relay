@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
+import { maskAgentInput } from "./agentInput.js";
 
 function git(cwd: string, ...args: string[]) {
   if (!cwd) throw new Error("请先绑定 Git 工作区");
@@ -41,6 +42,8 @@ export interface ReviewSnapshot {
   base: string;
   sections?: string[];
   scope?: number[];
+  report?: string;
+  reportContext?: string;
 }
 
 export function selectSections(version: ReviewSnapshot, raw:unknown): ReviewSnapshot {
@@ -54,7 +57,47 @@ export function selectSections(version: ReviewSnapshot, raw:unknown): ReviewSnap
     sections:scope.map(i=>sections[i]),
     diff:scope.map(i=>sections[i]).join("\n")};
 }
+
 export function snapshot(dir: string, base = baseline(dir)): ReviewSnapshot {
+  return buildSnapshot(dir, base);
+}
+
+export function snapshotDelivery(dir: string, base: string, report: string, context?: string): ReviewSnapshot {
+  return buildSnapshot(dir, base, {report, context});
+}
+
+function stableState(dir: string, before: Map<string, string>) {
+  const state = JSON.stringify([...before]);
+  if (state !== JSON.stringify([...contentMap(dir)])) throw new Error("读取时工作区已变化");
+  return state;
+}
+
+const secretPattern = /-----BEGIN [\w ]*PRIVATE KEY-----|(?:sk-|ghp_)[A-Za-z0-9_-]{20,}/;
+
+function reportSnapshot(
+  dir: string, base: string, before: Map<string, string>, report: string, context?: string,
+): ReviewSnapshot {
+  if (typeof report !== "string" || !/[^\s\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(report))
+    throw new Error("没有可审查的差异，开发者报告为空");
+  if (report.length > 64000) throw new Error("开发者报告过长，请缩短至 64000 字符以内");
+  if (/\0|\uFFFD|\p{Cs}/u.test(report)) throw new Error("开发者报告包含非文本内容，请提供完整文本");
+  if (secretPattern.test(report) || maskAgentInput(report) !== report)
+    throw new Error("开发者报告可能包含密钥或敏感内容，请脱敏后重新提交");
+  if (context !== undefined && (typeof context !== "string" || !context.trim()))
+    throw new Error("报告版本绑定无效，请重新核对");
+
+  // A net-empty diff can hide staged edits undone only in the worktree, a
+  // different commit with the same tree, or paths excluded from Git's checks.
+  const state = stableState(dir, before);
+  if (before.get("#head") !== base || before.size !== 2 ||
+      git(dir, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none") ||
+      git(dir, "ls-files", "-v", "-z").split("\0").some(item => item && !item.startsWith("H ")))
+    throw new Error("无法确认工作区和暂存区仍为原始版本，请核对后重审");
+  const digest = hash(JSON.stringify(["report", base, state, report, context]));
+  return {base, diff:"", report, digest, ...(context === undefined ? {} : {reportContext:context})};
+}
+
+function buildSnapshot(dir: string, base: string, delivery?: {report:string; context?:string}): ReviewSnapshot {
   const before = contentMap(dir);
   const tracked = git(dir, "diff", "--no-ext-diff", "--no-textconv", "--binary", base, "--");
   const other = git(dir, "ls-files", "-o", "--exclude-standard", "-z").split("\0").filter(Boolean);
@@ -75,18 +118,29 @@ export function snapshot(dir: string, base = baseline(dir)): ReviewSnapshot {
     diff += section;
     if (diff.length > 64000) break;
   }
+  if (!diff && delivery) return reportSnapshot(dir, base, before, delivery.report, delivery.context);
   if (!diff.trim()) throw new Error("没有可审查的差异");
   if (diff.length > 64000 || /GIT binary patch|\0|\uFFFD|^Subproject commit |^[-+]Subproject commit /m.test(diff))
     throw new Error("差异过大或包含非文本内容，请分批审查");
-  if (/-----BEGIN [\w ]*PRIVATE KEY-----|(?:sk-|ghp_)[A-Za-z0-9_-]{20,}/.test(diff))
+  if (secretPattern.test(diff))
     throw new Error("差异可能包含密钥，请脱敏后再提交");
-  const state = JSON.stringify([...before]);
-  if (state !== JSON.stringify([...contentMap(dir)])) throw new Error("读取时工作区已变化");
+  const state = stableState(dir, before);
   return {base, diff, sections, digest:hash(JSON.stringify([base,state,diff]))};
 }
 
 export function assertVersion(dir: string, expected: ReviewSnapshot) {
-  if (selectSections(snapshot(dir, expected.base),expected.scope).digest !== expected.digest)
+  if (expected.report !== undefined || expected.reportContext !== undefined) {
+    if (typeof expected.report !== "string" || expected.diff !== "" ||
+        typeof expected.base !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected.base) ||
+        expected.scope !== undefined || expected.sections !== undefined)
+      throw new Error("报告版本无效，请交还重审");
+    const current = snapshotDelivery(dir, expected.base, expected.report, expected.reportContext);
+    if (current.report !== expected.report || current.digest !== expected.digest)
+      throw new Error("工作区或报告版本已变化，请交还重审");
+    return;
+  }
+  const current = selectSections(snapshot(dir, expected.base), expected.scope);
+  if (current.digest !== expected.digest || current.diff !== expected.diff)
     throw new Error("工作区版本已变化，请交还重审");
 }
 

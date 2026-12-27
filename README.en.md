@@ -68,7 +68,7 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 | Ask members in sequence | 对话 · Chat | Mention `@Lee, @Sam` in order. Sam sees completed replies from this turn. Quotes and code do not invite members. A writer may change project files. |
 | Discuss or deliver | 团队协作 · Team | Use `/讨论` for independent replies or `/会商` for a second round and a synthesis. Use `/分工` to assign work. Mention the lead first to select one. |
 | Check local changes | 仅审查 · Review | Name a reviewer and confirm the excerpts to share. Follow-ups on the same selection retain outstanding findings until resolved or withdrawn with evidence. A change of scope flags items left unreviewed. |
-| Implement and verify | 修复与复审 · Repair and review | Deliver in a separate worktree, resolve disputed findings and review each revision in a fresh read-only thread. |
+| Investigate or implement and verify | 修复与复审 · Repair and review | Deliver a report or patch in a separate worktree, resolve disputed findings and review each revision in a fresh read-only thread. |
 
 <p align="center">
   <img width="49%" src=".github/assets/workspace.png" alt="Home screen with group and direct chat actions">
@@ -80,6 +80,11 @@ Click Relay in the sidebar or press **⌘⇧H** to return home. Use **⌘K** to 
 ## Collaboration and context
 
 These desktop features are in development. The v0.4.0 installers predate this workflow.
+
+**Investigate an issue.** In Repair and review, try `@Dev Check whether the total uses subtraction. Cite the source and give an example. Leave the files unchanged.` Relay saves the answer first. When the worktree and index match the starting commit, an independent reviewer checks the original request, follow-ups and full report in a fresh read-only session. Reports over 64,000 characters, suspected credentials and unverifiable snapshots stop the handoff. The reply and reason stay visible.
+
+- For a completed investigation or a verified no-change conclusion, select **确认验收报告** to accept the report. An investigation may confirm a bug that still needs fixing.
+- An incomplete repair or insufficient evidence requires more information or manual takeover. Follow-ups trigger a new review. Patches still require resolution of blockers and test evidence or an explicit waiver. Removing a previous patch cannot turn it into an acceptable report. Review-only requests still require a selected diff.
 
 **Discuss a decision.** In Team mode, try `/会商 @Lee, @Sam One volunteer is available. Should we check tickets or set up signs first?` Everyone answers independently, then responds to the first round. The first person mentioned quotes each member and lists the decision and open questions. Two participants take five turns. For independent opinions alone, use `/讨论`. Both paths leave the project unchanged.
 
@@ -135,7 +140,7 @@ From an existing Codex thread, follow the [MCP setup guide](integrations/codex/S
 
 - **Baseline** — Repairs start from Git `HEAD`. Uncommitted edits stay in the original directory. Choose review-only mode to inspect those edits.
 - **Disagreement** — The developer supplies evidence and a plan for each finding. The reviewer confirms the plan or withdraws a false positive. The developer cannot close their own blockers. Missing evidence or two unresolved exchanges pause the task. The default automatic rework limit is two.
-- **Acceptance** — A repair requires approval and a passing test record or an explicit exemption for the same revision. Environment errors and skipped runs cannot count as passes. Recheck changed files before acceptance. Integrate the worktree separately.
+- **Acceptance** — A patch requires approval and a passing test record or an explicit exemption for the same revision. Environment errors and skipped runs cannot count as passes. Recheck changed files before acceptance. Integrate the worktree separately.
 
 ## Agent support
 

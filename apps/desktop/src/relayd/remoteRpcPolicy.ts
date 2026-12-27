@@ -110,6 +110,13 @@ export function sanitizeRemoteGroup(group: Data): Data {
   };
 }
 
+// Keep the evidence record and workspace details on the desktop.
+function publicReportOutcome(run: Data) {
+  const outcome = run.reportOutcome;
+  if (run.mode === "repair_review" && (outcome === "investigation" || outcome === "no_change_needed" ||
+      outcome === "repair_incomplete" || outcome === "needs_info")) return outcome;
+}
+
 export function sanitizeRemoteChatState(state: Data, limit: number): Data {
   const rawMessages = Array.isArray(state.messages) ? state.messages : [];
   const sliced = rawMessages.slice(-limit).map((raw) => {
@@ -137,6 +144,7 @@ export function sanitizeRemoteChatState(state: Data, limit: number): Data {
         requirement: publicText(state.activeRun.requirement),
         mode: state.activeRun.mode,
         latestVerdict: state.activeRun.latestVerdict,
+        reportOutcome: publicReportOutcome(state.activeRun),
         version:state.activeRun.version,
         controlEpoch:state.activeRun.controlEpoch,
         takeover:state.activeRun.takeover,

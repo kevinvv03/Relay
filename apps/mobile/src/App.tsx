@@ -59,6 +59,30 @@ import type {
 
 const modes = {chat:"对话",review_once:"仅审查",repair_review:"修复与复审",team:"团队协作"} as const;
 const states = {running:"执行中",paused:"已暂停",awaiting_accept:"待验收",accepted:"已验收",failed:"失败",stopped:"已终止"};
+function runStatus(run: RemoteRun) {
+  const waiting = run.state === "awaiting_accept" && !run.takeover;
+  const approved = run.latestVerdict === "approved";
+  if (waiting && run.mode === "repair_review" && run.reportOutcome) {
+    const outcome = run.reportOutcome;
+    const canAccept = approved && !!run.version && (outcome === "investigation" || outcome === "no_change_needed");
+    const label = outcome === "repair_incomplete" ? "修复未完成" :
+      outcome === "needs_info" ? "证据不足" :
+      !canAccept ? "报告待核对" :
+      outcome === "investigation" ? "调查完成" : "无需修改";
+    return {report:true, canAccept, label, detail:label + " · 无代码变更" + (canAccept ? " · 待验收报告" : " · 待补充")};
+  }
+  const tested = run.testStatus === "passed" || run.testStatus === "waived";
+  const canAccept = waiting && (run.mode === "team" || (approved && (run.mode !== "repair_review" || tested)));
+  const label = run.takeover ? "人工接管" : states[run.state];
+  const verdict = approved ? " · 审查通过" : run.latestVerdict === "needs_info" ? " · 待补充" :
+    run.latestVerdict === "changes_required" ? " · 需返修" : "";
+  const test = run.testStatus === "passed" ? " · 测试通过" : run.testStatus === "waived" ? " · 免测" :
+    run.testStatus === "error" ? " · 环境故障，待处理" : run.testStatus === "not_run" ? " · 未执行，待验证" :
+    run.testStatus === "failed" ? " · 测试失败" :
+    run.mode === "repair_review" && approved && !run.reportOutcome ? " · 请在电脑核对测试" : "";
+  return {report:false, canAccept, label, detail:label + " · " + modes[run.mode] + verdict + test};
+}
+
 type TabKey = "home" | "remote" | "chat" | "settings";
 
 export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void}={}) {
@@ -456,7 +480,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
     const target = selection.current;
     setControlBusy(true);
     try {
-      await controlRemoteRun(host, action, activeRun,remoteInput.trim());
+      await controlRemoteRun(host, action, activeRun, action === "return" ? remoteInput.trim() : undefined);
       if (target !== selection.current) return;
       if (action === "return") setRemoteInput("");
       await refreshActiveChat(activeGroup.id);
@@ -535,15 +559,12 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
     return <SafeAreaView style={styles.container}><ActivityIndicator color={accent}/></SafeAreaView>;
   }
 
-  const runActions = activeRun &&
+  const status = activeRun && runStatus(activeRun);
+  const runActions = activeRun && status &&
     ["running", "paused", "awaiting_accept"].includes(activeRun.state) && (
       <View style={styles.runBar}>
         <Text style={styles.runText}>
-          {activeRun.takeover ? "人工接管" : states[activeRun.state]} · {modes[activeRun.mode]} {activeRun.version?.slice(0,8)}
-          {activeRun.latestVerdict === "approved" ? " · 审查通过" : activeRun.latestVerdict === "needs_info" ? " · 待补充" : activeRun.latestVerdict === "changes_required" ? " · 需返修" : ""}
-          {activeRun.testStatus === "passed" ? " · 测试通过" : activeRun.testStatus === "waived" ? " · 免测" : activeRun.testStatus === "error" ? " · 环境故障，待处理" :
-            activeRun.testStatus === "not_run" ? " · 未执行，待验证" : activeRun.testStatus === "failed" ? " · 测试失败" :
-            activeRun.mode === "repair_review" && activeRun.latestVerdict === "approved" ? " · 请在电脑核对测试" : ""}
+          {status.detail} {activeRun.version?.slice(0,8)}
         </Text>
         <View style={styles.rowGap}>
           {activeRun.state === "running" && (
@@ -579,16 +600,15 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
             </Pressable>}
           {canWrite && !activeRun.takeover && activeRun.state === "awaiting_accept" && activeRun.mode !== "team" &&
             <Pressable style={styles.smallBtn} disabled={controlBusy || !remoteInput.trim()} onPress={()=>void handleControl("return")}>
-              <Text style={styles.smallBtnText}>{remoteInput.trim()?"退回":"填写退回意见"}</Text>
+              <Text style={styles.smallBtnText}>{remoteInput.trim() ? status.report ? "退回补充" : "退回" : "填写退回意见"}</Text>
             </Pressable>}
-          {canWrite && !activeRun.takeover && activeRun.state === "awaiting_accept" && (activeRun.mode === "team" ||
-            (activeRun.latestVerdict === "approved" && (activeRun.mode !== "repair_review" || ["passed","waived"].includes(activeRun.testStatus ?? "")))) && (
+          {canWrite && status.canAccept && (
             <Pressable
               style={styles.primarySmallBtn}
               disabled={controlBusy}
               onPress={() => void handleControl("accept")}
             >
-              <Text style={styles.primaryBtnText}>验收通过</Text>
+              <Text style={styles.primaryBtnText}>{status.report ? "确认验收报告" : "验收通过"}</Text>
             </Pressable>
           )}
         </View>
@@ -794,7 +814,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
                       style={{minHeight:44,flexDirection:"row",alignItems:"center",gap:4}}
                       onPress={()=>remoteFeed.current?.scrollTo({y:0,animated:false})}>
                       <Feather name="sliders" color={accent} size={16}/>
-                      <Text style={styles.chipTextActive}>{runActions && activeRun ? states[activeRun.state] : modes[mode]}</Text>
+                      <Text style={styles.chipTextActive}>{runActions && status ? status.label : modes[mode]}</Text>
                     </Pressable> :
                     <Text style={styles.hint}>{activeGroup ? `${activeGroup.members.length} 位成员` : "私聊"}</Text>}
                 </View>

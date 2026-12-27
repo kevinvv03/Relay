@@ -381,6 +381,7 @@ export type GroupRun = {
   activeMemberId: string;
   latestDiff: string;
   latestVerdict: string;
+  reportOutcome?: "investigation" | "no_change_needed" | "repair_incomplete" | "needs_info";
   createdAt: string;
   updatedAt: string;
 };
