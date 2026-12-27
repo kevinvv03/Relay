@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="609" viewBox="0 0 1160 609" role="img" aria-labelledby="title desc" lang="en">
+  <title id="title">Three ways to connect</title>
+  <desc id="desc">Desktop and remote control share a local worker. Direct mobile chat only calls the provider.</desc>
+  <style>text{font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}</style>
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#76849f"/></marker></defs>
+  <rect width="1160" height="609" fill="#f7f9fd" rx="22"/>
+  <text x="32" y="49" font-size="28" font-weight="700" fill="#19213b" text-anchor="start">Three ways to connect</text>
+  <text x="32" y="95" font-size="18" font-weight="650" fill="#475772" text-anchor="start">01   Desktop workspace</text>
+  <rect x="32" y="112" width="238" height="114" rx="15" fill="#f1eeff" stroke="#d9d2fd" stroke-width="1.5"/>
+  <text x="151" y="147" font-size="20" font-weight="680" fill="#5b49c6" text-anchor="middle">Desktop UI</text>
+  <text x="151" y="178" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Electron · React</text>
+  <text x="151" y="203" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Groups and chats</text>
+  <path d="M277 169h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <rect x="318" y="112" width="238" height="114" rx="15" fill="#ffffff" stroke="#d9e0ec" stroke-width="1.5"/>
+  <text x="437" y="147" font-size="20" font-weight="680" fill="#475772" text-anchor="middle">Main process</text>
+  <text x="437" y="178" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Preload · IPC</text>
+  <text x="437" y="203" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Unix domain socket</text>
+  <path d="M563 169h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <rect x="604" y="112" width="238" height="114" rx="15" fill="#eaf4ff" stroke="#c7ddf5" stroke-width="1.5"/>
+  <text x="723" y="147" font-size="20" font-weight="680" fill="#1b5a9a" text-anchor="middle">relayd  ·  Node.js 24</text>
+  <text x="723" y="178" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Tasks and snapshots</text>
+  <text x="723" y="203" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">SQLite · WAL</text>
+  <path d="M849 169h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <rect x="890" y="112" width="238" height="114" rx="15" fill="#e6f7f1" stroke="#bce9dd" stroke-width="1.5"/>
+  <text x="1009" y="147" font-size="20" font-weight="680" fill="#047465" text-anchor="middle">Adapters</text>
+  <text x="1009" y="178" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Desktop, CLI or ACP</text>
+  <text x="1009" y="203" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">or a model API</text>
+  <text x="32" y="270" font-size="18" font-weight="650" fill="#475772" text-anchor="start">02   Remote control · desktop online</text>
+  <rect x="32" y="287" width="238" height="114" rx="15" fill="#f1eeff" stroke="#d9d2fd" stroke-width="1.5"/>
+  <text x="151" y="322" font-size="20" font-weight="680" fill="#5b49c6" text-anchor="middle">App or browser</text>
+  <text x="151" y="353" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Connect to desktop</text>
+  <text x="151" y="378" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Use a desktop invite</text>
+  <path d="M277 344h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <rect x="318" y="287" width="238" height="114" rx="15" fill="#ffffff" stroke="#d9e0ec" stroke-width="1.5"/>
+  <text x="437" y="322" font-size="20" font-weight="680" fill="#475772" text-anchor="middle">Transport</text>
+  <text x="437" y="353" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Trusted LAN via HTTP</text>
+  <text x="437" y="378" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">or E2EE over WSS</text>
+  <path d="M563 344h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <rect x="604" y="287" width="238" height="114" rx="15" fill="#fff3e7" stroke="#ffddbe" stroke-width="1.5"/>
+  <text x="723" y="322" font-size="20" font-weight="680" fill="#934917" text-anchor="middle">Remote policy</text>
+  <text x="723" y="353" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Allowlisted calls</text>
+  <text x="723" y="378" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Opt in to writes</text>
+  <path d="M849 344h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <rect x="890" y="287" width="238" height="114" rx="15" fill="#eaf4ff" stroke="#c7ddf5" stroke-width="1.5"/>
+  <text x="1009" y="322" font-size="20" font-weight="680" fill="#1b5a9a" text-anchor="middle">Desktop relayd</text>
+  <text x="1009" y="353" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Desktop groups</text>
+  <text x="1009" y="378" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Run and report back</text>
+  <text x="32" y="445" font-size="18" font-weight="650" fill="#475772" text-anchor="start">03   Direct model chat · no desktop required</text>
+  <rect x="32" y="462" width="238" height="114" rx="15" fill="#f1eeff" stroke="#d9d2fd" stroke-width="1.5"/>
+  <text x="151" y="497" font-size="20" font-weight="680" fill="#5b49c6" text-anchor="middle">App or HTTPS site</text>
+  <text x="151" y="528" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Chat with a model</text>
+  <text x="151" y="553" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Bring your own key</text>
+  <path d="M277 519h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <rect x="318" y="462" width="238" height="114" rx="15" fill="#ffffff" stroke="#d9e0ec" stroke-width="1.5"/>
+  <text x="437" y="497" font-size="20" font-weight="680" fill="#475772" text-anchor="middle">Key storage</text>
+  <text x="437" y="528" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Native SecureStore</text>
+  <text x="437" y="553" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Web page memory</text>
+  <path d="M563 519h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <rect x="604" y="462" width="238" height="114" rx="15" fill="#ffffff" stroke="#d9e0ec" stroke-width="1.5"/>
+  <text x="723" y="497" font-size="20" font-weight="680" fill="#475772" text-anchor="middle">Direct request</text>
+  <text x="723" y="528" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">HTTPS</text>
+  <text x="723" y="553" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Web requires CORS</text>
+  <path d="M849 519h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
+  <rect x="890" y="462" width="238" height="114" rx="15" fill="#e6f7f1" stroke="#bce9dd" stroke-width="1.5"/>
+  <text x="1009" y="497" font-size="20" font-weight="680" fill="#047465" text-anchor="middle">Model provider</text>
+  <text x="1009" y="528" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Selected provider</text>
+  <text x="1009" y="553" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Reply to device</text>
+</svg>
