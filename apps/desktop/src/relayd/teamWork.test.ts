@@ -173,7 +173,7 @@ it("submits full text to the named leader, revises only the rejected item and re
   } finally { f.close(); }
 });
 
-it.each(["missing", "extra", "revised", "stale"])("checks real workspace outputs through acceptance (%s)", async scenario => {
+it.each(["missing", "extra", "revised", "stale"])("checks real workspace outputs through acceptance (%s)", {timeout:15000}, async scenario => {
   const dir = mkdtempSync(join(tmpdir(),"relay-writable-"));
   const path = join(dir,"报告.md");
   const f = await fixture(async index => {
@@ -192,12 +192,14 @@ it.each(["missing", "extra", "revised", "stale"])("checks real workspace outputs
     const sent = f.send("@Lead 交给 @Design 写入报告.md");
     const runId = (sent.run as Data).id;
     if (scenario === "missing" || scenario === "extra") {
-      await expect.poll(()=>f.state().state).toBe("failed");
+      await expect.poll(()=>f.state().state, {timeout:10000}).toBe("failed");
       expect(f.messages().some(m=>String(m.content).includes("复核通过"))).toBe(false);
       expect(()=>f.call("accept",{runId})).toThrow();
       return;
     }
-    await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+    // A revision starts two separate claim and worker processes before the
+    // final review. Do not close their database while the last turn is running.
+    await expect.poll(()=>f.state().state, {timeout:10000}).toBe("awaiting_accept");
     expect(JSON.parse(f.claims[0]).sandbox).toBe("read-only");
     expect(JSON.parse(f.claims[0]).cwd).toContain("relay-team-turn-");
     expect(JSON.parse(f.requests[1]).sandbox).toBe("workspace-write");
@@ -271,7 +273,7 @@ it.each(["pause", "stop", "refuse"])("never approves partial or changed file wor
   }
 });
 
-it.each(["no-base","untracked","staged","staged-delete","ignored","out-of-scope","tracked"])("checks Git workspace scope before file delivery (%s)", async scenario => {
+it.each(["no-base","untracked","staged","staged-delete","ignored","out-of-scope","tracked"])("checks Git workspace scope before file delivery (%s)", {timeout:15000}, async scenario => {
   const dir = mkdtempSync(join(tmpdir(),"relay-team-git-"));
   const git = (...args: string[]) => execFileSync("git",args,{cwd:dir,stdio:"ignore"});
   git("init","-q");
@@ -299,11 +301,11 @@ it.each(["no-base","untracked","staged","staged-delete","ignored","out-of-scope"
   try {
     const runId = (f.send("/分工 @Lead 更新 report.md").run as Data).id;
     if (scenario === "tracked") {
-      await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+      await expect.poll(()=>f.state().state, {timeout:10000}).toBe("awaiting_accept");
       expect(f.requests[2]).toContain("new content");
       f.call("accept",{runId});
     } else {
-      await expect.poll(()=>f.state().state).toBe("failed");
+      await expect.poll(()=>f.state().state, {timeout:10000}).toBe("failed");
       expect(f.requests).toHaveLength(scenario === "out-of-scope" ? 2 : 1);
       expect(()=>f.call("accept",{runId})).toThrow();
     }
@@ -425,4 +427,77 @@ it("stops before sharing a verbatim member prompt as a public profile", async ()
     expect(f.requests).toHaveLength(1);
     expect(JSON.stringify(f.messages())).not.toMatch(/specialist-private-rule/i);
   } finally { f.close(); }
+});
+
+it("dispatches independent tasks together, resumes the join and recomputes only the affected work", async () => {
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => {release = resolve;});
+  const sources: string[] = [];
+  const summaries: string[] = [];
+  const addresses: string[] = [];
+  const reviews: string[] = [];
+  const f = await fixture(async (_, raw) => {
+    if (raw.includes("【团队规划】")) return {summary:"整理活动信息",delegations:[
+      {memberId:"Research",task:"核对到会人数"},
+      {memberId:"Design",task:"撰写含人数的摘要",dependsOn:[1]},
+      {memberId:"Design",task:"整理活动地点"},
+    ]};
+    if (raw.includes("【逐项复核】")) {
+      const first = reviews.push(raw) === 1;
+      const checks = [first ? "到会人数缺少最新报名" : "最新人数已含补录名单","摘要与人数表一致","活动地点已明确"]
+        .map((evidence,i)=>({task:i+1,evidence}));
+      return first ? {decision:"revise",checks,summary:"需更新到会人数",revisions:[{task:1,feedback:"请加入补录名单"}]}
+        : {decision:"approve",checks,summary:"北校区活动共43人到会",revisions:[]};
+    }
+    if (raw.includes("撰写含人数的摘要")) {
+      summaries.push(raw);
+      return {result:raw.includes("人数为43人") ? "摘要为43人" : "摘要为34人"};
+    }
+    if (raw.includes("整理活动地点")) {
+      addresses.push(raw);
+      await hold;
+      return {result:"活动地点为北校区"};
+    }
+    sources.push(raw);
+    await hold;
+    return {result:sources.length === 1 ? "人数为34人" : "人数为43人"};
+  });
+  try {
+    const runId = (f.send("/分工 @Lead 汇总活动信息").run as Data).id;
+    await expect.poll(()=>[sources.length,addresses.length]).toEqual([1,1]);
+    expect(f.claims).toHaveLength(2);
+    expect(f.claims.every(r=>!r.includes("撰写含人数的摘要"))).toBe(true);
+    f.call("pause",{runId});
+    release();
+    await expect.poll(()=>f.messages().filter(m=>String(m.content).includes("已完成任务")).length).toBe(2);
+    expect(summaries).toHaveLength(0);
+    f.call("resume",{runId});
+    await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+    expect(f.state()).toMatchObject({round:2,currentStep:13,maxSteps:13});
+    expect([sources.length,addresses.length,summaries.length,reviews.length]).toEqual([2,1,2,2]);
+    expect(summaries[0]).toContain("人数为34人");
+    expect(summaries[1]).toContain("人数为43人");
+    expect(summaries[1]).not.toContain("34人");
+    expect(summaries[1]).not.toContain("北校区");
+    expect(reviews[1]).toContain("摘要为43人");
+    expect(reviews[1]).not.toContain("34人");
+    expect(reviews[1]).toContain("北校区");
+    expect(f.messages().at(-1)?.content).toContain("北校区活动共43人到会");
+    f.call("accept",{runId});
+    expect(f.state().state).toBe("accepted");
+  } finally {release();f.close();}
+});
+
+it("rejects cyclic plans without starting any member", async () => {
+  const f = await fixture(async () => ({summary:"错误计划",delegations:[
+    {memberId:"Research",task:"核对数字",dependsOn:[2]},
+    {memberId:"Design",task:"汇总数据",dependsOn:[1]},
+  ]}));
+  try {
+    f.send("/分工 @Lead 汇总活动信息");
+    await expect.poll(()=>f.state().state).toBe("failed");
+    expect(f.messages().at(-1)?.error).toContain("循环依赖");
+    expect(f.requests).toHaveLength(1);
+    expect(f.claims).toHaveLength(0);
+  } finally {f.close();}
 });
