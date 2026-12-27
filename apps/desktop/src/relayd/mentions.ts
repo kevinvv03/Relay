@@ -59,3 +59,22 @@ export function parseMentions<T extends {id?: unknown; displayName?: unknown}>(c
   }
   return matched.sort((a, b) => positions.get(a)! - positions.get(b)!);
 }
+
+// Only an explicit authored command opts into the checked presentation workflow.
+// Require the named leader immediately after the command, even if other members
+// are mentioned later in the brief.
+export function presentationRequest<T extends {id?: unknown; displayName?: unknown}>(body: string, members: T[]) {
+  const text = authoredText(body).trim();
+  const command = text.match(/^\/ppt(?:\s+|$)/iu);
+  if (!command) return null;
+  const rest = text.slice(command[0].length);
+  const leader = parseMentions(rest, members)[0];
+  const name = "@" + String(leader?.displayName);
+  const topic = rest.slice(name.length);
+  if (!leader || !rest.startsWith(name) || !/^(?:[\s，。,.!！?？:：;；]|$)/u.test(topic))
+    return { error: "请在 /PPT 后先 @ 一位负责人" };
+  if (members.length < 2) return { error: "请先为负责人添加其他团队成员" };
+  if (!topic.replace(/^[\s，。,.!！?？:：;；]+/u, ""))
+    return { error: "请填写演示主题与要求" };
+  return { leader };
+}

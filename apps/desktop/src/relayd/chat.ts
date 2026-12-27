@@ -1,5 +1,6 @@
-import { parseMentions, teamDelivery } from "./mentions.js";
+import { parseMentions, presentationRequest, teamDelivery } from "./mentions.js";
 export { parseMentions };
+import { applyTurn, nextTurn, type PresentationState } from "./pipelines/presentation.js";
 import { deliverCodexMessage } from "./codexQueue.js";
 import { availableRoot, releaseWriter, reserveWriter } from "./workspaceWriters.js";
 import { createRunWorktree } from "./worktree.js";
@@ -170,6 +171,9 @@ export function ensureChatTables(db: DatabaseSync): void {
       }>
     ).map((r) => r.name),
   );
+  if (!cols.has("presentation_json")) {
+    db.exec("ALTER TABLE group_messages ADD COLUMN presentation_json TEXT");
+  }
   if (!cols.has("delivery_round")) {
     db.exec("ALTER TABLE group_messages ADD COLUMN delivery_round INTEGER NOT NULL DEFAULT 0");
   }
@@ -381,6 +385,7 @@ interface MessageRow {
   diff_text: string;
   error: string;
   images_json?: string;
+  presentation_json?: string;
   created_at: string;
   updated_at: string;
 }
@@ -447,6 +452,7 @@ function rowToMessage(r: MessageRow): Data {
     patchId: r.diff_text ? createHash("sha256").update(r.diff_text).digest("hex") : undefined,
     error: r.error,
     images: parseImagesJson(r.images_json),
+    ...(r.presentation_json ? {presentation: JSON.parse(r.presentation_json)} : {}),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -657,6 +663,7 @@ function updateMessage(
     status: string;
     verdict: string;
     diffText: string;
+    presentationJson: string;
     error: string;
   }>,
 ): void {
@@ -665,6 +672,7 @@ function updateMessage(
     status: "status",
     verdict: "verdict",
     diffText: "diff_text",
+    presentationJson: "presentation_json",
     error: "error",
   };
   const sets = ["updated_at = ?"];
@@ -1480,6 +1488,7 @@ interface Checkpoint {
   results?: TeamMemberResult[];
   completed?: number;
   discussion?: boolean;
+  presentation?: PresentationState;
   missingReplies?: number;
 }
 
@@ -1875,6 +1884,61 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
         role: String(m.role ?? "general"),
         roleName: String(m.roleName ?? m.role ?? "通用成员"),
       }));
+
+      if (point.presentation) {
+        const state = point.presentation;
+        const specialists = roster.filter(m => m.id !== leader.id);
+        const owner = roster.find(m => m.id === leader.id);
+        if (!owner) throw Error("请重新指定 PPT 负责人");
+        const limit = Number(getRun(dataDir, runId)?.maxRounds);
+        while (!ctx.paused && !ctx.controller.signal.aborted && !state.approved) {
+          const turn = nextTurn(state, requirement, owner, specialists);
+          const member = members.find(m => m.id === turn.memberId);
+          if (!member) throw Error("原成员已移除");
+          const actor = {
+            memberId: turn.memberId, memberName: String(member.displayName), role: String(member.role),
+          };
+          const stepIndex = state.step + 1;
+          const startedAtMs = Date.now();
+          const { msg, stepId } = withTx(dataDir, () => {
+            updateRun(dataDir, runId, {
+              round: state.round, currentStep: stepIndex,
+              maxSteps: state.plan ? state.step + state.pending.length + 1 : MAX_TEAM_DELEGATIONS + 2,
+              activeMemberId: turn.memberId,
+            });
+            const msg = insertMessage(dataDir, {
+              groupId, runId, mode, ...actor, senderKind: "agent", status: "running", content: turn.title + "…",
+            });
+            const stepId = startRunStep(dataDir, {
+              groupId, runId, stepIndex, ...actor, kind: turn.kind, title: turn.title,
+              inputSummary: state.pending[0]?.feedback || state.plan?.delegations[state.pending[0]?.task - 1]?.task || requirement,
+            });
+            return {msg, stepId};
+          });
+          const role = memberRoleSpec(dataDir, member);
+          const result = await executeMember({
+            dataDir, runId, ctx, member, workspacePath, images, secrets, readOnly: true, ephemeral: true,
+            systemPrompt: role.effectivePrompt + "\n本轮只读制作演示文稿。不要操作文件或工具，只输出指定的 JSON。",
+            prompt: turn.prompt,
+          });
+          if (ctx.controller.signal.aborted) return;
+          if (!result.ok) throw Error(result.error || "PPT 任务执行失败");
+          assertBinding(dataDir, getGroup(dataDir, {id: groupId}), point);
+          const content = applyTurn(state, result.reply, specialists, limit);
+          state.step = stepIndex;
+          point.round = state.round;
+          withTx(dataDir, () => {
+            checkpoint();
+            updateMessage(dataDir, String(msg.id), {
+              content, status: "succeeded", presentationJson: JSON.stringify(state.approved),
+            });
+            finishRunStep(dataDir, stepId, {status: "succeeded", outputSummary: content, startedAtMs});
+          });
+        }
+        if (state.approved && !ctx.paused && !ctx.controller.signal.aborted)
+          updateRun(dataDir, runId, { state: "awaiting_accept", activeMemberId: "" });
+        return;
+      }
 
       if (!point.plan) {
         updateRun(dataDir, runId, {
@@ -2606,7 +2670,7 @@ export function getChatState(dataDir: string, params: Data): Data {
     const lightweight = typeof params._remoteWrite === "boolean" || params.preview === true;
     const fields = `rowid AS cursor,delivery_round,id,group_id,sender_kind,member_id,member_name,role,content,
         status,run_id,mode,verdict,error,created_at,updated_at,
-        ${lightweight ? "'' AS diff_text,'[]' AS images_json" : "diff_text,images_json"}`;
+        ${lightweight ? "'' AS diff_text,'[]' AS images_json" : "diff_text,images_json,presentation_json"}`;
     const msgRows = db.prepare(`SELECT ${fields} FROM group_messages WHERE group_id=?
       AND rowid ${after ? ">" : "<"} ? ORDER BY rowid ${after ? "ASC" : "DESC"} LIMIT ?`)
       .all(groupId,after || before || Number.MAX_SAFE_INTEGER,limit+1) as unknown as MessageRow[];
@@ -2729,8 +2793,11 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   if (!members.length) throw new Error("请先配置群成员");
   const body = typeof params.body === "string" ? params.body : content;
   const delivery = mode === "team" ? teamDelivery(body, members) : null;
+  const presentation = mode === "team" ? presentationRequest(body, members) : null;
+  if (presentation?.error) throw Error(presentation.error);
   const discussion = delivery?.discussion === true;
   let targets = delivery?.targets ?? parseMentions(body, members);
+  if (presentation?.leader) targets = [presentation.leader];
   if (discussion && !targets.length) throw new Error("没有匹配到受邀成员，请重新选择");
   if (mode === "team" && /^\/(?:讨论|分工)$/u.test(body.trim())) throw new Error("请输入问题或任务");
 
@@ -2797,7 +2864,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
         "SELECT id FROM group_runs WHERE group_id = ? AND state IN ('running', 'paused') LIMIT 1",
       )
       .get(groupId) as { id?: string } | undefined;
-    if (!discussion && params._remoteWrite !== false && (mode === "chat" || mode === "team") &&
+    if (!discussion && !presentation && params._remoteWrite !== false && (mode === "chat" || mode === "team") &&
         (desktopThread || (mode === "team" ? members : targets).some(m => memberRoleSpec(dataDir, m).accessMode === "workspace_write"))) {
       availableRoot(db, String(group.workspacePath ?? ""));
     }
@@ -2810,12 +2877,13 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
         current_step, max_steps, active_member_id, latest_diff, latest_verdict, artifacts_json,
         created_at, updated_at)
        VALUES (?, ?, 1, 'running', ?, ?, ?, 0, ?, 0, ?, '', '', '', '[]', ?, ?)`,
-    ).run(runId, groupId, mode, pipelineKind, effectiveRequirement, mode === "repair_review" ? DEFAULT_ROUNDS : 1, maxSteps, now, now);
+    ).run(runId, groupId, mode, pipelineKind, effectiveRequirement, mode === "repair_review" || presentation ? DEFAULT_ROUNDS : 1, maxSteps, now, now);
   });
 
   const point: Checkpoint = {
     binding: binding(dataDir, group), pendingEpoch: 1,
     desktopThread, discussion,
+    presentation: presentation ? {round: 1, step: 0, drafts: {}, pending: []} : undefined,
     confirmOnRestart: Boolean(desktopThread) || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
       withDb(dataDir, db => Boolean(db.prepare(`SELECT 1 FROM group_members m
         JOIN agent_connections a ON a.id=m.agent_id WHERE m.group_id=? AND a.has_secret=1`).get(groupId))),
@@ -3004,6 +3072,7 @@ function acceptVersion(dataDir: string, params: Data): Data {
     if (run.mode === "repair_review" && (!point.test || !["passed","waived"].includes(point.test.status) ||
       point.test.digest !== point.version.digest)) throw new Error("请提供本版测试通过记录或明确免测原因");
   }
+  if (point.presentation && !point.presentation.approved) throw Error("PPT 尚未通过负责人复核");
   if (point.results?.some(r => r.status !== "succeeded")) throw new Error("团队仍有失败任务");
   updateRun(dataDir, runId, { state: "accepted", activeMemberId: "" });
   logInfo("chat.accept", { groupId: run.groupId, runId }, dataDir);

@@ -68,6 +68,16 @@ describe("chatUtils", () => {
     });
   });
 
+  it("keeps the approved deck and its preview together without inferring files from chat text", () => {
+    const deck = {title: "Deck！", pages: [{title: "Plan", points: ["Final"]}]};
+    const message = makeMsg({mode:"team", content:"Deck.pptx", presentation:deck, deliveryRound:2});
+    const files = collectArtifacts([message, message]);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({kind:"presentation", presentation:deck, title:"Deck.pptx", version:"第 2 轮 · 2 页"});
+    expect(files[0].content).toContain("Final");
+    expect(collectArtifacts([{...message, presentation:undefined}])).toEqual([]);
+  });
+
   it("extracts diff and long markdown artifacts with byte sizes", () => {
     const diffMsg = makeMsg({
       diffText: "--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-return a/b\n+return 0\n",

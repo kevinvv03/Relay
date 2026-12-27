@@ -1,4 +1,4 @@
-import { Download, FileCode2, FileDiff, FileText } from "lucide-react";
+import { Download, FileCode2, FileDiff, FileText, Presentation } from "lucide-react";
 import { formatBytes, type ChatArtifact } from "./chatUtils";
 
 export function AttachmentCard({
@@ -13,7 +13,7 @@ export function AttachmentCard({
   onDownload: (artifact: ChatArtifact) => void;
 }) {
   const Icon =
-    artifact.kind === "diff"
+    artifact.presentation ? Presentation : artifact.kind === "diff"
       ? FileDiff
       : artifact.kind === "code"
         ? FileCode2
@@ -26,7 +26,7 @@ export function AttachmentCard({
       tabIndex={0}
       onClick={() => onPreview(artifact)}
       onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
+        if (e.currentTarget === e.target && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
           onPreview(artifact);
         }
@@ -40,13 +40,13 @@ export function AttachmentCard({
           {artifact.title}
         </span>
         <span className="attachment-sub">
-          {artifact.kind === "diff" ? "补丁 " : ""}{artifact.version} · {formatBytes(artifact.sizeBytes)} · {artifact.authorName}
+          {artifact.kind === "diff" ? "补丁 " : ""}{artifact.version} · {artifact.presentation ? "保存 PPTX" : formatBytes(artifact.sizeBytes)} · {artifact.authorName}
         </span>
       </div>
       <button
         type="button"
         className="attachment-dl-btn"
-        aria-label={`下载 ${artifact.title}`}
+        aria-label={artifact.presentation ? "保存 PPTX" : `下载 ${artifact.title}`}
         title="下载"
         onClick={(e) => {
           e.stopPropagation();

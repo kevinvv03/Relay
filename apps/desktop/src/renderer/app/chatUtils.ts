@@ -135,7 +135,8 @@ export interface ChatArtifact {
   id: string;
   messageId: string;
   title: string;
-  kind: "markdown" | "diff" | "code";
+  kind: "markdown" | "diff" | "code" | "presentation";
+  presentation?: GroupMessage["presentation"];
   version: string;
   sizeBytes: number;
   content: string;
@@ -159,6 +160,20 @@ export function extractMessageArtifacts(
 ): ChatArtifact[] {
   const artifacts: ChatArtifact[] = [];
   const round = msg.deliveryRound ? "第 " + msg.deliveryRound + " 轮 · " : "";
+
+  if (msg.presentation) {
+    const { title, pages } = msg.presentation;
+    const fileName = title.replace(/\.pptx$/iu, "").replace(/[^a-zA-Z0-9._一-龥-]+/gu, "_")
+      .replace(/^[-_.]+|[-_.]+$/gu, "") || "Presentation";
+    const outline = pages.map((page, index) =>
+      "## " + (index + 2) + ". " + page.title + "\n" + page.points.map(p => "- " + p).join("\n"));
+    const content = ["# " + title, ...outline].join("\n\n");
+    return [{
+      id: msg.id + "-pptx", messageId: msg.id, title: fileName + ".pptx", kind: "presentation",
+      presentation: msg.presentation, version: round + (pages.length + 1) + " 页",
+      sizeBytes: byteLength(content), content, authorName: msg.memberName, createdAt: msg.createdAt,
+    }];
+  }
 
   if (msg.diffText && msg.diffText.trim()) {
     const fileMatch = msg.diffText.match(/^(?:\+\+\+|diff --git a\/[\S]+ b\/)\s*(?:b\/)?([^\s]+)/m);
