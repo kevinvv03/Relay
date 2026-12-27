@@ -198,6 +198,40 @@ it("requires agreement again after a disputed return, with no write while in dis
   expect(writes).toBe(1);
 });
 
+it("stops a legacy agreement before writing and resumes with fresh evidence after a return", {timeout:20000}, async () => {
+  const t = fixture();
+  let writes=0, confirmations=0;
+  t.turn.mockImplementation(async o=>{
+    if (!o.readOnly) {
+      writeFileSync(join(o.workspacePath,"result.txt"),"version "+ ++writes);
+      return ok("submitted");
+    }
+    if (o.systemPrompt?.startsWith("阻塞项核验")) {
+      if (o.systemPrompt.includes("你是开发者")) return position(o.prompt,"repair");
+      if (++confirmations===1) t.call("pause",{runId:t.state().id});
+      return position(o.prompt,"accept");
+    }
+    if (writes===1) return rejection(["missing guard"]);
+    return ok(JSON.stringify({verdict:"approved",summary:"guard added",blocking:[],
+      resolved:[{id:"B1",evidence:"result.txt:1 guard verified"}]}));
+  });
+  const runId = t.send().id;
+  expect((await t.idle()).state).toBe("paused");
+  const row = t.db.prepare("SELECT payload FROM run_checkpoints WHERE run_id=?").get(runId);
+  const point = JSON.parse(String(row?.payload));
+  point.agreement.exchanges[0].reviewer[0].evidence = "PASS";
+  t.db.prepare("UPDATE run_checkpoints SET payload=? WHERE run_id=?").run(JSON.stringify(point),runId);
+  t.call("resume",{runId});
+  const stopped = await t.idle();
+  expect(stopped).toMatchObject({state:"awaiting_accept",latestVerdict:"needs_info"});
+  expect(writes).toBe(1);
+  t.call("reviewControl",{runId,epoch:stopped.controlEpoch,action:"return",detail:"Verify result.txt:1"});
+  const fresh = await t.idle();
+  expect(fresh).toMatchObject({state:"awaiting_accept",latestVerdict:"approved",round:2});
+  expect(confirmations).toBe(2);
+  expect(writes).toBe(2);
+});
+
 it("keeps the same version on a substantiated withdrawal and still runs independent review", async () => {
   const t = fixture();
   let writes=0, reviews=0;
@@ -605,11 +639,12 @@ it("requires evidence for every previous finding when supplementing a selected r
     verdict:"approved", summary:"Checked", blocking:[], resolved:[{id:"B1", evidence}],
   }));
   t.turn.mockResolvedValueOnce(rejection([issue])).mockResolvedValueOnce(approved())
-    .mockResolvedValueOnce(resolve("无")).mockResolvedValueOnce(resolve("a.txt:1 meets the clarified requirement"));
+    .mockResolvedValueOnce(resolve("无")).mockResolvedValueOnce(resolve("PASS"))
+    .mockResolvedValueOnce(resolve("a.txt:1 meets the clarified requirement"));
   const runId = t.send({mode:"review_once", content:"@Review inspect", version:t.call("preview").digest, sections:[0]}).id;
   let result = await t.idle();
   const version = result.version;
-  for (const verdict of ["changes_required", "needs_info", "needs_info"]) {
+  for (const verdict of ["changes_required", "needs_info", "needs_info", "needs_info"]) {
     expect(result).toMatchObject({latestVerdict:verdict, version, findings:[{id:"B1", text:issue, opened:version}]});
     expect(() => t.call("accept", {runId, version})).toThrow();
     t.call("reviewControl", {runId, epoch:result.controlEpoch, action:"return", detail:"range is inclusive"});
@@ -708,15 +743,30 @@ it("rejects placeholder test results and waiver reasons before acceptance", asyn
   const t = fixture();
   const runId = t.send().id;
   const {controlEpoch:epoch, version} = await t.idle();
-  for (const status of ["passed","waived","failed"])
-    expect(() => t.call("reviewControl", {runId, epoch, version, action:"test", status, detail:"无。"})).toThrow("测试结果");
+  for (const [status, detail] of [["passed","无。"],["passed","PASS"],["waived","DONE"],["failed","a..."],
+    ["passed","\u3164".repeat(4)],["waived","PASS\u3164"],["failed","™!!!"]])
+    expect(() => t.call("reviewControl", {runId, epoch, version, action:"test", status, detail})).toThrow("测试结果");
   expect(() => t.call("accept", {runId, version})).toThrow("测试");
   t.call("reviewControl", {runId, epoch, version, action:"test", status:"waived", detail:"仅修正说明文档中的错字"});
   t.call("accept", {runId,version});
   expect(t.state().state).toBe("accepted");
 });
 
-it("reopens legacy placeholder closures for a fresh review on the same fragments", async () => {
+it("rechecks legacy placeholder test evidence at acceptance", async () => {
+  const t = fixture();
+  const runId = t.send().id;
+  const {controlEpoch:epoch, version} = await t.idle();
+  const payload = t.db.prepare("SELECT payload FROM run_checkpoints WHERE run_id=?").get(runId)?.payload;
+  const point = JSON.parse(String(payload));
+  point.test = {status:"passed", digest:version, detail:"PASS"};
+  t.db.prepare("UPDATE run_checkpoints SET payload=? WHERE run_id=?").run(JSON.stringify(point),runId);
+  expect(() => t.call("accept", {runId, version})).toThrow("测试");
+  t.call("reviewControl", {runId, epoch, version, action:"test", status:"passed", detail:"3/3 PASS"});
+  t.call("accept", {runId, version});
+  expect(t.state().state).toBe("accepted");
+});
+
+it.each(["无","DONE"])("reopens legacy placeholder %j closures for a fresh review on the same fragments", async evidence => {
   const t = fixture();
   writeFileSync(join(t.repo, "a.txt"), "selected");
   const version = t.call("preview").digest;
@@ -724,7 +774,7 @@ it("reopens legacy placeholder closures for a fresh review on the same fragments
   const review = await t.idle();
   const payload = t.db.prepare("SELECT payload FROM run_checkpoints WHERE run_id=?").get(runId)?.payload;
   const point = JSON.parse(String(payload));
-  point.findings = [{id:"B1", text:"old blocker", opened:version, closed:{version, reviewer:"r", evidence:"无"}}];
+  point.findings = [{id:"B1", text:"old blocker", opened:version, closed:{version, reviewer:"r", evidence}}];
   t.db.prepare("UPDATE run_checkpoints SET payload=? WHERE run_id=?").run(JSON.stringify(point),runId);
   expect(() => t.call("accept", {runId, version})).toThrow("核销");
   t.call("reviewControl",{runId, epoch:review.controlEpoch, action:"takeover"});

@@ -105,11 +105,15 @@ export function nextPosition(state: Agreement): Next {
   if (!current) return {kind:"ask",side:"developer"};
   const dev = current.developer;
   const review = current.reviewer;
+  // A paused exchange can predate the current evidence rules. A return with
+  // additional information starts a fresh exchange before any new write.
   if (!dev || dev.length !== state.issues.length ||
-      dev.some((v,i) => v.id !== state.issues[i] || v.decision === "needs_info"))
+      dev.some((v,i) => v.id !== state.issues[i] || v.decision === "needs_info" ||
+        !hasReviewEvidence(v.evidence) || !hasReviewEvidence(v.plan)))
     return {kind:"pause",reason:"开发者缺少逐项核验依据"};
   if (!review) return {kind:"ask",side:"reviewer"};
-  if (review.length !== dev.length || review.some((v,i)=>v.id !== dev[i].id || v.decision === "needs_info"))
+  if (review.length !== dev.length || review.some((v,i)=>v.id !== dev[i].id ||
+      v.decision === "needs_info" || !hasReviewEvidence(v.evidence)))
     return {kind:"pause",reason:"审查者需要更多依据"};
   const repairs: Position[] = [], withdrawn: Position[] = [];
   for (const [i, item] of dev.entries()) {
