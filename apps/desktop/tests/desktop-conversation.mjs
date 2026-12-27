@@ -260,10 +260,14 @@ try {
   await act("Renamed team","置顶");
   await row("Renamed team").locator(".conv-pin-badge").waitFor();
   await act("Renamed team","归档");
-  const checkbox = page.getByRole("checkbox");
-  await checkbox.waitFor();
-  assert.ok(await checkbox.isDisabled() && !(await checkbox.isChecked()));
+  await see("仅在 Relay 归档（2 位成员）");
+  const archive = page.getByRole("dialog", {name:"归档群聊"});
+  assert.equal(await archive.getByRole("checkbox").count(), 0);
+  const reason = archive.getByText(/Dev · API 对话由 Relay 管理/);
+  await reason.waitFor({state:"hidden"});
   await shot("archive-local");
+  await archive.getByText("仅在 Relay 归档（2 位成员）").click();
+  await reason.waitFor();
   await button("确认归档").click();
   await closed();
   await page.locator(".archived-conversations summary").click();

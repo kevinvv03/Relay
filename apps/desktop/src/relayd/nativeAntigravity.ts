@@ -285,29 +285,33 @@ function matchesPrompt(content: unknown, digest: string) {
 
 // Desktop emits a DONE progress reply while a command is still running.
 // Only the host's envelope (never command output) can settle its own task.
-function terminalReply(sid: string, steps: Data[]): string {
+function terminalReply(sid: string, steps: Data[]) {
   const last = steps.at(-1);
   if (last?.type !== "PLANNER_RESPONSE" || last.status !== "DONE" ||
       typeof last.content !== "string" || (Array.isArray(last.tool_calls) && last.tool_calls.length))
-    return "";
+    return;
   const pending = new Set<string>();
   for (const step of steps) {
     const text = typeof step.content === "string" ? step.content : "";
     if (step.type === "GENERIC" && step.status === "RUNNING") {
       const id = text.match(/^Tool is running as a background task with task id: (\S+)$/m)?.[1];
       if (!id || !id.startsWith(sid + "/task-") || !/^\d+$/.test(id.slice(sid.length + 6)))
-        return "";
+        return;
       pending.add(id);
     }
     if (step.type === "SYSTEM_MESSAGE" && step.source === "SYSTEM" && step.status === "DONE") {
       const envelope = text.split("\n").find(line => line.startsWith("[Message] "));
+      // A tool cancellation settles that task, not the turn. Only the
+      // first host envelope is authoritative. Later lines are tool output.
       const completed = envelope?.match(
-        /^\[Message\] timestamp=\S+ sender=(\S+) priority=\S+ content=Task id "([^"]+)" finished with result:/,
+        /^\[Message\] timestamp=\S+ sender=(\S+) priority=\S+ content=Task id "([^"]+)" (?:finished|was canceled) with result:\r?$/,
       );
       if (completed && completed[1] === completed[2]) pending.delete(completed[1]);
     }
   }
-  return pending.size ? "" : last.content.trim();
+  const reply = last.content.trim();
+  if (pending.size || !reply) return;
+  return { reply, truncated: Array.isArray(last.truncated_fields) && last.truncated_fields.includes("content") };
 }
 
 // A late reply is evidence for a human reconciliation, never a second completion.
@@ -319,7 +323,8 @@ export function observeAntigravityTurn(sid: string, offset: number, digest: stri
     const inputs = steps.filter(s => s.type === "USER_INPUT");
     if (!inputs.length) return "unknown";
     if (inputs.length !== 1 || !matchesPrompt(inputs[0].content, digest)) return "conflict";
-    return terminalReply(sid, steps) ? "reply" : "pending";
+    const result = terminalReply(sid, steps);
+    return !result ? "pending" : result.truncated ? "truncated" : "reply";
   } catch {
     return "unknown";
   }
@@ -434,11 +439,11 @@ async function waitForReply(
           : matchesPrompt(text, expected))
       )
         throw new Error("会话输入与本次任务不一致，请核对执行结果");
-      const reply = terminalReply(sid, steps);
-      if (reply) {
-        if (marker && reply !== marker)
+      const result = terminalReply(sid, steps);
+      if (result) {
+        if (marker && (result.truncated || result.reply !== marker))
           throw new Error("Antigravity 会话初始化未确认");
-        return reply;
+        return result;
       }
     }
     if (Date.now() - activity >= idle) {
@@ -487,13 +492,15 @@ export async function runAntigravityDesktopTurn(opts: Turn) {
       opts.onInput?.({resumed, messages:[{role:"user",content:opts.prompt}]});
       attempted = true;
     });
-    const reply = await waitForReply(opts, sid, start, opts.prompt);
+    const { reply, truncated } = await waitForReply(opts, sid, start, opts.prompt);
     await call({ op: "metadata", id: sid });
     opts.signal.throwIfAborted();
     return {
-      ok: true,
+      // The host is done, so releasing the writer is safe. A clipped
+      // answer is display evidence only and must never satisfy a handoff.
+      ok: !truncated,
       reply,
-      error: "",
+      error: truncated ? "Antigravity 仅返回了部分答复，内容已截断。请在原应用核对完整答复，本轮未继续交接。" : "",
       conversationId: sid,
       unconfirmed: false,
     };

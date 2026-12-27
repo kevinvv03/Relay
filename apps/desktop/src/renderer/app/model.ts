@@ -506,7 +506,7 @@ declare global {
         group: Group;
         messages: GroupMessage[];
         activeRun: GroupRun | null;
-        pendingWriter?: {runId: string; root: string; settling: boolean; antigravity?: "unknown" | "conflict" | "reply" | "pending"} | null;
+        pendingWriter?: {runId: string; root: string; settling: boolean; antigravity?: "unknown" | "conflict" | "reply" | "truncated" | "pending"} | null;
       }>;
       chatMemory(params: GroupMemoryAction & {groupId:string; scope?:string}): Promise<GroupMemory>;
       chatSend(params: {

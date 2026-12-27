@@ -51,11 +51,6 @@
 }
 
 .agent-input-part h4 { font-size: var(--text-sm); }
-.agent-input-part h4 span {
-  margin-inline-start: 6px;
-  color: var(--text-tertiary);
-  font: var(--text-xs) var(--font-mono);
-}
 
 .agent-input-part pre {
   margin: 8px 0 0;

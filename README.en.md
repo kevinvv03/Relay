@@ -81,6 +81,10 @@ Click Relay in the sidebar or press **⌘⇧H** to return home. Use **⌘K** to 
 
 These desktop features are in development. The v0.4.0 installers predate this workflow.
 
+**When does a group reuse an app conversation?** In desktop Chat, mentioning a single Antigravity developer in a project attempts to resume that member’s bound conversation under the same workspace and authorization. Check member details for the scope and the input viewer next to each reply for actual reuse. Multiple mentions, fresh requests, team work, isolated worktrees and independent reviews run separately to keep personal history and workspace access apart.
+
+The [Antigravity desktop connection](integrations/antigravity/README.md) can create and resume conversations. Archive, restore and delete apply only to Relay and leave the app conversation intact. When a background tool is canceled, Relay still waits for the final reply to that turn. If the host marks an answer as truncated, Relay shows the available text, explains the issue and stops automatic handoff. Check the full reply in Antigravity. For a write that timed out in an earlier build, verify the host and files before manually releasing the reservation.
+
 **Investigate an issue.** In Repair and review, try `@Dev Check whether the total uses subtraction. Cite the source and give an example. Leave the files unchanged.` Relay saves the answer first. When the worktree and index match the starting commit, an independent reviewer checks the original request, follow-ups and full report in a fresh read-only session. Reports over 64,000 characters, suspected credentials and unverifiable snapshots stop the handoff. The reply and reason stay visible.
 
 - For a completed investigation or a verified no-change conclusion, select **确认验收报告** to accept the report. An investigation may confirm a bug that still needs fixing.

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
+import { AGENT_MANIFESTS } from "./adapters/manifests.js";
 import { isClaude, openClaudeDesktop } from "./nativeClaude.js";
 import type { DatabaseSync } from "node:sqlite";
 import { assertIdle, assertOpen, lockConversation, lockThreads, type Owner } from "./conversationStore.js";
@@ -11,12 +12,17 @@ import { CodexWsClient, resolveCodexSocket } from "./nativeCodex.js";
 
 const methods = {archive:"thread/archive", restore:"thread/unarchive", delete:"thread/delete"};
 type SyncAction = keyof typeof methods;
+const verbs = {archive:"归档", restore:"恢复", delete:"删除"};
 type Action = SyncAction | "rename" | "instructions" | "clear";
 type Target = {thread:string; workspace:string; endpoint:string; name:string; member:string};
 type Binding = {
   name:string; member:string; agent:string; kind:string; endpoint:string;
   session:string | null; binding_endpoint:string | null;
 };
+
+function isSyncAction(action: Action): action is SyncAction {
+  return Object.hasOwn(methods, action);
+}
 
 function request(params:Data): Owner & {action:Action} {
   const {kind, action} = params;
@@ -42,22 +48,29 @@ function bindings(db:DatabaseSync, {kind,id}:Owner) {
 
 // A native ID from the renderer is never an authority to mutate a thread.
 // Check the original creator, current binding, scope and exclusive use.
-function targetFor(db:DatabaseSync, {kind,id}:Owner, b:Binding, action:Action): Target | string {
+function targetFor(db:DatabaseSync, {kind,id}:Owner, b:Binding, action:SyncAction): Target | string {
   if (!b.kind) return "连接已移除";
-  if (b.kind === "openai_compat") return "API 对话仅保存在 Relay";
-  if (b.kind !== "codex_desktop") return "当前连接未提供可核验的会话管理接口";
-  if (!b.session) return "尚无持久会话";
-  if (b.binding_endpoint !== b.endpoint) return "连接地址已变更";
+  if (b.kind === "openai_compat") return "API 对话由 Relay 管理";
+  if (b.kind !== "codex_desktop") {
+    // A resumable binding only grants permission to send to that session.
+    const host = Object.hasOwn(AGENT_MANIFESTS, b.kind)
+      ? AGENT_MANIFESTS[b.kind as keyof typeof AGENT_MANIFESTS].label : "此客户端";
+    const binding = !b.session ? "未绑定会话" :
+      b.binding_endpoint !== b.endpoint ? "连接地址已变更" : "已绑定会话";
+    return host + " · " + binding + "，Relay 暂不支持同步" + verbs[action];
+  }
+  if (!b.session) return "Codex · 未绑定持久会话";
+  if (b.binding_endpoint !== b.endpoint) return "Codex · 连接地址已变更";
   const original = db.prepare(`SELECT state,workspace FROM codex_session_owners
     WHERE thread=? AND kind=? AND owner=? AND member=? AND agent=? AND endpoint=?`)
     .get(b.session,kind,id,b.member,b.agent,b.endpoint);
-  if (!original) return "外部绑定或无法核实创建来源";
+  if (!original) return "Codex · 外部绑定或无法核实创建来源";
   if (original.state === "deleted") return "已在 Codex 删除";
   if (action === "archive" && original.state === "archived") return "已在 Codex 归档";
-  if (action === "restore" && original.state !== "archived") return "此前仅在 Relay 归档";
+  if (action === "restore" && original.state !== "archived") return "Codex · 此前仅在 Relay 归档";
   const count = db.prepare(`SELECT (SELECT COUNT(*) FROM group_members WHERE session_id=?) +
     (SELECT COUNT(*) FROM direct_bindings WHERE session=?) AS n`).get(b.session,b.session);
-  if (count?.n !== 1) return "多个会话正在共用";
+  if (count?.n !== 1) return "Codex · 多个会话正在共用";
   return {thread:b.session, name:b.name, endpoint:b.endpoint, workspace:String(original.workspace), member:b.member};
 }
 
@@ -78,7 +91,7 @@ function plan(db:DatabaseSync, spec:ReturnType<typeof request>) {
   ).get(id);
   const links = bindings(db,spec);
   const targets:Target[] = [], excluded:string[] = [];
-  if (action in methods) {
+  if (isSyncAction(action)) {
     for (const b of links) {
       const target = targetFor(db,spec,b,action);
       if (typeof target === "string") excluded.push(b.name + " · " + target);
@@ -199,7 +212,7 @@ export async function conversationDispatch(dir:string, method:string, params:Dat
     let expected = preview.version;
     if (params.version !== expected) throw Error("会话已变化，请重新确认");
     if (params.sync === true) {
-      if (!targets.length || !(spec.action in methods)) throw Error("没有可同步的会话");
+      if (!targets.length || !isSyncAction(spec.action)) throw Error("没有可同步的会话");
       unlockThreads = lockThreads(targets.map(t=>t.thread));
       const start = Date.now();
       const done:string[] = [];
@@ -210,7 +223,7 @@ export async function conversationDispatch(dir:string, method:string, params:Dat
         try {
           if (Date.now() - start > 85000) throw Error("请分批重试");
           check();
-          await syncHost(target,spec.action as SyncAction,check);
+          await syncHost(target,spec.action,check);
           done.push(target.name);
           check();
           withDb(dir,db=>db.prepare("UPDATE codex_session_owners SET state=? WHERE thread=?")

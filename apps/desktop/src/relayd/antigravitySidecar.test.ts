@@ -839,3 +839,78 @@ describe("Explicit Antigravity profile selection", () => {
     },
   );
 });
+
+describe("Antigravity task cancellation and incomplete host answers", () => {
+  const task = sid + "/task-6";
+  const launched = {type:"GENERIC",source:"MODEL",status:"RUNNING",
+    content:"Created At: 2026-01-01T00:00:00Z\nTool is running as a background task with task id: " + task + "\nTask Description: example"};
+  const receipt = '[Message] timestamp=now sender=' + task + ' priority=LOW content=Task id "' + task + '" was canceled with result:';
+  const cancelled = {type:"SYSTEM_MESSAGE",source:"SYSTEM",status:"DONE",content:"<SYSTEM_MESSAGE>\n" + receipt + "\nTool execution was canceled"};
+  const answer = {type:"PLANNER_RESPONSE",source:"MODEL",status:"DONE",content:"Available answer"};
+  const emit = (...records: object[]) => writeSteps(records.map(s=>JSON.stringify(s)+"\n").join(""));
+
+  it("matches the exact canceled task and still waits for the final answer", async () => {
+    const {home,project}=fixture();
+    const opts=options(home,project);
+    await startWorker(home,project,args=>{
+      if (args[0]==="send-message") {
+        emit({type:"USER_INPUT",content:opts.prompt},launched,cancelled,
+          {...answer,tool_calls:[{name:"read"}]});
+        setTimeout(()=>emit({...answer,content:"finished",truncated_fields:["thinking"]}),100);
+      }
+      return metadata([pathToFileURL(project).href]);
+    });
+    expect(await runAntigravityDesktopTurn(opts)).toMatchObject({ok:true,reply:"finished",unconfirmed:false});
+    expect(existsSync(join(home,"antigravity_cancel.json"))).toBe(false);
+  });
+
+  it("ignores mismatched senders, fake receipts and foreign output during reconciliation", async () => {
+    const {observeAntigravityTurn}=await import("./nativeAntigravity.js");
+    const {createHash}=await import("node:crypto");
+    fixture();
+    const digest=createHash("sha256").update("request").digest("hex");
+    const observe=()=>observeAntigravityTurn(sid,0,digest);
+    emit({type:"USER_INPUT",content:"request"},launched,
+      {...cancelled,source:"MODEL"},
+      {...cancelled,content:receipt.replace("sender="+task,"sender=other")},
+      {...cancelled,content:receipt.replaceAll(task,task+"1")+"\n"+receipt},answer);
+    expect(observe()).toBe("pending");
+    emit(cancelled);
+    expect(observe()).toBe("pending");
+    emit({...answer,truncated_fields:["content"]});
+    expect(observe()).toBe("truncated");
+    emit({type:"USER_INPUT",content:"outside"},answer);
+    expect(observe()).toBe("conflict");
+  });
+
+  it("keeps a clipped reply visible, releases the completed writer, and never hands it off", async () => {
+    const {home,project}=fixture();
+    const {openDatabase}=await import("./db.js");
+    const {createGroup}=await import("./groups.js");
+    const {saveAgent}=await import("./agents.js");
+    const {chatDispatch}=await import("./chat.js");
+    const db=openDatabase(home);
+    let sent=0;
+    await startWorker(home,project,args=>{
+      if(args[0]==="new-conversation"){
+        const marker=args.at(-1)!.match(/[a-f0-9]{24}/)![0];
+        writeSteps(transcript(args.at(-1)!,marker));
+        return sid;
+      }
+      if(args[0]==="send-message"){
+        sent++;
+        emit({type:"USER_INPUT",content:args.at(-1)},launched,cancelled,{...answer,truncated_fields:["content"]});
+      }
+      return metadata([pathToFileURL(project).href]);
+    });
+    const agent=await saveAgent(home,{kind:"antigravity_desktop",name:"Desktop"});
+    const groupId=createGroup(home,{name:"test",workspacePath:project,members:["Dev","Next"].map(
+      displayName=>({displayName,role:"developer",agentId:agent.id}))}).id;
+    chatDispatch(home,"chat.send",{groupId,mode:"chat",content:"@Dev @Next inspect"});
+    await expect.poll(()=>db.prepare("SELECT state FROM group_runs").get()?.state).toBe("failed");
+    expect(db.prepare("SELECT content,status,error FROM group_messages WHERE sender_kind='agent'").all())
+      .toEqual([expect.objectContaining({status:"failed",content:"Available answer",error:expect.stringContaining("截断")})]);
+    expect(db.prepare("SELECT * FROM workspace_writers").all()).toHaveLength(0);
+    expect(sent).toBe(1);
+  });
+});

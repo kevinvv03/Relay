@@ -14,6 +14,15 @@ import {
 } from "./model";
 import { DEFAULT_USER_PROFILE, type UserProfile } from "./userProfile";
 
+function conversationHint(member: GroupMember, project: string) {
+  if (member.agentKind === "openai_compat") return "由 Relay 接续对话";
+  if (member.agentKind === "antigravity_desktop" && member.roleAccessMode === "read_only")
+    return project ? "请换用支持项目只读的连接。" :
+      "每轮新开会话，由 Relay 提供历史";
+  if (!member.agentKind) return "请先选择连接。";
+  return member.sessionId ? "单独 @ 时优先续聊" : "暂无可续聊的会话";
+}
+
 export function GroupMemberPanel({
   group,
   activeRun,
@@ -133,6 +142,8 @@ export function GroupMemberPanel({
                           ? "执行中"
                           : agentStatusLabels[m.agentStatus] || m.agentStatus}
                       </dd>
+                      <dt>普通对话</dt>
+                      <dd>{conversationHint(m, group.workspacePath)}</dd>
                       {isRunning && activeRun?.requirement && (
                         <>
                           <dt>当前任务</dt>
@@ -140,6 +151,13 @@ export function GroupMemberPanel({
                         </>
                       )}
                     </dl>
+                    {m.sessionId && m.agentKind && m.agentKind !== "openai_compat" &&
+                      !(m.agentKind === "antigravity_desktop" && m.roleAccessMode === "read_only") && <details>
+                      <summary>何时另开会话？</summary>
+                      <small>
+                        多人点名、跳过历史、团队分工和审查会另开会话。可在「查看输入」中确认是否续聊。
+                      </small>
+                    </details>}
                     {m.agentKind === "claude_desktop" && m.sessionId && (
                       <ClaudeHandoff kind="group" id={group.id} member={m.id} disabled={isRunning} />
                     )}

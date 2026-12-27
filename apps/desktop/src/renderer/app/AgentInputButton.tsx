@@ -25,7 +25,7 @@ export function inputText(input: AgentInput) {
 
 export function InputDetails({ input }: { input: AgentInput | null }) {
   if (!input?.messages.length) {
-    return <p role="status">这条回复没有可用的输入记录。旧消息或未发起调用的消息可能没有记录。</p>;
+    return <p role="status">这条回复没有可用的输入记录。</p>;
   }
   const name = Object.hasOwn(agentKindLabels, input.agentKind)
     ? agentKindLabels[input.agentKind as AgentKind] : "其他连接";
@@ -36,10 +36,10 @@ export function InputDetails({ input }: { input: AgentInput | null }) {
       {input.resumed && <span>续聊</span>}
       <span>{input.redacted ? "已脱敏" : "未脱敏"}</span>
     </div>
-    <p>仅展示 Relay 本次调用的输入，无法确认模型是否收到。不含宿主自行添加的历史和上下文，图片仅显示数量。分享前请核对敏感信息。</p>
+    <p>仅显示 Relay 提供的内容，不含应用自行添加的历史。分享前请检查敏感信息。</p>
     {input.messages.map((part, index) => (
       <section key={index} className="agent-input-part" data-role={part.role}>
-        <h4>{heading(part)} <span lang="en">{part.role}</span></h4>
+        <h4>{heading(part)}</h4>
         {part.content && <pre>{part.content}</pre>}
       </section>
     ))}
