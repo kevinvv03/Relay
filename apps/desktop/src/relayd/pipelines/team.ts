@@ -9,6 +9,7 @@ export interface TeamMemberDescriptor {
   description?: string;
   tools?: string[];
   writable?: boolean;
+  readRequiresWrite?: boolean;
 }
 
 export interface TeamDelegation {
@@ -57,12 +58,15 @@ export function capability(member: TeamMemberDescriptor, slides: boolean) {
   return {
     id:member.id, displayName:member.displayName, role:member.roleName || member.role,
     description:member.description, tools, writable:tools.includes("write"),
+    ...(tools.includes("read") && member.readRequiresWrite ? {readRequiresWrite:true} : {}),
   };
 }
 
 export function canAssign(member: TeamMemberDescriptor, assignment: TeamDelegation, slides: boolean) {
   const allowed = capability(member, slides);
   return (!assignment.files.length || allowed.writable) &&
+    (!allowed.readRequiresWrite || !assignment.tools.includes("read") ||
+      (assignment.files.length > 0 && allowed.writable && assignment.tools.includes("write"))) &&
     assignment.tools.every(tool => allowed.tools.includes(tool));
 }
 
@@ -78,6 +82,7 @@ export function buildLeaderPlanPrompt(
     "按数组位置从 1 编号。每项 dependsOn 只列出本项必须使用的直接前置任务编号，如第 2 项须引用第 1 项数据则填 [1]。" +
     "独立任务填 []，可按宿主能力并行执行。禁止重复、自引用或循环依赖。前置任务全部完成后才可认领，执行时会收到其最新成果。前置返修会触发下游重新交付。" +
     "结合角色、能力说明和可用工具选择成员。每项 tools 列出必需的本地工具，必须是成员可用工具的子集。" +
+    "readRequiresWrite=true 的成员只在授权写入文件的任务内可以读取工作区，禁止分配独立读取任务。" +
     "read 读取工作区，shell 执行命令，write 写入清单中的文件，纯文字填 []。成员会先单独决定是否认领。" +
     (slides ? "每项负责 1–4 页正文。平台另加一页封面，总页数须包含封面。不分派工具或文件操作，tools 和 files 均填 []。" :
       "普通文字、分析任务直接返回正文，files 填 []。仅当用户明确要求写文件时，为 writable=true 的成员列出要创建或修改的 UTF-8 文本文件的工作区相对路径。每个文件只给一项任务。只有用户明确指定路径时才能修改已有文件。不得委派删除、提交、二进制或密钥文件操作。无法满足时返回空计划。") +

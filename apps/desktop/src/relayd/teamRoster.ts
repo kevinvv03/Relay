@@ -10,6 +10,7 @@ export interface TeamContext {
   slides: boolean;
   remoteReadOnly: boolean;
   images: boolean;
+  antigravityPrivate?: boolean;
 }
 
 // Advertise the intersection of the actual turn adapter and the current grant.
@@ -24,7 +25,8 @@ export function describeMember(
   const api = agent.kind === "openai_compat";
   const claude = agent.protocol.startsWith("claude-code-");
   const localApp = !context.project && !context.remoteReadOnly &&
-    ["zcode-app-server","dsh-acp-stdio"].includes(agent.protocol);
+    (["zcode-app-server","dsh-acp-stdio"].includes(agent.protocol) ||
+      (agent.kind === "antigravity_desktop" && context.antigravityPrivate));
   if (!codex && !api && !claude && !localApp) return;
   if (context.images && !api && agent.kind !== "codex_desktop") return;
   const project = context.project && !context.slides;
@@ -34,10 +36,12 @@ export function describeMember(
   if (project && codex) tools.push("read", "shell");
   // Claude Code exposes file editing in write turns only. Its read-only
   // profile has no local tools, so it cannot take a standalone read task.
+  if (writable && claude) tools.push("read");
   if (writable) tools.push("write");
   return {
     id: String(member.id), displayName: String(member.displayName), role: role.id,
     roleName: role.name, description: role.description, tools, writable,
+    ...(writable && claude ? {readRequiresWrite:true} : {}),
   };
 }
 
@@ -82,9 +86,10 @@ export function teamInstructions(
     teamStageRule(phase),
     "可用于承接任务的项目工具：" + JSON.stringify(member.tools) +
     "。允许承接指定文件写入：" + (member.writable ? "是" : "否") + "。未列出的项目能力不得假定可用。",
+    member.readRequiresWrite ? "仅在获准修改清单内文件时可读取项目，不可承接独立读取任务。" : "",
     slides ? "本轮只读制作演示文稿。不要操作文件或工具。" :
     writing ? "只允许修改本任务清单内的文件。" : "本轮只读，禁止写入。");
   if (phase !== "team_delegate") instructions.push("本步骤只作判断，不调用工具，不执行子任务。");
   instructions.push("仅输出任务指定的单个 JSON 对象。");
-  return instructions.join("\n");
+  return instructions.filter(Boolean).join("\n");
 }
