@@ -3266,7 +3266,6 @@ select:focus {
 :root[data-theme="dark"] .gc-header,
 :root[data-theme="dark"] .chat-footer,
 :root[data-theme="dark"] .composer-card,
-:root[data-theme="dark"] .welcome-card,
 :root[data-theme="dark"] dialog.modal,
 :root[data-theme="dark"] .gc-popover,
 :root[data-theme="dark"] .mention-popover {
@@ -3297,6 +3296,10 @@ select:focus {
   background-color: #1c202d;
   border-color: #2f3346;
   color: #e5e7f0;
+}
+:root[data-theme="dark"] .brand-home,
+:root[data-theme="dark"] .search-box input {
+  background-color: transparent;
 }
 :root[data-theme="dark"] button:hover {
   background-color: #252a3a;
