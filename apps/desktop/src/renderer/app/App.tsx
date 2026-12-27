@@ -235,6 +235,8 @@ export function App() {
   const [groupSummaries, setGroupSummaries] = useState<
     Record<string, GroupSummaryMeta>
   >({});
+  const navigated = useRef(false);
+  const welcomeHeading = useRef<HTMLHeadingElement>(null);
   const [activeGroup, setActiveGroup] = useState<Group>();
   const [activeDirect, setActiveDirect] = useState<DirectThread>();
   const [busy, setBusy] = useState(false);
@@ -404,7 +406,14 @@ export function App() {
     }
   }
 
+  function home() {
+    pickGroup();
+    search("");
+    requestAnimationFrame(() => welcomeHeading.current?.focus());
+  }
+
   function pickGroup(group?: Group) {
+    navigated.current = true;
     setActiveGroup(group);
     setActiveDirect(undefined);
     slide("");
@@ -412,6 +421,7 @@ export function App() {
   }
 
   function pickDirect(thread?: DirectThread) {
+    navigated.current = true;
     setActiveDirect(thread);
     setActiveGroup(undefined);
     slide("");
@@ -441,8 +451,10 @@ export function App() {
         loadGroups(),
         loadDirectThreads(),
       ]);
-      if (loadedGroups[0]) setActiveGroup(loadedGroups[0]);
-      else if (loadedDirects[0]) setActiveDirect(loadedDirects[0]);
+      if (!navigated.current) {
+        if (loadedGroups[0]) setActiveGroup(loadedGroups[0]);
+        else if (loadedDirects[0]) setActiveDirect(loadedDirects[0]);
+      }
       for (const g of loadedGroups) {
         try {
           const state = await window.relay.chatState(g.id,{limit:1,preview:true});
@@ -454,6 +466,11 @@ export function App() {
     });
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]")) return;
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === shortcuts.home.key) {
+        e.preventDefault();
+        home();
+        return;
+      }
       if (e.key === "Escape") slide("");
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === shortcuts.search.key) {
         e.preventDefault();
@@ -543,6 +560,7 @@ export function App() {
         onToggleSidebar={toggleSidebar}
         onOpenSettings={() => openSettings("agents")}
         onCloseMobile={() => slide("")}
+        onHome={home}
         searchBoxRef={searchBox}
       />
 
@@ -605,7 +623,7 @@ export function App() {
               <div className="welcome-icon">
                 <UsersRound size={28} />
               </div>
-              <h2>今天想和谁协作？</h2>
+              <h2 tabIndex={-1} ref={welcomeHeading}>今天想和谁协作？</h2>
               {!agents.length ? <>
                 <p className="welcome-desc">连接第一个 Agent，然后发起私聊或创建协作群。</p>
                 <div className="welcome-actions">
