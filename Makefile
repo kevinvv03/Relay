@@ -23,6 +23,7 @@ check-contracts: dependencies
 check: check-contracts
 	node scripts/release-assets.mjs version
 	node --test tests/release-assets.test.mjs
+	node --test apps/mobile/tests/pairingScan.test.mjs
 	.venv/bin/ruff check tests scripts
 	.venv/bin/ruff format --check tests scripts
 	.venv/bin/mypy tests scripts
