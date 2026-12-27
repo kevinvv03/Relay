@@ -32,13 +32,13 @@ Checking for an existing file before export still lets two windows write to the 
 
 ### Have a lead assign, check and deliver work
 
-In **团队协作**, try `/分工 @主编 Ask @策划 for event highlights and @运营 for the signup details and time. Check both and deliver a ready-to-post announcement.` Each member accepts an assignment. The lead checks the latest work, returns specific tasks to their owners and combines the approved results for your acceptance. This also works for research, writing, analysis and authorized project files.
+Give your editor the **Leader** role. In **团队协作**, try `/分工 Write a lending notice for the community bookshelf. Two books per person, due in seven days. Check it before delivery.` The editor chooses a writer based on their role and permissions. Lin declines due to a scheduling conflict. The editor reassigns the same task to Yu, who accepts and drafts the notice. If Yu misses the deadline in the text, the editor sends the draft back to Yu for correction. Once the editor approves, you can accept the result in chat.
 
 For slides, choose **制作 PPT** or send `/PPT @主编 Make a three-slide reading club invitation, including a cover. Registration closes March 10. Limit attendance to 20.` The lead assigns two pages. When the signup page misses the deadline, only its author gets a revision request. The lead can request up to two rounds of changes. Once approved, preview and save the editable PPTX from the desktop chat or group files.
 
 ![The lead assigns two pages and sends only the signup page back for corrections](.github/assets/team-presentation.png)
 
-These screenshots use sample conversations. **Development preview** features include [team review and slide delivery](https://github.com/kevinvv03/Relay/pull/164), [Claude connections](https://github.com/kevinvv03/Relay/pull/165), [ZCode and Harness desktop connections](https://github.com/kevinvv03/Relay/pull/167) and [the paired conversation list](https://github.com/kevinvv03/Relay/pull/163). The v0.4.0 installers below predate these changes. Choose connections that support isolated read-only tasks, such as Codex, Claude Code or compatible model APIs, for slide creation.
+These screenshots use sample conversations. **Development preview** features include [Leader roles, reassignment and slides](https://github.com/kevinvv03/Relay/pull/164), [Claude connections](https://github.com/kevinvv03/Relay/pull/165), [ZCode and Harness desktop connections](https://github.com/kevinvv03/Relay/pull/167) and [the paired conversation list](https://github.com/kevinvv03/Relay/pull/163). The v0.4.0 installers below predate these changes. Choose connections that support isolated read-only tasks, such as Codex, Claude Code or compatible model APIs, for slide creation.
 
 ## Download v0.4.0
 
@@ -66,7 +66,7 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 | Goal | Mode | What happens |
 | --- | --- | --- |
 | Ask a member | 对话 · Chat | Use `@name` to invite a response. Mentions in quotes and code blocks are ignored. |
-| Hear different perspectives | 团队协作 · Team | A collective question can invite everyone. Use `/讨论` for individual replies and mentions to narrow the audience. Use `/分工 @lead` to delegate. The preview adds individual checks and targeted revisions. |
+| Hear different perspectives | 团队协作 · Team | A collective question can invite everyone. Use `/讨论` for individual replies and mentions to narrow the audience. In the preview, use `/分工` for your default lead or `/分工 @name` to appoint a member for this run. |
 | Check local changes | 仅审查 · Review | Preview and approve the current diff for a read-only review. |
 | Implement and verify | 修复与复审 · Repair and review | Deliver in a separate worktree, resolve disputed findings and review each revision in a fresh read-only thread. |
 
@@ -79,9 +79,13 @@ Click Relay in the sidebar or press **⌘⇧H** to return home. Use **⌘K** to 
 
 ## Collaboration and context
 
-The [scheduler](apps/desktop/src/relayd/chat.ts) sends each specialist the original request and their own assignment. In the preview, the [team lead](apps/desktop/src/relayd/pipelines/team.ts) assigns one to six tasks, checks the full submissions and assigned [artifacts](apps/desktop/src/relayd/pipelines/artifacts.ts), and records evidence for each decision. Only owners of returned tasks receive their drafts and feedback. After two rounds of changes, unresolved issues stop delivery.
+**Choose a lead in the preview.** Open **设置 → 角色与提示词** to extend, replace or restore the built-in Leader prompt. Assign this role when creating a group. Without a mention, Relay looks for the first Leader, then a designer (方案设计者), then a general member, then the first group member. To switch for one run, try `/分工 @小禾 Coordinate this week’s research`. The first member you mention leads with their own instructions and the global Leader rules. The lead stays read-only.
 
-File tasks require a project and a member with write access. Name the files to change in your request. Each response can contain up to 12,000 characters and the final draft up to 24,000. Reviewed UTF-8 files can total up to 64,000 bytes. Relay rechecks the contents at acceptance. For independent code review, use the repair pipeline. Findings stay tied to a revision and each change creates a fresh snapshot.
+1. **Plan and assign.** The [scheduler](apps/desktop/src/relayd/chat.ts) considers each member’s responsibilities, available tools and permissions. Candidates with custom roles or changed prompts first summarize their effective instructions for the group and lead. Keep secrets out of role prompts. The lead breaks the request into one to six tasks, each with an owner and acceptance criteria.
+2. **Claim or decline.** Members explain whether they can take the assignment before doing any work. If someone declines, the lead keeps the task, tools and file list intact and picks another eligible member who has not declined it. Delivery stops if nobody qualifies. Profiles, claims and reassignments use additional model calls.
+3. **Review and accept.** The [team workflow](apps/desktop/src/relayd/pipelines/team.ts) gives the lead complete submissions and designated [artifacts](apps/desktop/src/relayd/pipelines/artifacts.ts) to check. Only owners of returned tasks receive their drafts and feedback and claim the revision. The lead can request up to two rounds of changes. Once all the latest submissions pass, the lead combines them for your acceptance.
+
+File tasks require a project, a role with write access and a connection that can write files. Model API connections have no local file tools. Name the files to change in your request. Each response can contain up to 12,000 characters and the final draft up to 24,000. Reviewed UTF-8 files can total up to 64,000 bytes. Relay rechecks the contents at acceptance. For independent code review, use the repair pipeline. Findings stay tied to a revision and each change creates a fresh snapshot.
 
 ![What each member receives during team delegation, repair, chat and review](.github/assets/collaboration-context.en.svg)
 

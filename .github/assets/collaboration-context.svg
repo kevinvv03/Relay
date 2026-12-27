@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="856" viewBox="0 0 1080 856" role="img" aria-labelledby="title desc" lang="zh-CN">
   <title id="title">协作策略与上下文传递</title>
-  <desc id="desc">原始要求贯穿任务。团队按成员分发子任务，只汇总结果。修复流水线基于版本快照，返修前核实阻塞，复审使用新线程。</desc>
+  <desc id="desc">原始要求贯穿任务。负责人按专长、工具和权限分工，成员独立认领，拒领后改派。修复流水线基于版本快照，返修前核实阻塞，复审使用新线程。</desc>
   <style>text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }</style>
   <defs>
     <marker id="team" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#553abb"/></marker>
@@ -13,25 +13,28 @@
   <text x="34" y="46" font-size="31" fill="#fff" font-weight="700">协作策略与上下文传递</text>
   <text x="34" y="86" font-size="19" fill="#e1e6f8" font-weight="450">保留原始要求，按角色、权限和任务阶段组装上下文。工具日志留在各自的会话中。</text>
   <rect x="24" y="135" width="1032" height="264" rx="15" fill="#fff" stroke="#dfe3ee"/>
-  <text x="46" y="174" font-size="24" fill="#553abb" font-weight="680">团队策略</text>
-  <text x="1031" y="174" text-anchor="end" font-size="17" fill="#42516a" font-weight="550">独立分工  /  负责人汇总</text>
-  <rect x="46" y="218" width="250" height="85" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
-  <text x="171" y="251" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">负责人拆单</text>
-  <text x="171" y="281" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">需求 ＋ 可用成员</text>
-  <rect x="378" y="192" width="306" height="62" rx="11" fill="#f8f7fe" stroke="#d9d0fa"/>
-  <text x="531" y="217" font-size="18" fill="#553abb" font-weight="650" text-anchor="middle">成员 A 认领</text>
-  <text x="531" y="240" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">原始要求 ＋ 子任务 1</text>
-  <rect x="378" y="270" width="306" height="62" rx="11" fill="#f8f7fe" stroke="#d9d0fa"/>
-  <text x="531" y="295" font-size="18" fill="#553abb" font-weight="650" text-anchor="middle">成员 B 认领</text>
-  <text x="531" y="318" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">原始要求 ＋ 子任务 2</text>
-  <path d="M296 260H334V223H371" fill="none" stroke="#553abb" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#team)"/>
-  <path d="M334 260V301H371" fill="none" stroke="#553abb" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#team)"/>
-  <path d="M684 223H723V260H764" fill="none" stroke="#553abb" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#team)"/>
-  <path d="M684 301H723V260" fill="none" stroke="#553abb" stroke-width="2.5" stroke-linejoin="round"/>
-  <rect x="770" y="218" width="260" height="85" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
-  <text x="900" y="251" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">负责人复核</text>
-  <text x="900" y="281" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">最终答复 ＋ 交付物</text>
-  <text x="46" y="373" font-size="17" fill="#42516a" font-weight="450">负责人逐项核验最新成果。需要修改时，只把原稿和反馈退给对应成员。全部通过后汇总交付。</text>
+  <text x="46" y="174" font-size="24" fill="#553abb" font-weight="680" text-anchor="start">团队策略</text>
+  <text x="1031" y="174" font-size="17" fill="#42516a" font-weight="550" text-anchor="end">使用默认 Leader 或点名本轮负责人</text>
+  <rect x="46" y="197" width="210" height="82" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
+  <text x="151" y="229" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">Leader 分工</text>
+  <text x="151" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">专长、工具与权限</text>
+  <path d="M256 238h42" fill="none" stroke="#553abb" stroke-width="2.5" marker-end="url(#team)"/>
+  <rect x="304" y="197" width="210" height="82" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
+  <text x="409" y="229" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">成员认领</text>
+  <text x="409" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">职责与当前限制</text>
+  <path d="M514 238h42" fill="none" stroke="#553abb" stroke-width="2.5" marker-end="url(#team)"/>
+  <rect x="562" y="197" width="210" height="82" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
+  <text x="667" y="229" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">执行子任务</text>
+  <text x="667" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">原始要求与任务清单</text>
+  <path d="M772 238h42" fill="none" stroke="#553abb" stroke-width="2.5" marker-end="url(#team)"/>
+  <rect x="820" y="197" width="210" height="82" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
+  <text x="925" y="229" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">逐项复核</text>
+  <text x="925" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">最新成果与文件</text>
+  <path d="M409 279v36h-258v-30" fill="none" stroke="#b65725" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#revise)"/>
+  <text x="280" y="306" font-size="16" fill="#a4491e" font-weight="550" text-anchor="middle">说明拒领原因，Leader 改派</text>
+  <path d="M925 279v36h-447v-30" fill="none" stroke="#b65725" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#revise)"/>
+  <text x="701" y="306" font-size="16" fill="#a4491e" font-weight="550" text-anchor="middle">只退回问题项，原成员重新认领</text>
+  <text x="46" y="367" font-size="17" fill="#42516a" font-weight="450" text-anchor="start">拒领后，原任务只交给符合条件且未拒领过该项的成员。返修时附上原稿和反馈。全部复核通过后汇总交付。</text>
   <rect x="24" y="419" width="1032" height="293" rx="15" fill="#fff" stroke="#dfe3ee"/>
   <text x="46" y="460" font-size="24" fill="#006d59" font-weight="680">修复流水线</text>
   <text x="1031" y="460" text-anchor="end" font-size="17" fill="#42516a" font-weight="550">按版本验收  /  开发者不能核销自己的阻塞</text>
