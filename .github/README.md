@@ -30,13 +30,15 @@ Relay 是一个在本机运行的 AI 协作工作区。你可以在群里点名 
 
 ![林川与小禾在群里讨论并发覆盖，确认修复方案后交付补丁并通过复审](assets/group-chat.png)
 
-### 指定负责人，分工做一份 PPT
+### 让负责人拆分任务、复核并交付
 
-在「团队协作」选择「制作 PPT」，或输入 `/PPT @主编 请分工做一份读书会招募演示，含封面共三页。报名截止 3 月 10 日，限 20 人。` 主编向研究员和设计师派单。报名页漏了截止日期，主编只退回这一项。复核通过后，在桌面群聊或群文件里预览并保存可编辑的 PPTX。最多退修两轮，仍未通过则停止交付。
+在「团队协作」输入 `/分工 @主编 请让 @策划 写活动亮点，@运营 确认报名方式和时间。逐项核实后给我一份可直接发布的社区通知。` 成员认领各自的任务。主编检查最新成果，只把有问题的任务退给原成员修改。全部通过后，主编汇总交付，你来验收。调研、写作、分析和有权限的项目文件任务都可以用这个流程。
+
+需要幻灯片时，选择「制作 PPT」，或输入 `/PPT @主编 请分工做一份读书会招募演示，含封面共三页。报名截止 3 月 10 日，限 20 人。` 主编向研究员和设计师派单。报名页漏了截止日期，主编只退回这一项。复核通过后，在桌面群聊或群文件里预览并保存可编辑的 PPTX。最多退修两轮，仍未通过则停止交付。
 
 ![主编分派两页内容，两名成员各自认领，设计师补上截止日期后交付三页演示](assets/team-presentation.png)
 
-两图使用虚构的示例对话。**开发版预览**包括[制作 PPT](https://github.com/kevinvv03/Relay/pull/164)、[Claude 接入](https://github.com/kevinvv03/Relay/pull/165)、[Harness 桌面授权](https://github.com/kevinvv03/Relay/pull/167)和[扫码会话列表](https://github.com/kevinvv03/Relay/pull/163)。下方 v0.4.0 安装包尚未包含这些更新。制作 PPT 请使用支持独立只读任务的连接，例如 Codex、Claude Code 或兼容模型 API。
+两图使用虚构的示例对话。**开发版预览**包括[通用分工复核与 PPT 交付](https://github.com/kevinvv03/Relay/pull/164)、[Claude 接入](https://github.com/kevinvv03/Relay/pull/165)、[ZCode 与 Harness 桌面连接](https://github.com/kevinvv03/Relay/pull/167)和[扫码会话列表](https://github.com/kevinvv03/Relay/pull/163)。下方 v0.4.0 安装包尚未包含这些更新。制作 PPT 请使用支持独立只读任务的连接，例如 Codex、Claude Code 或兼容模型 API。
 
 ## 下载 v0.4.0
 
@@ -64,7 +66,7 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 | 目的 | 模式 | 发送后会发生什么 |
 | --- | --- | --- |
 | 问一位成员 | 对话 | 用 `@成员` 指定回复者。引用和代码块里的点名不会派发任务。 |
-| 请团队给建议 | 团队协作 | 集体征询意见可免 @。用 `/讨论` 明确要求逐一发言，点名可限定范围。用 `/分工` 让负责人拆解任务并汇总。 |
+| 请团队给建议 | 团队协作 | 集体征询意见可免 @。用 `/讨论` 明确要求逐一发言，点名可限定范围。用 `/分工 @负责人` 发起分工，开发版支持逐项复核和定向返修。 |
 | 检查已有改动 | 仅审查 | 预览并确认当前差异后，只读审查这份快照。 |
 | 开发并独立复核 | 修复与复审 | 在隔离工作树交付，逐项核实阻塞意见，返修后另开只读会话复审。 |
 
@@ -77,7 +79,9 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 
 ## 协作策略与上下文工程
 
-[群聊调度器](../apps/desktop/src/relayd/chat.ts)按任务选择传递的内容。团队成员收到原始要求和各自的任务。[负责人汇总](../apps/desktop/src/relayd/pipelines/team.ts)使用成员的最终答复摘要与[交付物](../apps/desktop/src/relayd/pipelines/artifacts.ts)，省去中间工具日志。修复流水线把审查意见绑定到具体版本，返修后重新生成快照。
+[群聊调度器](../apps/desktop/src/relayd/chat.ts)向成员发送原始要求和各自的任务。开发版的[团队策略](../apps/desktop/src/relayd/pipelines/team.ts)支持 1–6 项分工。负责人收到每项完整正文和指定的[交付物](../apps/desktop/src/relayd/pipelines/artifacts.ts)，逐项给出验收依据。只有需要修改的成员收到自己的原稿和反馈。最多退修两轮，未通过就停止交付。
+
+文件任务需要指定项目和可写成员。请写清要修改的文件名。每项答复最多 12,000 字符，终稿最多 24,000 字符，可复核的 UTF-8 文本文件合计最多 64,000 字节，验收时会再次核对内容。涉及代码修改和独立审查时用「修复与复审」，每份意见关联具体版本，返修后会重新生成快照。
 
 ![团队分工、修复流水线、对话和仅审查如何传递原始要求、结果与版本证据](assets/collaboration-context.svg)
 
@@ -98,10 +102,12 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 | Codex | 桌面应用、CLI | 桌面端连接 [App Server](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md)，CLI 使用 `codex exec`。支持独立只读审查。 |
 | Claude | Claude Code CLI、Claude 桌面应用（开发版） | 自动执行需要 [Claude Code](https://code.claude.com/docs/en/cli-reference)。桌面连接可将普通会话移交到 [Code 标签页](https://code.claude.com/docs/en/desktop)，旧版按提示用 `/resume`。移交后的操作留在 Claude。 |
 | Antigravity | 桌面应用、CLI | 桌面应用需在 Automations 授权项目或独立工作树，详见[接入说明](../integrations/antigravity/README.md)。 |
-| ZCode | 桌面应用、CLI | 桌面入口调用内置 CLI。在[模型设置](https://zcode.z.ai/en/docs/configuration)中选择可用的默认模型。独立 CLI 可用 `/model` 选择。 |
-| DeepSeek Harness | 桌面应用、CLI | 两种入口均调用 [dsh headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md)。默认配置忽略桌面登录。可配置 headless 凭据，或在开发版为该桌面连接勾选「允许 Harness 使用已保存的桌面授权」后重新验证。 |
+| ZCode | 桌面应用、CLI | 开发版通过应用内置的 [App Server](https://github.com/zai-org/ZCode/blob/main/docs/zcode-protocol.md) 获取当前模型，无需另装 CLI。若应用没有向连接提供可用模型，请检查[模型设置](https://zcode.z.ai/en/docs/configuration)。 |
+| DeepSeek Harness | 桌面应用、CLI | 开发版自动使用应用自带的 [ACP 服务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md)，登录和模型授权由 Harness 管理。独立 CLI 使用 [headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) 配置。 |
 | ACP Agent | 标准输入输出 | 填写启动命令，连接时协商能力。 |
 | 模型 API | OpenAI Chat Completions、Anthropic Messages | 填写服务地址、模型和服务商要求的凭据。 |
+
+桌面入口为 Relay 建立独立对话，保留你在应用中已打开的聊天。检测只检查程序，点击「验证对话」才会请求模型并可能使用额度。应用内的部分订阅模型可能不对外部调用开放。
 
 [桌面连接预设](../apps/desktop/src/renderer/app/AgentsPanel.tsx)包含 DeepSeek、OpenAI、Anthropic、Gemini、Kimi、通义千问、OpenRouter 和本机 Ollama，也可以填写自定义地址。在「角色与提示词」中可新建角色、设置读写权限和指令。私聊支持切换模型、粘贴或拖入图片，图片能否发送取决于连接能力。
 
@@ -116,7 +122,7 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 
 **控制电脑**　在 Mac「设置 → 手机远程控制」选择「局域网 → 浏览器扫码」，用系统相机打开链接。电脑须保持在线。局域网使用明文 HTTP，仅限同一可信 Wi-Fi。邀请五分钟内限用一次，网页授权最长八小时，可随时撤销。Android 在局域网也请使用浏览器扫码。
 
-**开发版扫码**　连接后先显示可搜索的群聊列表。若要只读查看未归档的桌面私聊，在电脑上开启「允许查看桌面私聊」并重新扫码。旧配对不会自动获得权限。
+**开发版扫码**　连接后先显示可搜索的群聊列表。若要只读查看未归档的桌面私聊，在电脑上开启「允许查看桌面私聊」并重新扫码。旧配对不会自动获得权限。授权覆盖现有和以后未归档的私聊，手机端可查看文字，回复和下载附件请回到桌面。
 
 发起「修复与复审」和「团队协作」须在桌面额外允许修改本地代码。跨网络使用[加密连接](../services/cloud-relay/README.md)时须配置可用服务，配对链接不要分享。跨网浏览器扫码还需配置受信任的 HTTPS 网页，本版 Mac 包未内置该地址。
 

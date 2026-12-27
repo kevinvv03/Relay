@@ -30,13 +30,15 @@ Checking for an existing file before export still lets two windows write to the 
 
 ![A developer and reviewer settle a race condition, share the patch and review it again](.github/assets/group-chat.png)
 
-### Ask a lead to deliver a PowerPoint deck
+### Have a lead assign, check and deliver work
 
-In **团队协作**, choose **制作 PPT** or send `/PPT @主编 Make a three-slide reading club invitation, including a cover. Registration closes March 10. Limit attendance to 20.` The lead assigns two pages. When the signup page misses the deadline, only its author gets a revision request. The lead can request up to two rounds of changes. Once approved, preview and save the editable PPTX from the desktop chat or group files.
+In **团队协作**, try `/分工 @主编 Ask @策划 for event highlights and @运营 for the signup details and time. Check both and deliver a ready-to-post announcement.` Each member accepts an assignment. The lead checks the latest work, returns specific tasks to their owners and combines the approved results for your acceptance. This also works for research, writing, analysis and authorized project files.
+
+For slides, choose **制作 PPT** or send `/PPT @主编 Make a three-slide reading club invitation, including a cover. Registration closes March 10. Limit attendance to 20.` The lead assigns two pages. When the signup page misses the deadline, only its author gets a revision request. The lead can request up to two rounds of changes. Once approved, preview and save the editable PPTX from the desktop chat or group files.
 
 ![The lead assigns two pages and sends only the signup page back for corrections](.github/assets/team-presentation.png)
 
-These screenshots use sample conversations. **Development preview** features include [slide creation](https://github.com/kevinvv03/Relay/pull/164), [Claude connections](https://github.com/kevinvv03/Relay/pull/165), [optional Harness desktop authorization](https://github.com/kevinvv03/Relay/pull/167) and [the paired conversation list](https://github.com/kevinvv03/Relay/pull/163). The v0.4.0 installers below predate these changes. Choose connections that support isolated read-only tasks, such as Codex, Claude Code or compatible model APIs, for slide creation.
+These screenshots use sample conversations. **Development preview** features include [team review and slide delivery](https://github.com/kevinvv03/Relay/pull/164), [Claude connections](https://github.com/kevinvv03/Relay/pull/165), [ZCode and Harness desktop connections](https://github.com/kevinvv03/Relay/pull/167) and [the paired conversation list](https://github.com/kevinvv03/Relay/pull/163). The v0.4.0 installers below predate these changes. Choose connections that support isolated read-only tasks, such as Codex, Claude Code or compatible model APIs, for slide creation.
 
 ## Download v0.4.0
 
@@ -64,7 +66,7 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 | Goal | Mode | What happens |
 | --- | --- | --- |
 | Ask a member | 对话 · Chat | Use `@name` to invite a response. Mentions in quotes and code blocks are ignored. |
-| Hear different perspectives | 团队协作 · Team | A collective question can invite everyone. Use `/讨论` for individual replies and mentions to narrow the audience. Use `/分工` for delegation and a summary. |
+| Hear different perspectives | 团队协作 · Team | A collective question can invite everyone. Use `/讨论` for individual replies and mentions to narrow the audience. Use `/分工 @lead` to delegate. The preview adds individual checks and targeted revisions. |
 | Check local changes | 仅审查 · Review | Preview and approve the current diff for a read-only review. |
 | Implement and verify | 修复与复审 · Repair and review | Deliver in a separate worktree, resolve disputed findings and review each revision in a fresh read-only thread. |
 
@@ -77,7 +79,9 @@ Click Relay in the sidebar or press **⌘⇧H** to return home. Use **⌘K** to 
 
 ## Collaboration and context
 
-The [scheduler](apps/desktop/src/relayd/chat.ts) sends each specialist the original request and their own assignment. The [team lead](apps/desktop/src/relayd/pipelines/team.ts) receives bounded summaries and [artifacts](apps/desktop/src/relayd/pipelines/artifacts.ts). Intermediate tool logs stay out of that handoff. The repair pipeline ties review findings to a revision and takes a fresh snapshot after changes.
+The [scheduler](apps/desktop/src/relayd/chat.ts) sends each specialist the original request and their own assignment. In the preview, the [team lead](apps/desktop/src/relayd/pipelines/team.ts) assigns one to six tasks, checks the full submissions and assigned [artifacts](apps/desktop/src/relayd/pipelines/artifacts.ts), and records evidence for each decision. Only owners of returned tasks receive their drafts and feedback. After two rounds of changes, unresolved issues stop delivery.
+
+File tasks require a project and a member with write access. Name the files to change in your request. Each response can contain up to 12,000 characters and the final draft up to 24,000. Reviewed UTF-8 files can total up to 64,000 bytes. Relay rechecks the contents at acceptance. For independent code review, use the repair pipeline. Findings stay tied to a revision and each change creates a fresh snapshot.
 
 ![What each member receives during team delegation, repair, chat and review](.github/assets/collaboration-context.en.svg)
 
@@ -98,10 +102,12 @@ Choose the client you use, detect it in **设置 → Agent 连接**, then test a
 | Codex | Desktop and CLI | Desktop uses [App Server](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md). The CLI uses `codex exec`. Both support independent read-only review. |
 | Claude | Claude Code CLI and Claude Desktop (preview) | Automation requires [Claude Code](https://code.claude.com/docs/en/cli-reference). A desktop connection can hand off regular chats to the [Code tab](https://code.claude.com/docs/en/desktop). Use `/resume` when prompted on older clients. Subsequent activity stays in Claude. |
 | Antigravity | Desktop and CLI | Authorize desktop projects and worktrees in Automations. See the [setup guide](integrations/antigravity/README.md). |
-| ZCode | Desktop and CLI | Desktop runs its bundled CLI. Select a default model in [model settings](https://zcode.z.ai/en/docs/configuration). Use `/model` in the standalone CLI. |
-| DeepSeek Harness | Desktop and CLI | Both use [dsh headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md), which ignores desktop sign-ins by default. Configure headless credentials or enable saved authorization for that desktop connection in the preview and test again. |
+| ZCode | Desktop and CLI | The preview connects through the bundled [App Server](https://github.com/zai-org/ZCode/blob/main/docs/zcode-protocol.md). No separate CLI installation is needed. Check [model settings](https://zcode.z.ai/en/docs/configuration) if the app offers no model to the connection. |
+| DeepSeek Harness | Desktop and CLI | The preview uses the bundled [ACP service](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md). Harness manages access automatically. The standalone CLI uses its [headless profile](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md). |
 | ACP agents | Standard input and output | Supply a launch command. The handshake negotiates capabilities. |
 | Model APIs | OpenAI Chat Completions and Anthropic Messages | Supply a service URL, model and any credentials the provider requires. |
+
+The desktop entries start separate conversations without taking over open chats. Detection checks the application. Testing a conversation sends a request and can use your quota. Some subscription models may be unavailable to external clients.
 
 [Desktop presets](apps/desktop/src/renderer/app/AgentsPanel.tsx) include DeepSeek, OpenAI, Anthropic, Gemini, Kimi, Qwen, OpenRouter and local Ollama. Custom endpoints are supported. Under **角色与提示词**, create roles and set permissions and instructions. You can switch models in a direct chat and paste or drop images for connections that support them.
 
@@ -116,7 +122,7 @@ Choose the client you use, detect it in **设置 → Agent 连接**, then test a
 
 **Control a computer.** On the Mac, go to **设置 → 手机远程控制 → 局域网 → 浏览器扫码**. Open the link with the phone camera and keep the desktop online. Use this route only on trusted Wi-Fi because LAN traffic uses plaintext HTTP. Each invitation works once within five minutes. Browser access lasts up to eight hours and can be revoked. On Android, use the browser option for LAN control.
 
-**Pairing preview** opens a searchable group list. For read-only access to unarchived desktop chats, enable **允许查看桌面私聊** on the computer and pair again. Existing devices keep their previous permissions.
+**Pairing preview** opens a searchable group list. For read-only access to unarchived desktop chats, enable **允许查看桌面私聊** on the computer and pair again. Existing devices keep their previous permissions. Access includes current and future unarchived direct chats. You can read text on the phone. Use the desktop to reply or download attachments.
 
 Repair and team tasks require explicit desktop permission to write code. Across networks, use an available [encrypted connection service](services/cloud-relay/README.md) and keep the pairing link private. Cross-network browser scanning also requires a trusted HTTPS client URL. The Mac package ships without that URL configured.
 
