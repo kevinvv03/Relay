@@ -61,6 +61,7 @@ contextBridge.exposeInMainWorld("relay", {
   closeReview: (id:string) => ipcRenderer.invoke("relay","review.close",{id}),
   chatState: (groupId: string, page: object = {}) =>
     ipcRenderer.invoke("relay", "chat.state", { ...page, groupId }),
+  chatMemory: (params: unknown) => ipcRenderer.invoke("relay", "chat.memory", params),
   chatSend: (params: unknown) =>
     ipcRenderer.invoke("relay", "chat.send", params),
   chatStop: (runId: string) =>

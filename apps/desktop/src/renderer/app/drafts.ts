@@ -1,11 +1,13 @@
 import { useSyncExternalStore } from "react";
-import type { ChatMode } from "./model";
+import type { ChatMode, GroupDelivery } from "./model";
 import type { ImageAttachment } from "./imageAttachments";
 import type { AttachedSnippet } from "./MessageComposer";
 
 interface Draft {
   input: string;
   mode: ChatMode;
+  delivery?: GroupDelivery;
+  fresh?: boolean;
   images: ImageAttachment[];
   attachments: AttachedSnippet[];
   replyTarget: { id: string; sender: string; snippet: string } | null;

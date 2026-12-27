@@ -290,6 +290,15 @@ export type GroupMember = {
 
 export type ChatMode = "chat" | "repair_review" | "review_once" | "team";
 
+export type GroupDelivery = {id:string; label:string; leader:string; createdAt:string};
+export type GroupMemory = {
+  scope: string;
+  decisions: {id:string; text:string}[];
+  deliveries: GroupDelivery[];
+};
+export type GroupMemoryAction = {action:"list"} | {action:"add"; text:string} |
+  {action:"revoke"; id:string} | {action:"forget"};
+
 export type GroupMessage = {
   presentation?: import("../../relayd/pipelines/presentationTypes").Presentation;
   cursor?: number;
@@ -462,7 +471,10 @@ declare global {
         activeRun: GroupRun | null;
         pendingWriter?: {runId: string; root: string; settling: boolean; antigravity?: "unknown" | "conflict" | "reply" | "pending"} | null;
       }>;
+      chatMemory(params: GroupMemoryAction & {groupId:string; scope?:string}): Promise<GroupMemory>;
       chatSend(params: {
+        deliveryId?: string;
+        fresh?: boolean;
         sections?: number[];
         version?: string;
         commandId?: string;

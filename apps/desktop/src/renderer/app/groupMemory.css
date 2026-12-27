@@ -1,0 +1,37 @@
+.gc-header .memory-trigger { width: auto; padding-inline: 6px; }
+@media (max-width: 960px) {
+  .gc-header .memory-trigger span { display: none; }
+}
+
+.group-memory .modal-body {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.group-memory section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.group-memory section > button { justify-self: start; }
+.group-memory section + section, .memory-source {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.group-memory p { color: var(--text-secondary); }
+.group-memory [role="alert"] { color: var(--status-danger); }
+.group-memory label { display: flex; gap: 6px; align-items: center; }
+.group-memory input[type="checkbox"] { width: 16px; height: 16px; flex: none; accent-color: var(--accent); }
+.group-memory .row span { white-space: pre-wrap; min-width: 0; }
+.group-memory .row input { min-width: 0; }
+
+.group-context-options {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 6px 16px;
+}
+
+.group-context-options button { min-width: 0; }
+.group-context-options span { overflow: hidden; text-overflow: ellipsis; }

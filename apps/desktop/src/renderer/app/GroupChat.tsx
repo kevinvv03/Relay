@@ -45,7 +45,8 @@ import type { ImageAttachment } from "./imageAttachments";
 import { MarkdownView } from "./MarkdownView";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
 import { MentionText } from "./MentionText";
-import { MessageComposer, type AttachedSnippet } from "./MessageComposer";
+import { GroupMemoryButton } from "./GroupMemory";
+import { MessageComposer, teamCommandDraft, type AttachedSnippet } from "./MessageComposer";
 import { QuoteMessage } from "./QuoteMessage";
 import { ReviewCard } from "./ReviewCard";
 import {
@@ -97,7 +98,9 @@ export function GroupChat({
   const [activeRun, setActiveRun] = useState<GroupRun | null>(null);
   const [pendingWriter, setPendingWriter] = useState<{runId:string; root:string; settling:boolean; antigravity?: "unknown" | "conflict" | "reply" | "pending"} | null>(null);
   const { draft, snapshot } = useDraft(`group:${group.id}`);
-  const { mode, input, replyTarget } = snapshot;
+  const { mode, input, replyTarget, delivery, fresh } = snapshot;
+  const setDelivery = draft.setter("delivery");
+  const setFresh = draft.setter("fresh");
   const setInput = draft.setter("input");
   const setMode = draft.setter("mode");
   const setReplyTarget = draft.setter("replyTarget");
@@ -335,13 +338,17 @@ export function GroupChat({
     if ((!content && images.length === 0) || sending) return false;
     setSending(true);
     try {
+      if ((delivery || fresh) && (native || mode === "review_once" || mode === "repair_review"))
+        throw Error("请先移除本次群记忆选项，或切回普通对话或团队分工");
       const confirmed = mode === "review_once" ? await confirmScope() : undefined;
       if (mode === "review_once" && !confirmed) return false;
-      const key = JSON.stringify([group.id, mode, confirmed, native, content, images.map(img => img.dataUrl)]);
+      const key = JSON.stringify([group.id, mode, confirmed, native, delivery?.id, fresh, content, images.map(img => img.dataUrl)]);
       if (pending.current?.key !== key) pending.current = { key, id: crypto.randomUUID() };
       await window.relay.chatSend({
         ...confirmed,
         ...native,
+        deliveryId: delivery?.id,
+        fresh: fresh || undefined,
         commandId: pending.current.id,
         body: input.trim(),
         groupId: group.id,
@@ -506,6 +513,19 @@ export function GroupChat({
           </div>
 
           <div className="gc-head-right no-drag">
+            <GroupMemoryButton
+              key={group.id + ":" + group.revision} groupId={group.id} sending={sending}
+              fresh={Boolean(fresh)} onFresh={setFresh}
+              onSelect={(item, slides) => {
+                setDelivery(item);
+                if (slides) {
+                  setMode("team");
+                  const {next,range} = teamCommandDraft(input,"/PPT",group.members);
+                  setInput(range ? next.slice(0,range.end) + item.leader + " " + next.slice(range.end) : next);
+                }
+                requestAnimationFrame(()=>textareaRef.current?.focus());
+              }}
+            />
             <button
               type="button"
               className={`icon-btn-subtle ${showSearch ? "active" : ""}`.trim()}
@@ -1061,6 +1081,15 @@ export function GroupChat({
             </button>
           )}
         </div>
+
+        {(fresh || delivery) && <div className="group-context-options">
+          {fresh && <button type="button" onClick={()=>setFresh(false)} disabled={sending}
+            aria-label="恢复本轮历史和群决策">本轮不用历史与群决策 <X size={13}/></button>}
+          {delivery && <button type="button" onClick={()=>setDelivery(undefined)} disabled={sending}
+            aria-label="移除交付原件" title={delivery.label}>
+            <span>引用原件 · {delivery.label}</span><X size={13}/>
+          </button>}
+        </div>}
 
         {/* Bottom Composer */}
         <MessageComposer

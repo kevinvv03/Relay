@@ -46,3 +46,12 @@ it("prefills an explicit presentation leader without relaxing manual commands or
     next: "/PPT @月报", range: {start: 5, end: 6, query: ""},
   });
 });
+
+it("keeps explicit consultation distinct from independent opinions and assignment commands",()=>{
+  expect(preview("/会商 发布风险")).toContain("由 @协调员 汇总");
+  expect(preview("/会商 @主编 @协调员 发布时间")).toContain("由 @主编 汇总");
+  expect(preview("/会商 @协调员 发布时间")).toContain("会商至少需要两位成员");
+  expect(preview("/讨论 先独立回答")).toContain("逐一发言 · @主编、@协调员");
+  expect(teamCommandDraft("/会商 预算","/PPT",members).next).toBe("/PPT @协调员 预算");
+  expect(teamCommandDraft("/讨论 预算","/会商",members).next).toBe("/会商 预算");
+});
