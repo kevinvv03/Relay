@@ -18,7 +18,7 @@ import { CodexCliStreamState } from "./adapters/codexCliParser.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { getGroup, updateMemberSession } from "./groups.js";
 import { logError, logInfo, logWarn, summarizeText } from "./logger.js";
-import { observeAntigravityTurn, runAntigravityDesktopTurn, setCancelMarker } from "./nativeAntigravity.js";
+import { checkAntigravityScope, observeAntigravityTurn, runAntigravityDesktopTurn, setCancelMarker } from "./nativeAntigravity.js";
 import {
   findBinary,
   findCodexBinary,
@@ -1080,9 +1080,9 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
   const localChat = !opts.workspacePath && !point.remoteReadOnly &&
     (kind === "zcode_desktop" || kind === "deepseek_desktop") &&
     ["chat", "team"].includes(String(getRun(opts.dataDir, opts.runId)?.mode));
-  // A discussion may use a fresh, workspace-free Antigravity conversation.
+  // Discussions and delegated text tasks may use a fresh, workspace-free Antigravity conversation.
   // Never substitute a project grant or a bound developer conversation.
-  const privateOpinion = localChat || point.discussion && opts.ephemeral && !opts.workspacePath &&
+  const privateOpinion = localChat || (point.discussion || point.team) && opts.ephemeral && !opts.workspacePath &&
     kind === "antigravity_desktop" && !point.remoteReadOnly;
   if (opts.readOnly && !privateOpinion && !isClaude(kind) && !["codex_desktop","codex_cli","openai_compat"].includes(kind)) {
     return {ok:false,reply:"",error:"该连接无法保证只读隔离，请使用 Codex、Claude Code 或 API 连接"};
@@ -1663,7 +1663,12 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
   const state = point.team;
   const profiles = state?.profiles;
   if (!state || !profiles) throw Error("旧团队任务缺少独立认领记录，请核对后重新发起");
-  const context = {project:Boolean(workspacePath), slides:state.slides,
+  // A project Sidecar cannot stand in for a grant with no workspace.
+  // Checking readiness must never install a manifest or open a new scope.
+  const antigravityPrivate = !workspacePath && !point.remoteReadOnly && !images?.length &&
+    members.some(member => member.agentKind === "antigravity_desktop") &&
+    (await checkAntigravityScope(dataDir, "", true)).ready;
+  const context = {project:Boolean(workspacePath), slides:state.slides, antigravityPrivate,
     remoteReadOnly:Boolean(point.remoteReadOnly), images:Boolean(images?.length)};
   const roster = new Map<string, TeamMemberDescriptor>();
   const custom = new Set<string>();
@@ -1676,6 +1681,8 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
     roster.set(descriptor.id, descriptor);
   }
   const leader = roster.get(String(opts.targets[0]?.id));
+  if (!leader && opts.targets[0]?.agentKind === "antigravity_desktop")
+    throw Error("Antigravity 团队分工需要无项目、无图片的本机群和已授权的私聊连接");
   if (!leader) throw Error("负责人连接不可用或无法隔离只读任务，请检查连接和附件支持");
   // An acting lead keeps their role instructions but cannot claim project
   // work. Advertise the same read-only scope as the actual execution turn.
