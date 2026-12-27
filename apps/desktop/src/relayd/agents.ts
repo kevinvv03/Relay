@@ -8,6 +8,7 @@ import { claudeApp, inspectClaude, isClaude, verifyClaude } from "./nativeClaude
 import { checkAgentCompatibility } from "./compatibility.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { logInfo } from "./logger.js";
+import { disconnectAntigravity } from "./antigravityAuto.js";
 import { bindConversation, inspectAntigravityDesktop } from "./nativeAntigravity.js";
 import {
   defaultCodexSocket,
@@ -591,6 +592,12 @@ export function removeAgent(dataDir: string, params: Data): Data {
     if (usedDm.cnt > 0) {
       throw new Error(`该 Agent 正被 ${usedDm.cnt} 个私聊会话使用，请先删除对应私聊`);
     }
+    const removingHost = db.prepare(
+      "SELECT 1 FROM agent_connections WHERE id=? AND kind='antigravity_desktop'",
+    ).get(id);
+    if (removingHost && !db.prepare(
+      "SELECT 1 FROM agent_connections WHERE id<>? AND kind='antigravity_desktop'",
+    ).get(id)) disconnectAntigravity(dataDir);
     const info = db.prepare("DELETE FROM agent_connections WHERE id = ?").run(id);
     if (info.changes === 0) throw new Error("找不到该 Agent 连接");
   });

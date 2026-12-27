@@ -83,12 +83,14 @@ try {
   }
   const host = page.locator(".detect-row").filter({ hasText: "Antigravity" }).filter({ has: page.locator(".ag-setup") });
   if (await host.count()) {
-    await host.getByText("设置项目连接").waitFor();
-    const direct = host.getByRole("button", { name:/^(设置|管理)私聊连接$/ });
-    await direct.waitFor();
-    assert.ok(await direct.isEnabled());
+    // The normal suite must not grant permissions or start a host application.
+    const connect = host.getByRole("button", { name: "连接 Antigravity", exact: true });
+    await connect.waitFor();
+    assert.equal(await host.getByRole("button", {name:"接入",exact:true}).count(), 0);
     assert.equal(await host.locator(".ag-scope").count(), 0);
-    assert.equal(await host.getByText("未就绪").count(), 0);
+    const copy = await host.innerText();
+    assert.match(copy,/私聊.*所选项目.*修复工作树/);
+    assert.doesNotMatch(copy,/Sidecar|Automations|relay-[0-9a-f]{16}/i);
     await shot("host-setup");
     console.log("Antigravity setup actions verified");
   } else if (await page.locator(".detect-row").filter({ hasText: /Antigravity.*宿主直连/ }).count()) {

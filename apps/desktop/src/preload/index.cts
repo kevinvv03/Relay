@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld("relay", {
   testAgent: (id: string, verifyResponse = true) => ipcRenderer.invoke("relay", "agent.test", { id, verifyResponse }),
   startCodexDaemon: () =>
     ipcRenderer.invoke("relay", "agent.startCodexDaemon", {}),
+  connectAntigravity: () => ipcRenderer.invoke("relay", "agent.connectAntigravity", {}),
+  disconnectAntigravity: () => ipcRenderer.invoke("relay", "agent.disconnectAntigravity", {}),
   prepareAntigravity: (workspacePath: string, checkOnly = false, selection?: string) =>
     ipcRenderer.invoke("relay", "agent.prepareAntigravity", { workspacePath, checkOnly, selection }),
   bindAntigravitySession: (conversationId: string, workspacePath: string) =>

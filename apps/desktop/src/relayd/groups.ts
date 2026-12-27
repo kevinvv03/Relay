@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { assertBindable, assertIdle, assertOpen, forgetOwner, recordCreatedThread } from "./conversationStore.js";
@@ -18,13 +18,14 @@ interface ValidatedMember {
   displayName: string;
   role: string;
   agentId: string;
+  kind: string;
   promptMode: string;
   promptText: string;
   sessionId: string;
   sortOrder: number;
 }
 
-function normalizeWorkspacePath(raw: unknown): string {
+function normalizeWorkspacePath(raw: unknown, members: ValidatedMember[]): string {
   const value = String(raw ?? "").trim();
   if (!value) return "";
   if (value.includes("\0")) {
@@ -34,7 +35,8 @@ function normalizeWorkspacePath(raw: unknown): string {
   if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
     throw new Error(`项目目录不存在：${value}`);
   }
-  return resolved;
+  // Pin the directory chosen at group setup, even when the picker returned an alias.
+  return members.some(m => m.kind === "antigravity_desktop") ? realpathSync.native(resolved) : resolved;
 }
 
 function validateMembers(db: DatabaseSync, rawMembers: unknown, groupId?: string): ValidatedMember[] {
@@ -106,6 +108,7 @@ function validateMembers(db: DatabaseSync, rawMembers: unknown, groupId?: string
       displayName,
       role,
       agentId,
+      kind: agentRow.kind,
       promptMode,
       promptText,
       sessionId: binding === sessionId ? sessionId : "",
@@ -267,13 +270,13 @@ function managedByApp(db: DatabaseSync, agent: string): boolean {
 
 export function createGroup(dataDir: string, params: Data): Data {
   const name = validText(params.name, 120).trim();
-  const workspacePath = normalizeWorkspacePath(params.workspacePath);
   const description = String(params.description ?? "").trim().slice(0, 500);
   const groupId = randomUUID().replaceAll("-", "");
   const now = nowIso();
 
   return withTx(dataDir, (db) => {
     const members = validateMembers(db, params.members);
+    const workspacePath = normalizeWorkspacePath(params.workspacePath, members);
     db.prepare(
       `INSERT INTO groups (id, name, workspace_path, description, revision, created_at)
        VALUES (?, ?, ?, ?, 1, ?)`,
@@ -306,7 +309,6 @@ export function updateGroup(dataDir: string, params: Data): Data {
   assertOpen(dataDir, "group", groupId);
   const expectedRev = params.revision;
   const name = validText(params.name, 120).trim();
-  const workspacePath = normalizeWorkspacePath(params.workspacePath);
   const description = String(params.description ?? "").trim().slice(0, 500);
   const now = nowIso();
 
@@ -321,6 +323,7 @@ export function updateGroup(dataDir: string, params: Data): Data {
       throw new Error("群聊已更新，请刷新后重试");
     }
     const members = validateMembers(db, params.members, groupId);
+    const workspacePath = normalizeWorkspacePath(params.workspacePath, members);
     db.prepare(
       `UPDATE groups
        SET name = ?, workspace_path = ?, description = ?, revision = revision + 1

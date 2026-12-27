@@ -115,6 +115,9 @@ export function ensureSchema(db: DatabaseSync): void {
       state TEXT NOT NULL DEFAULT 'active'
     );
     CREATE INDEX IF NOT EXISTS codex_session_owner ON codex_session_owners(kind, owner);
+    CREATE TABLE IF NOT EXISTS antigravity_access (
+      registration TEXT PRIMARY KEY, epoch TEXT NOT NULL, owned INTEGER NOT NULL, repair_run TEXT
+    );
     CREATE TABLE IF NOT EXISTS antigravity_session_owners (
       session TEXT PRIMARY KEY, connection TEXT NOT NULL
     );

@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentsPanel } from "./AgentsPanel";
+import { changeAntigravity } from "./AntigravityAction";
 import { ConnectionOptions, watchAntigravity } from "./AntigravitySetup";
 import type { AntigravityConnection } from "./model";
 
@@ -33,45 +34,83 @@ function options(result: AntigravityConnection, timedOut = false) {
   );
 }
 
-it("keeps connected scopes manageable without exposing a chooser during detection or managed direct calls", () => {
+it("offers one explicit action with scope information, no separate add or technical details", () => {
   const host = {
     kind: "antigravity_desktop" as const,
     name: "Antigravity",
-    endpoint: "",
+    endpoint: "/Applications/Antigravity.app",
     model: "",
     status: "available" as const,
-    detail: "私聊已连接",
+    detail: "Sidecar " + choices[0].id + " · Automations",
     found: true,
   };
   const props = { onDetect: vi.fn(), onSave: vi.fn(), onTest: vi.fn(), onRemove: vi.fn(), busy: false };
-  const detected = renderToStaticMarkup(
-    <AgentsPanel
-      {...props}
-      agents={[]}
-      entry="detect"
-      detected={[{ ...host, diagnostics: { directConnected: true } }]}
-    />,
-  );
-  expect(detected).toContain("设置项目连接");
-  expect(detected).toContain('<button type="button">管理私聊连接</button>');
-  expect(detected).not.toContain("ag-scope");
-  const managed = renderToStaticMarkup(
-    <AgentsPanel
-      {...props}
-      agents={[]}
-      entry="detect"
-      detected={[{ ...host, diagnostics: { lsAddressPresent: true } }]}
-    />,
-  );
-  expect(managed).not.toContain("ag-setup");
-  const saved = renderToStaticMarkup(
-    <AgentsPanel
-      {...props}
-      detected={[]}
-      agents={[{ ...host, id: "ag", hasSecret: false, createdAt: "", checkedAt: "" }]}
-    />,
-  );
-  expect(saved).toContain('aria-label="管理 Antigravity 连接" aria-expanded="false"');
+  const agent = { ...host, id:"ag", hasSecret:false, createdAt:"", checkedAt:"" };
+  for (const agents of [[],[agent]]) {
+    const html = renderToStaticMarkup(<AgentsPanel {...props} agents={agents}
+      entry={agents.length ? undefined : "detect"} detected={[host]} />);
+    expect(html).toContain("连接 Antigravity");
+    expect(html).toContain("私聊");
+    expect(html).toContain("群内所选项目");
+    expect(html).toContain("修复工作树");
+    expect(html).not.toMatch(/>接入<|>断开自动管理<|设置私聊连接|设置项目连接|Automations|Sidecar|relay-1234|Applications/);
+  }
+  const active = renderToStaticMarkup(<AgentsPanel {...props} agents={[agent]}
+    detected={[{...host, diagnostics:{automatic:true, directConnected:true}}]} />);
+  expect(active).toContain(">断开自动管理<");
+  expect(active).toContain(">重新连接<");
+  expect(active).toContain("按需恢复已撤销的项目授权");
+  expect(active).not.toContain("连接 Antigravity");
+  const revoked = renderToStaticMarkup(<AgentsPanel {...props} agents={[agent]}
+    detected={[{...host, diagnostics:{automatic:true, directConnected:false}}]} />);
+  expect(revoked).toContain(">连接 Antigravity<");
+  expect(revoked).toContain(">断开自动管理<");
+  expect(props.onSave).not.toHaveBeenCalled();
+  expect(props.onTest).not.toHaveBeenCalled();
+});
+
+it("saves only after readiness and refreshes existing connections without adding duplicates", async () => {
+  const ok = {ready:true, automatic:true, detail:"连接成功"};
+  const pending = {ready:false, automatic:true, detail:"请先登录"};
+  const connectAntigravity = vi.fn().mockResolvedValueOnce(pending).mockResolvedValue(ok);
+  const disconnectAntigravity = vi.fn().mockResolvedValue({ready:false, automatic:false, detail:"已断开"});
+  vi.stubGlobal("window",{relay:{connectAntigravity,disconnectAntigravity}});
+  const save = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  const refresh = vi.fn();
+  try {
+    const connect = () => changeAntigravity(false, undefined, save, refresh);
+    expect((await connect()).error).toBe("请先登录");
+    expect(save).not.toHaveBeenCalled();
+    expect((await connect()).error).toContain("保存失败");
+    expect((await connect()).error).toBe("");
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(refresh).not.toHaveBeenCalled();
+    await changeAntigravity(false, "saved", undefined, refresh);
+    expect(connectAntigravity).toHaveBeenCalledTimes(4);
+    const result = await changeAntigravity(true, "saved", save, refresh);
+    expect(result.automatic).toBe(false);
+    expect(disconnectAntigravity).toHaveBeenCalledOnce();
+    expect(refresh.mock.calls).toEqual([["saved"],["saved"]]);
+    expect(save).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps controls available when disconnecting fails without revealing host paths", async () => {
+  const failure = {ready:true, automatic:true, detail:"连接配置 /private/example/settings.json 无法写入"};
+  const disconnectAntigravity = vi.fn().mockResolvedValue(failure);
+  vi.stubGlobal("window", { relay: { disconnectAntigravity } });
+  const refresh = vi.fn();
+  try {
+    const result = await changeAntigravity(true, "saved", undefined, refresh);
+    expect(result.automatic).toBe(true);
+    expect(result.error).toContain("重试");
+    expect(result.error).not.toMatch(/private|settings/);
+    expect(refresh).toHaveBeenCalledWith("saved");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("offers unready installed connections as an explicit choice and keeps the internal IDs out of the view", () => {

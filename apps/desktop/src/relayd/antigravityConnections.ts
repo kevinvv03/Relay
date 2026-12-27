@@ -23,6 +23,7 @@ import {
   workspaceUri,
   type Channel,
 } from "./antigravitySidecar.js";
+import { readActivation as activation } from "./antigravityConfig.js";
 import { withDb } from "./db.js";
 
 type Registration = NonNullable<ReturnType<typeof registration>>;
@@ -34,27 +35,14 @@ export type ScopeStatus = {
   choices?: Choice[];
   state?: "ready" | "waiting" | "unknown" | "disabled";
   selected?: string;
+  automatic?: boolean;
 };
-
-// The host owns activation and the dedicated project. Never edit config.json,
-// even when a previous worker still responds after revocation.
-function activation(id: string) {
-  const file = join(sidecarRoot(), "..", "config.json");
-  try {
-    const config = JSON.parse(readFileSync(file, "utf8"));
-    const entry = config?.sidecars?.[id];
-    if (entry?.enabled !== true) return { state: "disabled" } as const;
-    return { state: "enabled", key: id + "-" + digest(String(entry.projectId ?? "")) } as const;
-  } catch (error) {
-    return { state: (error as NodeJS.ErrnoException).code === "ENOENT" ? "disabled" : "unknown" } as const;
-  }
-}
 
 function binding(dataDir: string, uri: string) {
   return join(dataDir, "antigravity-" + digest(uri) + ".link");
 }
 
-function selectionFor(dataDir: string, uri: string) {
+export function selectionFor(dataDir: string, uri: string) {
   const file = binding(dataDir, uri);
   try {
     const stat = lstatSync(file, { throwIfNoEntry: false });
@@ -95,12 +83,16 @@ function entries() {
 }
 
 async function probe(entry: Registration): Promise<NonNullable<ScopeStatus["state"]>> {
-  const { state } = activation(entry.id);
-  if (state !== "enabled") return state;
-  try {
-    if ((await connectSidecar(entry.dir, entry.uri)({ op: "probe" })) === protocol) return "ready";
-  } catch {
-    // A host may still be starting or restarting the worker.
+  // Synchronous app detection can occupy the event loop longer than the
+  // probe timeout. Retry only the read-only handshake, never a model turn.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { state } = activation(entry.id);
+    if (state !== "enabled") return state;
+    try {
+      if ((await connectSidecar(entry.dir, entry.uri)({ op: "probe" })) === protocol) return "ready";
+    } catch {
+      // The worker may still be starting.
+    }
   }
   return "waiting";
 }
@@ -235,8 +227,8 @@ export function pinSessions(dataDir: string, key: string, local: boolean, call: 
 export async function sidecarChannel(dataDir: string, path: string): Promise<Channel> {
   const { entry, state, selected } = await resolveScope(dataDir, path);
   const grant = entry && activation(entry.id);
-  if (!entry || state !== "ready" || grant?.state !== "enabled")
-    throw new Error("请在管理连接中检查" + (path ? "该项目" : "私聊") + "的授权和 Antigravity 连接");
+  if (!entry || state !== "ready" || grant?.state !== "enabled" || !grant.key)
+    throw new Error("请在 Relay 的「管理连接」中点击「连接 Antigravity」，然后重试");
   const call = connectSidecar(entry.dir, entry.uri);
   return pinSessions(dataDir, grant.key, !selected, (request, beforeWrite) =>
     call(request, () => {

@@ -80,7 +80,14 @@ function label(id: string, uri: string, legacy = false) {
   return "Relay · " + scope + " · " + (legacy ? "" : id.slice(6, 14) + "-") + id.slice(-6);
 }
 
+function checkRoot() {
+  const root = lstatSync(sidecarRoot(), { throwIfNoEntry: false });
+  if (root && (!root.isDirectory() || root.uid !== process.getuid?.() || root.mode & 0o022))
+    throw new Error("请检查 Antigravity 连接目录的权限");
+}
+
 function readManifest(dir: string) {
+  checkRoot();
   checkDir(dir);
   const file = join(dir, "sidecar.json");
   const stat = lstatSync(file);
@@ -122,6 +129,7 @@ export function prepareSidecar(dataDir: string, path: string) {
   const dir = sidecarPath(dataDir, path);
   const id = basename(dir);
   const name = label(id, uri);
+  checkRoot();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   checkDir(dir);
   const manifest = join(dir, "sidecar.json");
@@ -323,14 +331,14 @@ export function connectSidecar(dir: string, uri: string): Channel {
         file.uid !== process.getuid?.() ||
         file.mode & 0o077
       )
-        throw new Error("Sidecar 套接字权限无效");
+        throw new Error("Antigravity 连接权限无效");
       const payload = JSON.stringify(req) + "\n";
       if (Buffer.byteLength(payload) > limit)
         throw new Error("Antigravity 消息过长");
       const socket = connect(path);
       const fail = () => {
         socket.destroy();
-        reject(new Error("Antigravity Sidecar 未响应，请检查 Automations"));
+        reject(new Error("Antigravity 暂无响应，请确认应用已打开并登录。"));
       };
       socket.once("error", fail);
       socket.once("close", fail);
@@ -345,7 +353,7 @@ export function connectSidecar(dir: string, uri: string): Channel {
             try {
               const { result, error } = JSON.parse(body);
               if (typeof result === "string") resolve(result);
-              else reject(new Error(error || "Sidecar 未返回结果"));
+              else reject(new Error(error || "Antigravity 未返回结果"));
             } catch {
               fail();
             }
