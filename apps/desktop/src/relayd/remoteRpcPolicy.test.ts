@@ -141,3 +141,20 @@ it("uses the host write policy and removes private delivery data", () => {
   expect(sanitizeRemoteResponse("chat.send",{},{run},meta)).toEqual({run:{id:"r",state:"awaiting_accept"}});
   expect(sanitizeRemoteResponse("chat.preview",{},{digest:"v",diff:"private"},meta)).toEqual({digest:"v",size:7});
 });
+
+it("projects only known report outcomes without changing mobile permissions", () => {
+  const meta = {transport:"http" as const, encrypted:false, allowRemoteWrite:false};
+  const project = (reportOutcome:unknown, mode = "repair_review") => sanitizeRemoteResponse("chat.state",{},{
+    activeRun:{mode, state:"awaiting_accept", version:"v", reportOutcome,
+      report:{evidence:"private", original:"secret"}, steps:[{inputSummary:"private",outputSummary:"secret"}]},
+  },meta);
+  for (const outcome of ["investigation","no_change_needed","repair_incomplete","needs_info"]) {
+    const result = project(outcome);
+    expect(result).toMatchObject({activeRun:{reportOutcome:outcome, version:"v"}, allowRemoteWrite:false});
+    expect(JSON.stringify(result)).not.toMatch(/private|secret/);
+  }
+  for (const value of ["private", {outcome:"investigation",evidence:"secret"}, false]) {
+    expect(JSON.stringify(project(value))).not.toContain("reportOutcome");
+  }
+  expect(JSON.stringify(project("investigation","review_once"))).not.toContain("reportOutcome");
+});

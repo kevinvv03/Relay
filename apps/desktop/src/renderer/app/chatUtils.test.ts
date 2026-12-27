@@ -6,6 +6,7 @@ import {
   formatQuotePrefix,
   formatMessageSnippet,
   messageVerdict,
+  reviewState,
   parseReplyQuote,
   parseVerdictMessage,
   shouldCollapseMessage,
@@ -152,5 +153,32 @@ describe("chatUtils", () => {
       expect(messageVerdict({ ...reply, ...change })).toBeNull();
       expect(formatMessageSnippet({ ...reply, ...change })).not.toContain("审查通过");
     }
+  });
+});
+
+describe("reviewState", () => {
+  const run = {mode:"repair_review", state:"awaiting_accept", version:"version", latestVerdict:"approved"} as const;
+
+  it.each(["investigation", "no_change_needed"] as const)("accepts only a reviewed, current %s report", reportOutcome => {
+    const report = {...run, reportOutcome};
+    expect(reviewState(report)).toMatchObject({report:true, canAccept:true});
+    expect(reviewState({...report, version:undefined}).canAccept).toBe(false);
+    expect(reviewState({...report, latestVerdict:"needs_info"}).canAccept).toBe(false);
+    expect(reviewState({...report, takeover:true}).canAccept).toBe(false);
+    expect(reviewState({...report, state:"paused"}).canAccept).toBe(false);
+  });
+
+  it.each(["repair_incomplete", "needs_info"] as const)("does not approve %s even with stale patch evidence", reportOutcome => {
+    expect(reviewState({...run, reportOutcome, test:{status:"passed", detail:"previous"}}))
+      .toMatchObject({report:true, canAccept:false});
+  });
+
+  it("retains the patch test gate, read-only review and team acceptance", () => {
+    expect(reviewState(run)).toEqual({report:false, canAccept:false, label:"待验证"});
+    for (const status of ["passed", "waived"] as const) {
+      expect(reviewState({...run, test:{status, detail:"checked"}}).canAccept).toBe(true);
+    }
+    expect(reviewState({...run, mode:"review_once"}).canAccept).toBe(true);
+    expect(reviewState({...run, mode:"team", latestVerdict:""}).canAccept).toBe(true);
   });
 });

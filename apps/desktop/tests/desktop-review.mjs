@@ -63,7 +63,10 @@ try {
   await label("分享片段 1").check();
   assert.ok(await button("确认并审查").isEnabled());
   await button("拒绝").click();
-  let groupId, deliver = true, slow = false, calls = 0;
+  let groupId, deliver = "patch", slow = false, calls = 0;
+  const reportText = "No plan.md exists at HEAD. No files changed.";
+  const reportPrompts = [];
+  let outcome = "investigation";
   const state = () => page.evaluate(id => window.relay.chatState(id), groupId);
   const server = createServer(async (req, res) => {
     let raw = "";
@@ -72,13 +75,20 @@ try {
     if (slow) return;
     const request = JSON.parse(raw);
     const reviewer = !request.sandbox && request.messages?.[0]?.content.includes("代码评审者");
-    if (!reviewer && deliver) {
+    const report = !request.sandbox && request.messages?.find(m =>
+      m.role === "user" && m.content.includes("【无差异报告复核】"));
+    if (report) reportPrompts.push(report.content);
+    if (request.sandbox && deliver !== "report") {
       const {activeRun} = await state();
       assert.equal(request.cwd, activeRun.workspace);
       assert.equal(request.sandbox, "workspace-write");
-      writeFileSync(join(activeRun.workspace, "plan.md"), "version " + calls);
+      if (deliver === "binary") writeFileSync(join(activeRun.workspace, "binary.dat"), "data\0bytes");
+      else writeFileSync(join(activeRun.workspace, "plan.md"), "version " + calls);
     }
-    const reply = reviewer ? JSON.stringify({verdict:"approved",blocking:[],summary:"Checked"}) : "Finished";
+    const reply = report ? JSON.stringify({
+      outcome, summary:"Checked whether a plan exists.", evidence:"git ls-tree HEAD -- plan.md returns no entries.",
+    }) : reviewer ? JSON.stringify({verdict:"approved",blocking:[],summary:"Checked"}) :
+      deliver === "report" ? reportText : "Finished";
     res.setHeader("Content-Type","application/json");
     res.end(JSON.stringify({choices:[{message:{content:reply}}]}));
   });
@@ -176,9 +186,51 @@ fetch("http://127.0.0.1:${server.address().port}", {method:"POST",body}).then(r=
     await button("记录").click();
     await button("确认验收").click();
     await page.setViewportSize({width:1200,height:820});
-    deliver = false;
-    await send("修复与复审","Do not write anything");
+    deliver = "report";
+    await send("修复与复审","Investigate whether plan.md is tracked.");
+    const acceptReport = button("确认验收报告");
+    await see("调查完成，待验收报告");
+    await see(reportText);
+    await page.locator(".agent-open-body").filter({hasText:"git ls-tree HEAD -- plan.md returns no entries."}).first().waitFor();
+    assert.match(reportPrompts[0], /No files changed/);
+    const version = (await state()).activeRun.version;
+    assert.ok(version);
+    await page.reload();
+    await acceptReport.waitFor();
+    assert.equal((await state()).activeRun.version, version);
+    assert.equal(await label("测试结果").count(), 0);
+    assert.equal(await label("测试证据").count(), 0);
+    assert.equal(await button("确认验收").count(), 0);
+    await shot("investigation");
+    await acceptReport.click();
+    await acceptReport.waitFor({state:"hidden"});
+    assert.equal((await state()).activeRun.state, "accepted");
+
+    outcome = "repair_incomplete";
+    await send("修复与复审","Add a plan unless it is out of scope.");
+    await see("修复未完成");
+    assert.equal(await acceptReport.count(), 0);
+    assert.equal(await button("确认验收").count(), 0);
+    assert.equal(await label("测试结果").count(), 0);
+    const incomplete = (await state()).activeRun.version;
+    const supplement = "External plans are out of scope. Confirm plan.md is absent.";
+    outcome = "no_change_needed";
+    await label("退回要求").fill(supplement);
+    await button("退回补充").click();
+    await see("无需修改，待验收报告");
+    assert.notEqual((await state()).activeRun.version, incomplete);
+    assert.equal(reportPrompts.length, 3);
+    assert.ok(reportPrompts[2].includes(supplement));
+    assert.equal(await label("测试结果").count(), 0);
+    await acceptReport.click();
+    await acceptReport.waitFor({state:"hidden"});
+
+    // A rejected snapshot must still fail, not enter the report review path.
+    deliver = "binary";
+    await send("修复与复审","Write a binary file");
     await page.locator(".run-failure").waitFor();
+    assert.equal(reportPrompts.length, 3);
+    assert.equal(await acceptReport.count(), 0);
     assert.equal(await page.getByText(/已派发给/).count(), 0);
     await shot("review-failure");
     slow = true;

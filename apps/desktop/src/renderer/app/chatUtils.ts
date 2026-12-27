@@ -1,4 +1,30 @@
-import type { GroupMessage } from "./model";
+import type { GroupMessage, GroupRun } from "./model";
+
+// Approval of a no-change report never acts as test evidence for a patch.
+export function reviewState(run: Pick<GroupRun,
+  "mode" | "reportOutcome" | "latestVerdict" | "version" | "state" | "takeover" | "test"
+>) {
+  const waiting = run.state === "awaiting_accept" && !run.takeover;
+  const approved = run.latestVerdict === "approved";
+  if (run.mode === "repair_review" && run.reportOutcome) {
+    const outcome = run.reportOutcome;
+    const canAccept = waiting && approved && !!run.version &&
+      (outcome === "investigation" || outcome === "no_change_needed");
+    const label = outcome === "repair_incomplete" ? "修复未完成" :
+      outcome === "needs_info" ? "证据不足" :
+      !canAccept ? "报告待核对" :
+      outcome === "investigation" ? "调查完成，待验收报告" : "无需修改，待验收报告";
+    return { report: true, canAccept, label: waiting ? label : undefined };
+  }
+  const tested = run.test?.status === "passed" || run.test?.status === "waived";
+  const canAccept = waiting && (run.mode === "team" || (approved && (run.mode !== "repair_review" || tested)));
+  const label = run.latestVerdict === "changes_required" ? "需返修" :
+    run.latestVerdict === "needs_info" ? "待补充" :
+    run.mode === "repair_review" && waiting && approved ?
+      ({passed:"待验收", waived:"免测，待验收", failed:"测试失败", error:"环境故障，待处理", not_run:"待验证"})[run.test?.status ?? "not_run"] :
+      undefined;
+  return { report: false, canAccept, label };
+}
 
 export interface MentionRange {
   start: number;

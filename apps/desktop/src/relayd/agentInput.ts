@@ -25,7 +25,7 @@ const secretValue = /\\"[^"\r\n]*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,"'
 const assignment = new RegExp("(" + secretKey.source + ")(?:" + secretValue.source + ")", "gi");
 
 // Do not use log summaries here: the rest of the prompt must survive verbatim.
-function mask(text: string): string {
+export function maskAgentInput(text: string): string {
   if (text.includes("\0")) return "[REDACTED]";
   return text
     .replace(/-----BEGIN (?:[\w-]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[\w-]+ )*PRIVATE KEY-----|$)/gi, "[REDACTED]")
@@ -45,7 +45,7 @@ function snapshot(agentKind: string, input: CallInput): StoredInput | null {
       !Array.isArray(input.messages) || !input.messages.length) return null;
   let redacted = false;
   function clean(text: string) {
-    const result = mask(text);
+    const result = maskAgentInput(text);
     if (result !== text) redacted = true;
     return result;
   }

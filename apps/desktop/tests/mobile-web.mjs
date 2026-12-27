@@ -33,7 +33,7 @@ try {
     const uri = buildTunnelPairUri({relayUrl:"wss://relay.test",roomId,key});
     let attempts = 0;
     let seq = 0;
-    let testStatus;
+    let testStatus, report;
     let groups = ["Alpha", "Beta"];
     let direct;
     const calls = [];
@@ -44,12 +44,15 @@ try {
         const {plaintext} = decryptEnvelopeV2(key, JSON.parse(String(frame)), {roomId,dir:"c2h"});
         const {id,method,params} = JSON.parse(plaintext);
         calls.push({method,params});
+        if (report && (method === "chat.reviewControl" || method === "chat.accept")) {
+          report.activeRun = null;
+        }
         const result = method === "group.list"
           ? {groups:groups.map(name=>({id:name,name,members:[{id:"1",displayName:"Dev"}]})),direct}
           : method === "direct.history"
           ? {messages:params.before ? [{id:"d1",role:"user",cursor:1,content:"Earlier"}]
             : [{id:"d2",role:"assistant",cursor:2,content:"Latest"}], hasOlder:!params.before}
-          : {messages:testStatus ? [{id:"notice",senderKind:"agent",memberName:"Dev",
+          : report ?? {messages:testStatus ? [{id:"notice",senderKind:"agent",memberName:"Dev",
               cursor:1,content:"Review summary"}] : [],allowRemoteWrite:Boolean(testStatus),activeRun:testStatus ? {
               id:"run", mode:"repair_review", state:"awaiting_accept",
               latestVerdict:"approved", testStatus, version:"current", steps:[],
@@ -103,6 +106,41 @@ try {
       assert.equal(await page.getByText("验收通过",{exact:true}).count(),status === "passed" ? 1 : 0);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), label);
     }
+    // Reports have a version and independent verdict, but no patch or test record.
+    const reportButton = page.getByText("确认验收报告",{exact:true});
+    const showReport = async (reportOutcome,label,allowRemoteWrite,latestVerdict) => {
+      report = {messages:[], allowRemoteWrite, activeRun:{
+        id:"report", mode:"repair_review", state:"awaiting_accept", controlEpoch:4,
+        reportOutcome, latestVerdict, version:"report-1",
+      }};
+      await page.getByText(label+" · 无代码变更").waitFor();
+      assert.equal(await page.getByText(/请在电脑核对测试|免测|测试通过|验收通过/).count(),0);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),label);
+    };
+    await showReport("investigation","调查完成",false,"approved");
+    assert.equal(await reportButton.count(),0);
+    assert.equal(await page.getByText("接管",{exact:true}).count(),0);
+    await showReport("repair_incomplete","修复未完成",true,"needs_info");
+    assert.equal(await reportButton.count(),0);
+    await showReport("needs_info","证据不足",true,"needs_info");
+    assert.equal(await reportButton.count(),0);
+    await draft.fill("Confirm whether the plan is tracked.");
+    await page.getByText("退回补充",{exact:true}).click();
+    await page.getByText(/证据不足/).waitFor({state:"hidden"});
+    assert.deepEqual(calls.find(c=>c.method==="chat.reviewControl")?.params,{
+      runId:"report", version:"report-1", epoch:4, action:"return", detail:"Confirm whether the plan is tracked.",
+    });
+    await showReport("no_change_needed","无需修改",true,"approved");
+    await draft.fill("Unsent draft");
+    await reportButton.click();
+    await reportButton.waitFor({state:"hidden"});
+    assert.deepEqual(calls.find(c=>c.method==="chat.accept")?.params,{
+      runId:"report", version:"report-1", epoch:4, action:"accept",
+    });
+    assert.equal(await draft.inputValue(),"Unsent draft");
+    await draft.fill("");
+    report = undefined;
+    await page.getByText("验收通过",{exact:true}).waitFor();
     // The full client also reserves space for the app header and bottom tabs.
     await page.setViewportSize({width:568,height:320});
     const compactTools = page.getByRole("button",{name:"查看任务与切换模式"});

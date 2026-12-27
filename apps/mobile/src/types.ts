@@ -56,6 +56,7 @@ export interface RemoteRun {
   takeover?: boolean;
   testStatus?: string;
   latestVerdict?: string;
+  reportOutcome?: "investigation" | "no_change_needed" | "repair_incomplete" | "needs_info";
   blockingCount?: number;
   steps?: {kind:string;status:string;memberName:string}[];
   id: string;
