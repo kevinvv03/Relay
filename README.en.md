@@ -100,7 +100,7 @@ Open **群记忆与交付续作** in the desktop group header.
 
 - **Record decisions.** Save up to eight decisions totaling 4 KiB for later chat and delegation under the same group permissions. Discussions and independent reviews exclude these notes.
 - **Select a source.** Choose **引用原件** or **续作 PPT** on an accepted delivery. This attaches the selected text or slides, up to 160 KiB. Check preserved pages in the new deck. Project files are never read automatically by this action.
-- **Control history.** A single API member can reuse up to six recent plain-text exchanges within 16 KiB. Native continuation depends on the host. Multiple invitees share this turn’s public replies and authorized references. Skip history and decisions for one request or disconnect API history for the group. Revoking a decision disconnects prior API history. It cannot retract material already sent.
+- **Control history.** When mentioned alone, API members and read-only Antigravity members in project-free groups with a verifiable private grant can reuse up to six of their own recent text exchanges within 16 KiB. Other native sessions depend on the host. Multiple invitees share this turn’s public replies and authorized references. Skip history and decisions for one request or disconnect group history. Revoking a decision stops prior exchanges from being supplied to these members. It cannot retract material already sent.
 - **Confirm scope.** Only the new message can invite members or authorize new work. List relative file paths in the current brief when attaching decisions or a previous delivery. The message, quotes and text attachments share an 8,000-byte UTF-8 limit.
 
 ### Seven built-in roles

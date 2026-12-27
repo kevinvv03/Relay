@@ -25,8 +25,8 @@ export function GroupMemoryButton({groupId,sending,fresh,onFresh,onSelect}: {
       const data = await window.relay.chatMemory({...action,groupId,scope:memory?.scope});
       setMemory(data);
       if (action.action === "add") setText("");
-      if (action.action === "forget") setNotice("API 历史已断开，群决策与已验收交付保留。");
-      if (action.action === "revoke") setNotice("已撤销决策并断开早前 API 历史。");
+      if (action.action === "forget") setNotice("已停止传递早前的群对话，原生会话、群决策与已验收交付保留。");
+      if (action.action === "revoke") setNotice("已撤销决策并停止传递早前的群对话。其他原生会话不变。");
     } catch (reason) {
       setError(String(reason).replace(/^.*Error: /,""));
     } finally {
@@ -61,19 +61,19 @@ export function GroupMemoryButton({groupId,sending,fresh,onFresh,onSelect}: {
         {memory && <>
           <section>
             <h4>对话上下文</h4>
-            <p>单独点名时，原生连接沿用各自会话，API 成员接续本群同一授权下自己的最近 6 轮纯文本，合计最多 16 KiB。多人点名时仅依次共享本轮公开发言，不读写个人历史。</p>
+            <p>单独点名时，API 成员和无项目群的 Antigravity 只读成员可接续本群同一授权下自己的最近 6 轮纯文本，合计最多 16 KiB。多人点名时仅依次共享本轮公开发言，不读写个人历史。</p>
             <label>
               <input type="checkbox" checked={fresh} onChange={e=>onFresh(e.target.checked)} />
               本次对话或分工不用历史与决策，原生连接使用临时会话
             </label>
             <button type="button" disabled={busy} onClick={()=>{
-              if (window.confirm("停止向本群 API 成员传递之前的对话？聊天记录会保留，原生会话不受影响。"))
+              if (window.confirm("停止向 API 成员和无项目群的 Antigravity 只读成员传递早前对话？聊天记录和原生会话会保留。"))
                 void update({action:"forget"});
-            }}>断开本群 API 历史</button>
+            }}>断开群对话历史</button>
           </section>
           <section>
             <h4>群决策 · {memory.decisions.length}/8</h4>
-            <p>后续对话与分工共享，最多 4 KiB。讨论、会商、独立审查与修复流程不读取。撤销会断开早前 API 历史，无法收回已发送内容。</p>
+            <p>后续对话与分工共享，最多 4 KiB。讨论、会商、独立审查与修复流程不读取。撤销会停止向上述成员传递早前对话，其他原生会话不变。已发送的内容无法收回。</p>
             {memory.decisions.map(item=><div className="row" key={item.id}>
               <span>{item.text}</span>
               <button type="button" disabled={busy} onClick={()=>void update({action:"revoke",id:item.id})}>撤销</button>

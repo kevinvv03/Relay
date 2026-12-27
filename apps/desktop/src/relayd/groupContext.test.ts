@@ -9,6 +9,8 @@ import { createGroup, removeGroup, updateGroup } from "./groups.js";
 import { excerpt } from "./groupContext.js";
 import { configureBuiltinRole } from "./roles.js";
 import * as api from "./transports/httpSse.js";
+import * as connections from "./antigravityConnections.js";
+import * as antigravity from "./nativeAntigravity.js";
 import * as claude from "./nativeClaude.js";
 
 const dirs: string[] = [];
@@ -291,4 +293,100 @@ it("limits consultation to the requested members and asks the user before procee
   });
   await f.send("/会商 @Lead @Design 风险",{mode:"team"},"failed");
   expect(f.messages().at(-1)?.error).toContain("无法对应");
+});
+
+async function mixedGroup(workspace = false) {
+  const f = await fixture();
+  withDb(f.dir, db => db.prepare(
+    "INSERT INTO agent_connections (id,name,kind,endpoint,model,status,detail,checked_at,created_at) " +
+    "VALUES ('host','Desktop','antigravity_desktop','','','available','','','')",
+  ).run());
+  const group = createGroup(f.dir,{name:"Mixed",workspacePath:workspace ? f.dir : "",members:[
+    {displayName:"Lead",agentId:f.agent.id,role:"leader"},
+    {displayName:"Editor",agentId:"host",role:"general",promptMode:"override",promptText:"- Only relay the assigned text."},
+    {displayName:"Check",agentId:f.agent.id,role:"general"},
+  ]});
+  const groupId = group.id;
+  const binding = "12345678-aaaa-bbbb-cccc-000000000000";
+  withDb(f.dir, db => db.prepare("UPDATE group_members SET session_id=? WHERE group_id=? AND agent_id='host'")
+    .run(binding, String(groupId)));
+  let sequence = 0;
+  const grant = vi.spyOn(connections,"privateHistoryGrant").mockReturnValue("grant-a");
+  const turn = vi.spyOn(antigravity,"runAntigravityDesktopTurn").mockImplementation(async opts=>{
+    opts.onConversationCreated?.("different-session");
+    return {ok:true, error:"", conversationId:"different-session", unconfirmed:false,
+      reply:"editor-" + ++sequence};
+  });
+  const member = () => (f.call("state",{groupId}).group as {members:Data[]}).members[1];
+  return {...f, groupId, binding, turn, member, grant};
+}
+
+it("hands public replies through a fresh workspace-free Antigravity turn without borrowing a binding", async()=>{
+  const f = await mixedGroup();
+  const {groupId} = f;
+  const {scope} = f.memory({groupId});
+  f.memory({groupId,scope,action:"add",text:"public-decision"});
+  await f.send("@Editor private-note",{groupId});
+  await f.send("@Editor repeat",{groupId});
+  expect(f.turn.mock.calls[1][0].prompt).toContain("private-note");
+  expect(f.turn.mock.calls[1][0].prompt).toContain("editor-1");
+  f.replies.push("upstream-code","received");
+  await f.send("@Lead @Editor @Check relay",{groupId});
+  const shared = f.turn.mock.calls[2][0].prompt;
+  expect(shared).toContain("upstream-code");
+  expect(shared).toContain("public-decision");
+  expect(shared).toContain("- Only relay the assigned text.");
+  expect(shared).not.toMatch(/^-|private-note|editor-1/);
+  expect(f.calls.at(-1)?.prompt).toContain("editor-3");
+  expect(f.calls.at(-1)?.prompt).not.toContain("private-note");
+  await f.send("@Editor after",{groupId});
+  expect(f.turn.mock.calls[3][0].prompt).not.toMatch(/upstream-code|editor-3/);
+  await f.send("@Editor reset",{groupId,fresh:true});
+  expect(f.turn.mock.calls[4][0].prompt).not.toMatch(/private-note|public-decision|editor-/);
+  f.memory({groupId,scope,action:"forget"});
+  await f.send("@Editor again",{groupId});
+  expect(f.turn.mock.calls[5][0].prompt).not.toMatch(/private-note|editor-/);
+  for (const [opts] of f.turn.mock.calls) {
+    expect(opts).toMatchObject({workspacePath:"",conversationId:""});
+    expect(opts.desktopProject).toBeUndefined();
+  }
+  expect(f.member().sessionId).toBe(f.binding);
+});
+
+it("does not extend workspace-free text chat to project reads, images, remote turns or reviews", async()=>{
+  const f = await mixedGroup();
+  const {groupId} = f;
+  for (const _remoteWrite of [true,false]) await f.send("@Editor remote",{groupId,_remoteWrite},"failed");
+  await f.send("@Editor picture",{groupId,images:["data:image/png;base64,AA=="]},"failed");
+  expect(f.turn).not.toHaveBeenCalled();
+  const other = await mixedGroup(true);
+  await other.send("@Editor read",{groupId:other.groupId},"failed");
+  expect(other.turn).not.toHaveBeenCalled();
+  withDb(other.dir, db=>db.prepare("UPDATE group_members SET role='code_reviewer' WHERE group_id=? AND agent_id='host'")
+    .run(String(other.groupId)));
+  expect(()=>other.call("send",{groupId:other.groupId,mode:"review_once",content:"@Editor review"})).toThrow("独立只读审查");
+});
+
+it("scopes personal history to the active Antigravity grant and checks again before send", async()=>{
+  const f = await mixedGroup();
+  const {groupId} = f;
+  await f.send("@Editor first-grant",{groupId});
+  f.grant.mockReturnValue("grant-b");
+  await f.send("@Editor second-grant",{groupId});
+  expect(f.turn.mock.calls[1][0].prompt).not.toMatch(/first-grant|editor-1/);
+  f.grant.mockReturnValue(undefined);
+  await f.send("@Editor no-grant",{groupId});
+  expect(f.turn.mock.calls[2][0].prompt).not.toMatch(/first-grant|second-grant|editor-/);
+  f.grant.mockReturnValue("grant-a");
+  await f.send("@Editor restored",{groupId});
+  expect(f.turn.mock.calls[3][0].prompt).toContain("first-grant");
+  expect(f.turn.mock.calls[3][0].prompt).not.toMatch(/second-grant|no-grant|editor-[23]/);
+  f.turn.mockImplementationOnce(async opts=>{
+    f.grant.mockReturnValue("grant-b");
+    opts.beforeSend?.("unused",0,"unused");
+    throw Error("missing grant check");
+  });
+  await f.send("@Editor changed-in-flight",{groupId},"failed");
+  const messages = f.call("state",{groupId}).messages as Data[];
+  expect(messages.at(-1)?.error).toContain("连接已变化");
 });

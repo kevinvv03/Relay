@@ -16,6 +16,7 @@ export interface GroupContext {
   scope: string;
   fresh: boolean;
   personal: boolean;
+  historyGrant?: string;
   deliveryId?: string;
 }
 
@@ -125,6 +126,7 @@ export function allowsGroupContext(params: Data, mode: string, discussion: boole
 
 export function prepareContext(
   db: DatabaseSync, group: GroupScope, params: Data, runId: string, mode: string, recipients: number,
+  historyGrant?: string | null,
 ): GroupContext | undefined {
   if (!recipients) return;
   const fresh = params.fresh === true;
@@ -133,12 +135,12 @@ export function prepareContext(
   const {historyScope:scope} = memory(db,group);
   // Match ephemeral native multi-recipient turns in both directions: no
   // personal history in the handoff, and no handoff in personal history.
-  const personal = mode === "chat" && recipients === 1 && !fresh;
+  const personal = mode === "chat" && recipients === 1 && !fresh && historyGrant !== null;
   if (personal && !deliveryId && !(Array.isArray(params.images) && params.images.length) &&
       (params.body === undefined || params.body === params.content)) {
-    db.prepare("INSERT INTO group_history VALUES (?,?)").run(runId,scope);
+    db.prepare("INSERT INTO group_history VALUES (?,?)").run(runId,historyGrant ? scope+"."+historyGrant : scope);
   }
-  return {scope,fresh,personal,deliveryId};
+  return {scope,fresh,personal,deliveryId,...(personal && historyGrant ? {historyGrant} : {})};
 }
 
 function recent(db: DatabaseSync, groupId: string, scope: string, memberId: string) {
@@ -182,8 +184,16 @@ export function groupPrompt(
     if (historyScope !== context.scope) throw Error("群记忆范围已变化，请重新发起任务");
     if (!context.fresh) {
       if (decisions.length) materials.群决策 = decisions.map(item => item.text);
-      if (context.personal && member?.agentKind === "openai_compat")
-        history = recent(db,group.groupId,historyScope,String(member.id));
+      if (context.personal && member) {
+        if (member.agentKind === "openai_compat")
+          history = recent(db,group.groupId,historyScope,String(member.id));
+        // The host gets a new workspace-free conversation, never a bound
+        // transcript. Supply only the same scoped, accepted pairs as API chat.
+        if (member.agentKind === "antigravity_desktop" && context.historyGrant) {
+          const previous = recent(db,group.groupId,historyScope+"."+context.historyGrant,String(member.id));
+          if (previous.length) materials.本成员近期对话 = previous;
+        }
+      }
     }
     if (context.deliveryId) materials.已验收交付原件 = original(db,group,context.deliveryId);
     if (member) {
