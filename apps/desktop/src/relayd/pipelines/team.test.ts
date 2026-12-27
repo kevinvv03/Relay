@@ -1,79 +1,280 @@
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import {
-  buildLeaderPlanPrompt,
-  buildLeaderSynthesisPrompt,
-  buildMemberSubtaskPrompt,
-  parseLeaderPlan,
-  type TeamMemberDescriptor,
-} from "./team.js";
+import { teamDelivery } from "../mentions.js";
+import { buildLeaderPlanPrompt, parseLeaderPlan } from "./team.js";
+import { beforeWriting, planFiles, writtenFiles, verifiedFiles } from "./teamFiles.js";
+import { applyTurn, nextTurn, startTeam, type TeamWork } from "./teamWork.js";
 
-const MEMBERS: TeamMemberDescriptor[] = [
-  { id: "m_lead", displayName: "Alice", role: "architect", roleName: "方案设计者" },
-  { id: "m_dev", displayName: "Jack", role: "developer", roleName: "开发者" },
-  { id: "m_rev", displayName: "Eric", role: "code_reviewer", roleName: "代码评审者" },
-];
+const lead = {id:"m_lead", displayName:"Alice", role:"architect"};
+const dev = {id:"m_dev", displayName:"Jack", role:"developer", writable:true, tools:["read","shell","write"], description:"Builds and tests"};
+const reviewer = {id:"m_rev", displayName:"Eric", role:"code_reviewer"};
+const specialists = [dev, reviewer];
+const members = [...specialists, lead];
+const plan = {summary:"Plan", delegations:[
+  {memberId:"m_dev", task:"Build"}, {memberId:"Eric", task:"Outline"},
+]};
+const checks = [{task:1, evidence:"Build verified"}, {task:2, evidence:"Outline verified"}];
+const approval = {decision:"approve", checks, summary:"Verified", revisions:[]};
+const claim = {claimed:true, reason:"Can do this"};
+const decline = {claimed:false, reason:"Need specialist knowledge"};
+const next = (s: TeamWork, index = 0) => nextTurn(s, "需求", lead, specialists, [], index);
+const apply = (s: TeamWork, response: unknown, turn = next(s)) =>
+  applyTurn(s, JSON.stringify(response), specialists, 3, turn);
 
-describe("AgentScope-inspired TeamPipeline helpers", () => {
-  it("parses structured delegations, resolves names, rejects unknown ids and enforces cap", () => {
-    const raw = `好的，我按角色拆解。\n\`\`\`json\n${JSON.stringify({
-      summary: "先设计大纲，再实现和评审",
-      delegations: [
-        { memberId: "m_dev", task: "制作 PPT 文件", reason: "擅长生成" },
-        { memberId: "Eric", task: "检查逻辑和排版", reason: "独立评审" },
-        { memberId: "ghost_id", task: "Should be dropped", reason: "Unknown" },
-        { memberId: "m_dev", task: "Overflow task", reason: "Cap test" },
-      ],
-    })}\n\`\`\``;
-    const plan = parseLeaderPlan(raw, MEMBERS, 2);
-    expect(plan.summary).toBe("先设计大纲，再实现和评审");
-    expect(plan.delegations).toHaveLength(2);
-    expect(plan.delegations[0]).toMatchObject({ memberId: "m_dev", memberName: "Jack" });
-    expect(plan.delegations[1]).toMatchObject({ memberId: "m_rev", memberName: "Eric" });
+describe("delegated team work", () => {
+  it("selects the same named or default leader in the preview and dispatch", () => {
+    for (const body of ["@Eric 直接分工", "/分工 @Eric 任务 @Jack", "> @Jack\n交给 @Eric 分工", "/分工 @Eric 大家有什么意见"])
+      expect(teamDelivery(body, members).targets).toEqual([reviewer]);
+    for (const body of ["请规划", "/分工 大家怎么看", "请说明 \x60@Jack\x60 的意思"])
+      expect(teamDelivery(body, members).targets).toEqual([lead]);
+    for (const body of ["/分工 @Missing @Jack task", "@Eric2 task @Eric", "/分工 @Eric"])
+      expect(teamDelivery(body, members).error).toBeTruthy();
+    expect(teamDelivery("task", [lead]).error).toBeTruthy();
   });
 
-  it("builds isolated subtask prompts and results-only synthesis prompts", () => {
-    const planPrompt = buildLeaderPlanPrompt({
-      requirement: "做一份产品发布 PPT",
-      leaderId: "m_lead",
-      members: MEMBERS,
-      maxDelegations: 4,
-    });
-    expect(planPrompt).toContain("m_dev");
-    expect(planPrompt).not.toContain('id="m_lead"');
+  it("resolves exact names or ids, excludes the leader and rejects invalid work before dispatch", () => {
+    const prompt = buildLeaderPlanPrompt("需求", lead, specialists, false);
+    expect(prompt).toContain("m_dev");
+    expect(prompt).not.toContain("m_lead");
+    const parsed = parseLeaderPlan(plan, specialists, false);
+    expect(parsed.delegations.map(d => d.memberId)).toEqual(["m_dev","m_rev"]);
+    const task = plan.delegations[0];
+    for (const delegations of [[], Array(7).fill(task), [{...task, memberId:"missing"}],
+      [{...task, memberId:lead.id}], [{...task, memberId:reviewer.id, files:["report.md"]}],
+      [{...task, files:["x","x"]}], [{...task, files:["A.md","a.md"]}],
+      [{...task, files:["Résumé.txt","résumé.txt".normalize("NFD")]}], [{...task, files:"foo"}]]) {
+      expect(() => apply(startTeam(false), {...plan, delegations})).toThrow();
+    }
+  });
 
-    const sub = buildMemberSubtaskPrompt({
-      requirement: "做一份产品发布 PPT",
-      task: "输出大纲和 deck.pptx",
-      leaderName: "Alice",
-    });
-    expect(sub).toContain("原始需求：");
-    expect(sub).toContain("@Alice");
+  it("requires a complete claim and exhaustive numbered evidence on every review", () => {
+    const s = startTeam(false);
+    apply(s, plan);
+    expect(() => apply(s, {claimed:true, result:"too early"})).toThrow();
+    apply(s, claim);
+    for (const draft of [{claimed:false, result:"done"}, {claimed:true, result:" "},
+      {claimed:true, result:"x".repeat(12001)}, {result:"done", claimed:"true"}])
+      expect(() => apply(s, draft)).toThrow();
+    apply(s, {result:"first\n\n  text"});
+    apply(s, claim);
+    apply(s, {claimed:true, result:"second"});
+    expect(nextTurn(s,"需求",lead,specialists).prompt).toContain("first\\n\\n  text");
+    const [a,b] = checks;
+    for (const invalid of [undefined, [a], [a,a], [a,{...b,task:3}], [a,{...b,evidence:" "}]]) {
+      expect(() => apply(s,{...approval, checks:invalid})).toThrow();
+      expect(s.approved).toBeUndefined();
+    }
+    const revise = {...approval,decision:"revise",revisions:[{task:2,feedback:"Fix"}]};
+    for (let i=1;i<=3;i++) {
+      if (i === 3) expect(() => apply(s, revise)).toThrow("上限");
+      else {
+        apply(s, revise);
+        expect(nextTurn(s,"需求",lead,specialists).memberId).toEqual(reviewer.id);
+        apply(s, claim);
+        apply(s, {claimed:true, result:"v" + (i + 1)});
+      }
+    }
+    expect(s.approved).toBeUndefined();
+  });
 
-    const synthesis = buildLeaderSynthesisPrompt({
-      requirement: "做一份产品发布 PPT",
-      results: [
-        {
-          memberId: "m_dev",
-          memberName: "Jack",
-          role: "developer",
-          task: "生成 PPT",
-          status: "succeeded",
-          reply: "A".repeat(2000),
-          artifacts: [
-            { kind: "file", label: "deck.pptx", path: "deck.pptx", sizeBytes: 1024 },
-          ],
-        },
-      ],
-    });
-    expect(synthesis).toContain("results-only");
-    expect(synthesis).toContain("deck.pptx");
-    // Ensures huge member replies are truncated cleanly before hitting leader context
-    expect(synthesis.length).toBeLessThan(2000);
+  it("verifies only assigned, changed regular text files beneath the workspace", () => {
+    const root = mkdtempSync(join(tmpdir(),"relay-team-files-"));
+    try {
+      const dir = join(root,"project");
+      mkdirSync(dir);
+      symlinkSync(root,join(dir,"escape"));
+      for (const path of ["../x","/absolute.txt","./x","escape/x","foo/.env","foo/id_rsa","private.key"])
+        expect(() => beforeWriting(dir,[path])).toThrow();
+      const before = beforeWriting(dir,["报告.md"]);
+      expect(() => writtenFiles(dir,before)).toThrow();
+      const file = join(dir,"报告.md");
+      writeFileSync(file,"结果\n");
+      expect(() => planFiles(dir,["报告.md"],"修改其他稿件",null)).toThrow("明确写出");
+      expect(planFiles(dir,["报告.md"],"请改 报告.md。",null)).toHaveLength(1);
+      expect(() => planFiles(dir,["报告.md"],"改 报告.md",new Map([["报告.md","untracked"]]))).toThrow("未跟踪");
+      const output = writtenFiles(dir,before);
+      expect(verifiedFiles(dir,output)).toEqual([{path:"报告.md",content:"结果\n"}]);
+      expect(() => writtenFiles(dir,beforeWriting(dir,["报告.md"]))).toThrow();
+      writeFileSync(file,"变化\n");
+      expect(() => verifiedFiles(dir,output)).toThrow("变化");
+      writeFileSync(file,"binary\0bytes");
+      expect(() => writtenFiles(dir,before)).toThrow();
+      writeFileSync(file,"x".repeat(64_001));
+      expect(() => writtenFiles(dir,before)).toThrow();
+    } finally {
+      rmSync(root,{recursive:true,force:true});
+    }
   });
 });
 
-it("distinguishes a deliberately empty plan from invalid dispatch", () => {
-  expect(parseLeaderPlan('{"summary":"done","delegations":[]}', MEMBERS).delegations).toEqual([]);
-  expect(() => parseLeaderPlan("no plan", MEMBERS)).toThrow();
-  expect(() => parseLeaderPlan('{"summary":"go","delegations":[{"memberId":"unknown","task":"test"}]}', MEMBERS)).toThrow();
+describe("independent claims and bounded reassignment", () => {
+  const replacement = {memberId:reviewer.id, reason:"Can draft"};
+  const single = {summary:"Only one", delegations:[plan.delegations[0]]};
+
+  it("routes using the approved description and exposed tools, keeping raw prompts private", () => {
+    const bounded = {...dev, writable:false, tools:["read","write","undeclared"], effectivePrompt:"private instructions"};
+    const prompt = buildLeaderPlanPrompt("Brief", lead, [bounded], false);
+    expect(prompt).toContain("Builds and tests");
+    expect(prompt).toContain('"tools":["read"],"writable":false');
+    expect(prompt).not.toContain("private instructions");
+    expect(prompt).not.toContain("undeclared");
+    const parse = (tools: unknown, slides = false, files: string[] = []) =>
+      parseLeaderPlan({summary:"Test",delegations:[{memberId:dev.id,task:"Test",tools,files}]}, [bounded], slides);
+    expect(parse(["read"]).delegations[0].tools).toEqual(["read"]);
+    for (const tools of ["read", ["shell"], ["read","read"], ["unknown"], [1], null, ["write"]])
+      expect(() => parse(tools)).toThrow();
+    expect(() => parse(["read"],true)).toThrow();
+    expect(() => parse(["write"],false,["deck.md"])).toThrow();
+    expect(() => parseLeaderPlan({summary:"Test",delegations:[{memberId:dev.id,task:"Test",files:["deck.md"]}]},
+      [{...dev,tools:[]}],false)).toThrow("权限");
+  });
+
+  it("resumes each isolated step and never executes the original member after refusal", () => {
+    let s = startTeam(false);
+    expect(s.profiles).toEqual({});
+    apply(s, single);
+    const first = next(s);
+    expect(first).toMatchObject({kind:"team_claim",memberId:dev.id,task:1});
+    expect(first.prompt).toContain("禁止执行任务");
+    for (const invalid of [{claimed:"yes",reason:"x"},{claimed:false},{claimed:true,reason:" "},
+      {...decline, result:"pretend"},{...claim,pages:[]}]) {
+      expect(() => apply(s, invalid)).toThrow();
+      expect(next(s)).toEqual(first);
+    }
+    expect(apply(s, decline)).toContain("拒绝认领任务 1");
+    s = JSON.parse(JSON.stringify(s));
+    const change = next(s);
+    expect(change).toMatchObject({kind:"team_reassign", memberId:lead.id, task:1, replaces:dev.id});
+    expect(change.prompt).toContain(decline.reason);
+    expect(change.prompt).toContain(reviewer.displayName);
+    expect(() => apply(s, claim, first)).toThrow();
+    for (const invalid of [{memberId:lead.id}, {memberId:dev.id}, {memberId:"alien"},
+      {files:["other"]}, {tools:["shell"]}, {task:2}, {reason:""}]) {
+      expect(() => apply(s,{...replacement,...invalid})).toThrow();
+      expect(next(s)).toEqual(change);
+    }
+    expect(apply(s, replacement)).toContain("任务 1 改派给 @Eric");
+    s = JSON.parse(JSON.stringify(s));
+    expect(next(s)).toMatchObject({kind:"team_claim",memberId:reviewer.id});
+    expect(() => apply(s, claim, first)).toThrow();
+    expect(() => apply(s, {result:"no claim"})).toThrow();
+    expect(apply(s, claim)).toContain("已认领任务 1");
+    s = JSON.parse(JSON.stringify(s));
+    expect(next(s)).toMatchObject({kind:"team_delegate", memberId:reviewer.id});
+    expect(() => apply(s, decline)).toThrow("未完成");
+    expect(next(s).kind).toBe("team_delegate");
+    expect(apply(s, {result:"new submission"})).toContain("已完成任务 1");
+    expect(s.round).toBe(1);
+    expect(next(s).prompt).toContain('"owner":"Eric"');
+    expect(next(s).prompt).not.toContain(decline.reason);
+    apply(s, {...approval, checks:[checks[0]]});
+    expect(s.approved?.content).toContain("@Eric");
+    expect(() => apply(s, claim, first)).toThrow();
+  });
+
+  it("binds parallel replies to the dispatched task, actor and phase regardless of arrival order", () => {
+    const s = startTeam(false);
+    apply(s, plan);
+    const [first, second] = [next(s),next(s,1)];
+    expect(() => apply(s,claim,{...second,memberId:first.memberId})).toThrow();
+    apply(s,claim,second);
+    expect(() => apply(s,claim,second)).toThrow();
+    apply(s,claim,first);
+    const [left,right] = [next(s),next(s,1)];
+    apply(s,{result:"Second"},right);
+    expect(() => apply(s,{result:"Duplicate"},right)).toThrow();
+    apply(s,{result:"First"},left);
+    expect(s.drafts[1].result).toBe("First");
+    expect(s.drafts[2].result).toBe("Second");
+    const review = next(s);
+    apply(s,{...approval, decision:"revise", revisions:[{task:1,feedback:"Revise first"}]});
+    expect(next(s)).toMatchObject({kind:"team_claim",task:1,memberId:dev.id,round:2});
+    expect(() => apply(s,claim,first)).toThrow();
+    apply(s,claim);
+    expect(() => apply(s,{result:"Stale"},left)).toThrow();
+    apply(s,{result:"Current"});
+    expect(() => apply(s,approval,review)).toThrow();
+    expect(s.approved).toBeUndefined();
+    apply(s,approval);
+    expect(s.approved?.content).toContain("Verified");
+  });
+
+  it("renews the original owner's claim on revision and preserves all past refusals", () => {
+    const s = startTeam(false);
+    apply(s, plan);
+    apply(s, claim);
+    apply(s, {result:"Original"});
+    apply(s, claim);
+    apply(s, {result:"Unaffected"});
+    const revision = {...approval, decision:"revise", revisions:[{task:1,feedback:"Add sources"}]};
+    apply(s, revision);
+    expect(next(s)).toMatchObject({kind:"team_claim",memberId:dev.id});
+    apply(s, decline);
+    apply(s, replacement);
+    expect(s.round).toBe(2);
+    expect(next(s).prompt).toContain("Add sources");
+    expect(next(s).prompt).not.toContain("Unaffected");
+    apply(s, claim);
+    expect(next(s).prompt).toContain("Original");
+    expect(apply(s,{result:"Replacement"})).toContain("已修改任务 1");
+    expect(next(s).prompt).toContain("Replacement");
+    expect(next(s).prompt).toContain("Unaffected");
+    apply(s, revision);
+    expect(next(s)).toMatchObject({kind:"team_claim",memberId:reviewer.id});
+    apply(s, decline);
+    expect(s.pending[0].declines.map(d=>d.memberId)).toEqual([dev.id,reviewer.id]);
+    expect(() => next(s)).toThrow("无符合条件的替补");
+    expect(s.approved).toBeUndefined();
+  });
+
+  it("rejects stale leader responses after a second refusal and matches exact names", () => {
+    const spare = {...reviewer, id:"spare", displayName:"Editor  Two"};
+    const third = {...reviewer, id:"third", displayName:"Editor Two"};
+    const roster = [...specialists, spare, third];
+    const s = startTeam(false);
+    const nextHere = () => nextTurn(s,"News",lead,roster);
+    const applyHere = (response: unknown, turn = nextHere()) =>
+      applyTurn(s,JSON.stringify(response),roster,3,turn);
+    applyHere(single);
+    applyHere(decline);
+    const old = nextHere();
+    applyHere({...replacement,memberId:spare.displayName});
+    expect(nextHere().memberId).toBe(spare.id);
+    applyHere(decline);
+    expect(() => applyHere(replacement,old)).toThrow("失效");
+    expect(() => applyHere({...replacement,memberId:dev.id})).toThrow("未拒领");
+    applyHere(replacement);
+    expect(nextHere()).toMatchObject({kind:"team_claim",memberId:reviewer.id});
+  });
+
+  it("retains the file baseline and checks tool and write access again before reassigning", () => {
+    const other = {...dev,id:"other",displayName:"Other",description:"Edits handbooks"};
+    const wrongTools = {...dev,id:"insufficient",displayName:"Writer",tools:["write"]};
+    const roster = [...specialists, other, wrongTools];
+    const s = startTeam(false);
+    const turn = () => nextTurn(s,"Report",lead,roster);
+    const file = {path:"report.md",sizeBytes:3,digest:"new"};
+    const filePlan = {summary:"Report",delegations:[{...single.delegations[0],tools:["shell"],files:[file.path]}]};
+    applyTurn(s,JSON.stringify(filePlan),roster,3,turn());
+    s.baseline = [{path:file.path, digest:"before"}];
+    const applyHere = (response: unknown) => applyTurn(s,JSON.stringify(response),roster,3,turn());
+    expect(() => applyTurn(s,JSON.stringify(claim),roster,3,turn(),[file])).toThrow();
+    applyHere(decline);
+    expect(turn().prompt).toContain(other.description);
+    expect(turn().prompt).not.toContain(wrongTools.id);
+    expect(() => applyHere(replacement)).toThrow();
+    expect(() => applyHere({...replacement,memberId:wrongTools.id})).toThrow();
+    applyHere({...replacement,memberId:other.displayName});
+    expect(s.plan?.delegations[0]).toMatchObject({memberId:other.id,files:[file.path],tools:["shell","write"]});
+    expect(s.baseline).toEqual([{path:file.path,digest:"before"}]);
+    applyHere(claim);
+    expect(() => applyHere({result:"no files"})).toThrow();
+    expect(() => applyTurn(s,JSON.stringify({result:"Done"}),[...specialists,{...other,writable:false}],3,turn(),[file]))
+      .toThrow("权限");
+    applyTurn(s,JSON.stringify({result:"Done"}),roster,3,turn(),[file]);
+    expect(s.drafts[1].files).toEqual([file]);
+    expect(s.round).toBe(1);
+  });
 });

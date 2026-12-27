@@ -132,6 +132,7 @@ export const roleLabels: Record<string, string> = {
   reviewer: "代码评审者",
   tester: "测试工程师",
   general: "通用成员",
+  leader: "Leader",
 };
 
 export type RoleSpec = {
@@ -286,6 +287,7 @@ export type GroupMember = {
 export type ChatMode = "chat" | "repair_review" | "review_once" | "team";
 
 export type GroupMessage = {
+  presentation?: import("../../relayd/pipelines/presentationTypes").Presentation;
   cursor?: number;
   id: string;
   groupId: string;
@@ -363,7 +365,7 @@ declare global {
       get(id: string, index: number): Promise<Task>;
       create(params: Draft & { commandId: string }): Promise<Task>;
       update(params: Record<string, unknown>): Promise<Task>;
-      save(name: string, source: string): Promise<boolean>;
+      save(name: string, source: string | Uint8Array): Promise<boolean>;
       pickWorkspace(): Promise<string>;
       detectAgents(): Promise<{ detected: DetectedAgent[] }>;
       listPresets(): Promise<{ presets: ProviderPreset[] }>;

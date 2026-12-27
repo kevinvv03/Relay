@@ -14,9 +14,15 @@ function authoredText(content: string) {
   }).join("\n").replace(/\x60[^\x60\n]*\x60/g, " ");
 }
 
+// Preserve the original fallback order in groups without a designated Leader.
+export function defaultTeamLeader<T extends {role?: unknown}>(members: T[]) {
+  return members.find(m => m.role === "leader") ?? members.find(m => m.role === "architect") ??
+    members.find(m => m.role === "general") ?? members[0];
+}
+
 // Resolve once on the authored body so that quoted text, pasted code and
 // attachments never decide who receives an invitation.
-export function teamDelivery<T extends {id?: unknown; displayName?: unknown}>(body: string, members: T[]) {
+export function teamDelivery<T extends {id?: unknown; displayName?: unknown; role?: unknown}>(body: string, members: T[]) {
   const text = authoredText(body).trim();
   const invited = parseMentions(body, members);
   const explicit = /^\/讨论(?:\s|$)/u.test(text);
@@ -25,7 +31,21 @@ export function teamDelivery<T extends {id?: unknown; displayName?: unknown}>(bo
   const opinions = /(?:看法|见解|观点|意见|建议|想法|怎么[看想]|觉得|利弊|感受|优缺点)/u;
   const english = /^(?:can |could |would )?(?:each of you|everyone|you all|all of you)[, ]+(?:please )?(?:share|give|tell|weigh in|comment)\b/i;
   const discussion = explicit || (collective.test(question) && opinions.test(question)) || english.test(question);
-  if (!discussion) return { discussion: false, targets: invited };
+  if (!discussion) {
+    const request = text.replace(/^\/分工(?:\s+|$)/u, "");
+    const firstMention = request.search(/(?<!\S)@/);
+    if (firstMention !== -1) {
+      const rest = request.slice(firstMention);
+      const name = "@" + String(invited[0]?.displayName);
+      if (!invited.length || !rest.startsWith(name) || !/^(?:[\s，。,.!！?？:：;；]|$)/u.test(rest.slice(name.length)))
+        return {discussion:false, targets:[], error:"未找到负责人，请检查首个 @ 名称"};
+      if (!firstMention && !rest.slice(name.length).replace(/^[\s，。,.!！?？:：;；]+/u, ""))
+        return {discussion:false, targets:[], error:"请填写分工要求"};
+    }
+    if (members.length < 2) return {discussion:false, targets:[], error:"请先为负责人添加其他团队成员"};
+    const leader = invited[0] ?? defaultTeamLeader(members);
+    return {discussion:false, targets:[leader]};
+  }
   // An unresolved addressee must not accidentally broaden the audience.
   const unknown = !invited.length && /(?:^|\s)@\S/u.test(text);
   return { discussion: true, targets: invited.length || unknown ? invited : members };
@@ -58,4 +78,23 @@ export function parseMentions<T extends {id?: unknown; displayName?: unknown}>(c
     }
   }
   return matched.sort((a, b) => positions.get(a)! - positions.get(b)!);
+}
+
+// Only an explicit authored command opts into the checked presentation workflow.
+// Require the named leader immediately after the command, even if other members
+// are mentioned later in the brief.
+export function presentationRequest<T extends {id?: unknown; displayName?: unknown}>(body: string, members: T[]) {
+  const text = authoredText(body).trim();
+  const command = text.match(/^\/ppt(?:\s+|$)/iu);
+  if (!command) return null;
+  const rest = text.slice(command[0].length);
+  const leader = parseMentions(rest, members)[0];
+  const name = "@" + String(leader?.displayName);
+  const topic = rest.slice(name.length);
+  if (!leader || !rest.startsWith(name) || !/^(?:[\s，。,.!！?？:：;；]|$)/u.test(topic))
+    return { error: "请在 /PPT 后先 @ 一位负责人" };
+  if (members.length < 2) return { error: "请先为负责人添加其他团队成员" };
+  if (!topic.replace(/^[\s，。,.!！?？:：;；]+/u, ""))
+    return { error: "请填写演示主题与要求" };
+  return { leader };
 }

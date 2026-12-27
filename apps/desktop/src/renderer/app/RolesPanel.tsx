@@ -223,6 +223,9 @@ export function RolesPanel({
                       ),
                     )}
                   </div>
+                  {role.id === "leader" && (
+                    <small>其他角色临时负责时，保留本人的职责并同时遵循全局 Leader 规则。负责人全程只读。</small>
+                  )}
                   <small>默认系统提示词：{role.defaultPrompt}</small>
                   {mode !== "default" && (
                     <textarea

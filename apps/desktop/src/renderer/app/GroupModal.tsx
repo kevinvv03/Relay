@@ -1,3 +1,4 @@
+import { defaultTeamLeader } from "../../relayd/mentions";
 import { buildExecutionPrompt, resolvePrompt } from "../../relayd/rolePrompt";
 import { useEffect, useState } from "react";
 import { FolderOpen, Plus, Settings2, SlidersHorizontal, Trash2 } from "lucide-react";
@@ -84,6 +85,8 @@ export function GroupEditor({
           },
         ],
   );
+  const defaultLeader = members.length > 1 ? defaultTeamLeader(members) : undefined;
+  const leaderRole = builtinRoles.find(r => r.id === "leader");
   useEffect(() => {
     if (defaultAgentId) setMembers(prev => prev.map(m =>
       m.agentId ? m : { ...m, agentId: defaultAgentId }));
@@ -237,6 +240,12 @@ export function GroupEditor({
         </div>
       </div>
 
+      {defaultLeader?.displayName.trim() && (
+        <small className="empty-hint">
+          团队分工默认由 @{defaultLeader.displayName.trim()} 负责。首位 Leader 优先，也可在消息中先 @ 其他成员临时负责。
+        </small>
+      )}
+
       {agents.length === 0 && (
         <div className="warning-banner">尚未连接 Agent，请先配置</div>
       )}
@@ -378,6 +387,10 @@ export function GroupEditor({
                       !m.promptMode ? "包含角色的全局配置" :
                       role.source === "custom" ? "基于自定义角色" : "基于原始默认，不使用全局修改"}</summary>
                     <pre>{buildExecutionPrompt({ ...role, effectivePrompt })}</pre>
+                  </details>}
+                  {leaderRole && m.role !== "leader" && <details>
+                    <summary>临时负责时附加的全局 Leader 规则 · 只读</summary>
+                    <pre>{leaderRole.effectivePrompt}</pre>
                   </details>}
                   {agents.find((a) => a.id === m.agentId)?.kind ===
                     "antigravity_desktop" && (

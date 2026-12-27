@@ -1114,7 +1114,7 @@ kbd {
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
-.delivery-hint button { padding: 2px 6px; }
+.delivery-hint button { padding: 2px 6px; margin-inline-start: 6px; }
 .group-chat-layout :is(button, [tabindex]):focus-visible,
 .model-menu-item[data-highlighted="true"] {
   outline: 2px solid currentColor;

@@ -35,7 +35,7 @@ export function ArtifactPreview({
           <div className="artifact-meta">
             <b>{artifact.title}</b>
             <small>
-              {artifact.version} · {formatBytes(artifact.sizeBytes)}
+              {artifact.version} · {artifact.presentation ? "文稿预览" : formatBytes(artifact.sizeBytes)}
               {artifact.authorName ? ` · ${artifact.authorName}` : ""}
             </small>
           </div>

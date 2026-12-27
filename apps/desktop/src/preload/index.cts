@@ -13,7 +13,7 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "local.create", params),
   update: (params: unknown) =>
     ipcRenderer.invoke("relay", "local.update", params),
-  save: (name: string, source: string) =>
+  save: (name: string, source: string | Uint8Array) =>
     ipcRenderer.invoke("relay", "copy.export", { name, source }),
   pickWorkspace: () => ipcRenderer.invoke("relay", "workspace.pick", {}),
   detectAgents: () => ipcRenderer.invoke("relay", "agent.detect", {}),

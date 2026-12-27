@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { withDb } from "./db.js";
+import { configureBuiltinRole, createCustomRole, resetBuiltinRole, resolveRole } from "./roles.js";
+import { teamDelivery } from "./mentions.js";
 import { dispatch, startUnixServer } from "./server.js";
 
 const tempDirs: string[] = [];
@@ -21,7 +23,7 @@ afterEach(() => {
 });
 
 describe("TS relayd core", () => {
-  it("lists 6 built-in roles, supports 3 prompt modes, legacy alias, and custom roles", async () => {
+  it("lists 7 built-in roles, supports 3 prompt modes, legacy alias, and custom roles", async () => {
     const data = makeTmp();
     const rolesRes = (await dispatch(data, "role.list", {})) as {
       roles: Array<{ id: string; promptMode: string; effectivePrompt: string }>;
@@ -33,6 +35,7 @@ describe("TS relayd core", () => {
       "code_reviewer",
       "tester",
       "general",
+      "leader",
     ]);
 
     const appended = (await dispatch(data, "role.configure", {
@@ -66,6 +69,39 @@ describe("TS relayd core", () => {
       role: { promptMode: string };
     };
     expect(reset.role.promptMode).toBe("default");
+  });
+
+  it("keeps the built-in Leader read-only and independent of existing custom roles", () => {
+    const data = makeTmp();
+    const custom = createCustomRole(data, {name: "Leader", promptText: "原有职责"});
+    const base = resolveRole(data, "leader");
+    expect(base).toMatchObject({name: "Leader", accessMode: "read_only", structuredVerdict: false});
+    const appended = configureBuiltinRole(data, {id: "leader", promptMode: "append", promptText: "先查证据"});
+    expect(appended.effectivePrompt).toContain(base.defaultPrompt);
+    expect(appended.effectivePrompt).toContain("先查证据");
+    const changed = configureBuiltinRole(data, {
+      id: "leader", promptMode: "override", promptText: "按页复核", accessMode: "workspace_write",
+    });
+    expect(changed).toMatchObject({accessMode: "read_only", effectivePrompt: "按页复核"});
+    expect(resetBuiltinRole(data, {id: "leader"})).toEqual(base);
+    expect(resolveRole(data, custom.id)).toEqual(custom);
+  });
+
+  it("prefers explicit assignments, then the first Leader, preserving fallback and discussion", () => {
+    const custom = {id: "c", displayName: "Leader", role: "custom_1"};
+    const editor = {id: "e", displayName: "主编", role: "general"};
+    const architect = {id: "a", displayName: "设计", role: "architect"};
+    const leader = {id: "l", displayName: "协调员", role: "leader"};
+    const backup = {id: "b", displayName: "副手", role: "leader"};
+    const members = [custom, editor, architect, leader, backup];
+    expect(teamDelivery("/分工 请 @主编 安排 @协调员 协作", members).targets).toEqual([editor]);
+    expect(teamDelivery("@Leader 牵头", members).targets).toEqual([custom]);
+    expect(teamDelivery("@未知 @协调员 牵头", members).error).toContain("未找到负责人");
+    expect(teamDelivery("> @主编\n制作月报", members).targets).toEqual([leader]);
+    expect(teamDelivery("/分工 做月报", members.slice(0, 3)).targets).toEqual([architect]);
+    expect(teamDelivery("做月报", members.slice(0, 2)).targets).toEqual([editor]);
+    expect(teamDelivery("做月报", [custom, {...editor, role: "tester"}]).targets).toEqual([custom]);
+    expect(teamDelivery("/讨论 请发表看法", members)).toEqual({discussion: true, targets: members});
   });
 
   it("creates groups transactionally, keeps scoped prompts isolated, and removes orphans", async () => {

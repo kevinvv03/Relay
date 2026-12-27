@@ -274,21 +274,24 @@ function connect() {
         params && typeof params === "object"
           ? (params as { name?: unknown; source?: unknown })
           : null;
-      if (
-        !windowRef ||
-        !copy ||
-        typeof copy.name !== "string" ||
-        typeof copy.source !== "string" ||
-        Buffer.byteLength(copy.source) > 65536
-      )
-        throw new Error("副本格式错误");
+      if (!windowRef || !copy || typeof copy.name !== "string") throw Error("副本格式错误");
+      const { source } = copy;
+      if (typeof source === "string") {
+        if (Buffer.byteLength(source) > 65536) throw Error("副本格式错误");
+      } else if (!(source instanceof Uint8Array) || source.byteLength > 2 * 1024 * 1024 ||
+          !copy.name.endsWith(".pptx") || Buffer.from(source.subarray(0, 4)).toString("hex") !== "504b0304") {
+        throw Error("演示文稿格式错误");
+      }
+      const deck = typeof source !== "string";
       const result = await dialog.showSaveDialog(windowRef, {
+        ...(deck ? {filters: [{name: "PowerPoint", extensions: ["pptx"]}]} : {}),
         defaultPath: "Relay-" + copy.name.replace(/[^a-zA-Z0-9._一-龥-]/g, "_"),
         title: "导出新副本",
       });
       if (result.canceled || !result.filePath) return false;
+      if (deck && !result.filePath.toLowerCase().endsWith(".pptx")) throw Error("请使用 .pptx 扩展名");
       try {
-        await writeFile(result.filePath, copy.source, {
+        await writeFile(result.filePath, source, {
           flag: "wx",
           mode: 0o600,
         });

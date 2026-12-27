@@ -423,6 +423,16 @@ export function GroupChat({
   };
 
   const handleDownloadArtifact = async (artifact: ChatArtifact) => {
+    if (artifact.presentation) {
+      try {
+        const { makePresentation } = await import("./presentation");
+        if (await window.relay.save(artifact.title, await makePresentation(artifact.presentation)))
+          onNotify("已保存 " + artifact.title);
+      } catch (error) {
+        onNotify(error instanceof Error ? error.message : "PPTX 保存失败，请重试");
+      }
+      return;
+    }
     try {
       if (window.relay?.save) {
         const saved = await window.relay.save(artifact.title, artifact.content);
@@ -797,7 +807,7 @@ export function GroupChat({
                 const parsedVerdict = messageVerdict(msg, displayBody);
                 const artifacts = extractMessageArtifacts(msg);
                 const longDoc = artifacts.find((a) => a.kind === "markdown");
-                const diffArt = artifacts.find((a) => a.kind === "diff");
+                const attachment = artifacts.find((a) => a.kind === "diff" || a.kind === "presentation");
 
                 return (
                   <div key={msg.id}>
@@ -987,10 +997,10 @@ export function GroupChat({
                               />
                             )}
 
-                            {diffArt && (
+                            {attachment && (
                               <div className="deliverable-diff-wrap">
                                 <AttachmentCard
-                                  artifact={diffArt}
+                                  artifact={attachment}
                                   onPreview={(art) => setPreviewArtifact(art)}
                                   onDownload={(art) =>
                                     void handleDownloadArtifact(art)

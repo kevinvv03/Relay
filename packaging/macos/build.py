@@ -58,10 +58,13 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     )
     notices = resources / "Notices"
     notices.mkdir()
-    for module in ("react", "react-dom", "lucide-react"):
+    for module in ("react", "react-dom", "lucide-react", "pptxgenjs"):
         shutil.copy2(
             desktop / "node_modules" / module / "LICENSE", notices / f"{module}.txt"
         )
+    shutil.copy2(
+        desktop / "node_modules/jszip/LICENSE.markdown", notices / "jszip.txt"
+    )
     scheduler = (desktop / "node_modules/react-dom").resolve().parent / "scheduler"
     shutil.copy2(scheduler / "LICENSE", notices / "scheduler.txt")
     app = resources / "app"

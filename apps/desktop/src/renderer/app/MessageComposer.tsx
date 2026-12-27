@@ -1,5 +1,5 @@
 import { SendButton } from "./SendButton";
-import { parseMentions, teamDelivery } from "../../relayd/mentions";
+import { parseMentions, presentationRequest, teamDelivery } from "../../relayd/mentions";
 import { useDraft } from "./drafts";
 import { useEffect, useRef, useState } from "react";
 import { AtSign, FileText, ImagePlus, Paperclip, Smile, Square, X } from "lucide-react";
@@ -23,6 +23,20 @@ export interface AttachedSnippet {
   name: string;
   size: number;
   content: string;
+}
+
+export function teamCommandDraft(input: string, command: string, members: GroupMember[]) {
+  const body = input.trimStart().replace(/^\/(?:讨论|分工|ppt)(?:\s+|$)/iu, "");
+  if (command !== "/PPT" || body.startsWith("@")) {
+    return { next: command + " " + body, range: null };
+  }
+  // Keep /PPT explicit. Only prefill a named member or a configured Leader.
+  const target = teamDelivery("/分工 " + body, members).targets[0];
+  if (target && (target.role === "leader" || parseMentions(body, members)[0] === target)) {
+    return { next: "/PPT @" + target.displayName + " " + body, range: null };
+  }
+  const prefix = "/PPT @";
+  return { next: prefix + body, range: {start: prefix.length - 1, end: prefix.length, query: ""} };
 }
 
 export function MessageComposer({
@@ -189,7 +203,18 @@ export function MessageComposer({
 
   const recipients = mode === "chat" ? parseMentions(input, members) : [];
   const team = mode === "team" ? teamDelivery(input, members) : null;
-  const orphan = input.trim() === "@" || Boolean(team &&
+  const presentation = team && presentationRequest(input, members);
+  const switchCommand = (command: string) => {
+    const {next, range} = teamCommandDraft(input, command, members);
+    onInputChange(next);
+    setMentionRange(range);
+    setMentionIdx(0);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      if (range) textareaRef.current?.setSelectionRange(range.end, range.end);
+    });
+  };
+  const orphan = Boolean(presentation ? presentation.error : team?.error) || input.trim() === "@" || Boolean(team &&
     (input.trim() === "/讨论" || input.trim() === "/分工" || (team.discussion && !team.targets.length)));
   const hasContent = !orphan && Boolean(input.trim() || attachments.length > 0 || images.length > 0);
 
@@ -323,15 +348,17 @@ export function MessageComposer({
 
           {team && (
             <div className="delivery-hint" role="status">
-              <span>{team.discussion ? team.targets.length
+              <span>{presentation ? presentation.error || "PPT · @" + presentation.leader?.displayName + " 分工复核，最多返修两次"
+                : team.discussion ? team.targets.length
                 ? "逐一发言 · " + team.targets.map(m => "@" + m.displayName).join("、")
                 : "未找到受邀成员，请检查 @ 名称"
-                : "负责人分工并汇总"}</span>
-              <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => {
-                const body = input.trimStart().replace(/^\/(?:讨论|分工)(?:\s+|$)/u, "");
-                onInputChange((team.discussion ? "/分工 " : "/讨论 ") + body);
-                textareaRef.current?.focus();
-              }}>{team.discussion ? "改为分工" : "逐一发言"}</button>
+                : team.error || ("@" + team.targets[0].displayName + " 分工并逐项复核，最多返修两次")}</span>
+              <button type="button" onMouseDown={e => e.preventDefault()}
+                onClick={() => switchCommand(team.discussion || presentation ? "/分工" : "/讨论")}>
+                {team.discussion || presentation ? "改为分工" : "逐一发言"}
+              </button>
+              {!presentation && <button type="button" onMouseDown={e => e.preventDefault()}
+                onClick={() => switchCommand("/PPT")}>制作 PPT</button>}
             </div>
           )}
           {mode === "chat" && hasContent && (

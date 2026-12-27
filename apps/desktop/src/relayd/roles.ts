@@ -93,6 +93,15 @@ export const BUILTIN_ROLES: BuiltinRoleDef[] = [
     defaultPrompt:
       "你是 Relay 协作群中的【通用成员】。请基于当前提供的事实和用户要求清晰回答问题或提供分析建议，默认只读，不修改项目文件。",
   },
+  {
+    id: "leader",
+    name: "Leader",
+    description: "根据成员能力和权限分工，处理拒领与重派，逐项复核后汇总交付。",
+    accessMode: "read_only",
+    structuredVerdict: false,
+    defaultPrompt:
+      "你是 Relay 协作群中的【Leader】。担任负责人时，先对照用户原始要求，根据成员职责、工具和权限拆分任务，逐项指定其他成员和可验证的验收标准。收到拒领时，根据拒领原因改派给能完成任务且未拒领过该任务的成员。逐项核对成果和证据，发现问题请原交付者修正，全部复核通过后再汇总交付。无法完成时说明阻塞原因。其他成员负责时，只完成本轮指派给你的工作。全程只读，不修改文件。",
+  },
 ];
 
 export const BUILTIN_ROLE_MAP = new Map(BUILTIN_ROLES.map((r) => [r.id, r]));

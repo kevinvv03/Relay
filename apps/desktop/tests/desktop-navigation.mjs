@@ -115,6 +115,7 @@ try {
       kind:"openai_compat", name:"Local sample", endpoint:"http://127.0.0.1:9/v1", model:"example",
     });
     await window.relay.configureRole({id:"developer",promptMode:"override",promptText:"Global override"});
+    await window.relay.configureRole({id:"leader",promptMode:"append",promptText:"Check each deliverable"});
     return agent.id;
   });
   await tab("角色与提示词").click();
@@ -133,8 +134,15 @@ try {
   await see("Inspector");
   await escape();
   await button("配置成员 1 提示词").click();
-  const preview = page.locator(".member-prompt-box pre");
-  await page.locator(".member-prompt-box summary").click();
+  const promptDetails = page.locator(".member-prompt-box details");
+  const roleDetails = promptDetails.filter({has:page.locator("summary").filter({hasText:"预览生效提示词"})});
+  const leaderDetails = promptDetails.filter({has:page.locator("summary").filter({hasText:"临时负责时附加"})});
+  await leaderDetails.locator("summary").click();
+  const leaderRules = await leaderDetails.locator("pre").innerText();
+  assert.ok(leaderRules.includes("Check each deliverable"));
+  assert.ok(!leaderRules.includes("Global override"));
+  const preview = roleDetails.locator("pre");
+  await roleDetails.locator("summary").click();
   assert.equal(await preview.innerText(),"Global override");
   await button("使用原始默认").click();
   assert.ok(!(await preview.innerText()).includes("Global override"));
@@ -142,6 +150,7 @@ try {
   await label("成员 1 群聊提示词").fill("Team note");
   assert.ok((await preview.innerText()).includes("Team note"));
   assert.ok(!(await preview.innerText()).includes("Global override"));
+  assert.equal(await leaderDetails.locator("pre").innerText(),leaderRules);
   await button("跟随角色").click();
   await label("成员 3 角色").selectOption({label:"Inspector"});
   const roleId = await label("成员 3 角色").inputValue();
