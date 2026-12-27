@@ -53,9 +53,14 @@ const modes = {chat:"对话",review_once:"仅审查",repair_review:"修复与复
 const states = {running:"执行中",paused:"已暂停",awaiting_accept:"待验收",accepted:"已验收",failed:"失败",stopped:"已终止"};
 type TabKey = "remote" | "chat" | "settings";
 
-export default function App() {
+export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void}={}) {
   const dark = useColorScheme() === "dark";
-  const styles = useMemo(()=>createStyles(dark),[dark]);
+  const styles = useMemo(()=>{
+    const base = createStyles(dark);
+    if (!onDisconnect) return base;
+    return {...base,header:{...base.header,display:"none" as const},
+      tabBar:{...base.tabBar,display:"none" as const}};
+  },[dark,onDisconnect]);
   const accent = dark ? "#B5A8FF" : "#5943CE";
   const muted = dark ? "#ABAAB6" : "#686875";
   const [tab, setTab] = useState<TabKey>("remote");
@@ -135,6 +140,8 @@ export default function App() {
     })();
   }, []);
 
+  useEffect(()=>{ if (onDisconnect) setTab("remote"); },[onDisconnect]);
+
   const handleUnpair = useCallback(
     async (reason?: string) => {
       groupRequest.current++;
@@ -145,9 +152,10 @@ export default function App() {
       setActiveGroup(null);
       setRemoteMessages([]);
       setActiveRun(null);
-      notify(reason || "已断开桌面端连接");
+      if (onDisconnect) onDisconnect(reason);
+      else notify(reason || "已断开桌面端连接");
     },
-    [notify],
+    [notify,onDisconnect],
   );
 
   const refreshGroups = useCallback(async () => {
@@ -210,6 +218,13 @@ export default function App() {
       void refreshGroups();
     }
   }, [host, tab, refreshGroups]);
+
+  useEffect(() => {
+    // With no active conversation there is no chat poll to notice revocation.
+    if (!onDisconnect || !host || activeGroup) return;
+    const id = setInterval(() => void refreshGroups(), 5000);
+    return () => clearInterval(id);
+  }, [onDisconnect,host,activeGroup,refreshGroups]);
 
   useEffect(() => {
     if (!host || !activeGroup || tab !== "remote") return;
@@ -453,9 +468,20 @@ export default function App() {
     }
   };
 
+  if (onDisconnect && (tab!=="remote" || !host)) {
+    return <SafeAreaView style={styles.container}><ActivityIndicator color={accent}/></SafeAreaView>;
+  }
+
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar style={dark ? "light":"dark"} />
+      {onDisconnect && <View style={styles.webHeader}>
+        <Text style={styles.brand}>Relay</Text>
+        <Text style={[styles.hint,styles.flex]}>{host?.tunnel ? "加密连接" : "局域网 · 仅限本页"}</Text>
+        <Pressable accessibilityRole="button" style={styles.smallBtn} onPress={()=>onDisconnect()}>
+          <Text style={styles.smallBtnText}>断开</Text>
+        </Pressable>
+      </View>}
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -994,6 +1020,8 @@ const createStyles = (dark:boolean) => StyleSheet.create({
     paddingTop: Platform.OS === "android" ? (RNStatusBar.currentHeight ?? 24) : 0,
   },
   flex: { flex: 1 },
+  webHeader:{flexDirection:"row",gap:10,paddingHorizontal:14,paddingVertical:8,alignItems:"center",
+    borderBottomWidth:1,borderBottomColor:dark?"#303039":"#EAEAEF"},
   header: {
     flexDirection: "row",
     alignItems: "center",
