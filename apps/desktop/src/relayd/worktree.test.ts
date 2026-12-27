@@ -72,7 +72,9 @@ it("keeps prior blockers open until a reviewer supplies evidence and never reuse
   expect(one[0].closed).toBeUndefined();
 });
 
-it.each(["无","已解决","待补充"," N/A. ","OK","???","TODO","verified","本版文件位置、核对结果或撤回原因","\u200b\u200b\u200b\u200b"])(
+it.each(["无","已解决","待补充"," N/A. ","OK","???","TODO","verified","本版文件位置、核对结果或撤回原因","\u200b\u200b\u200b\u200b",
+  "PASS","DONE","failed","waived","通过！！","免测！！","已完成。","断言失败","a...","𠮷！！！"," Ｐ．Ａ \u200bＳＳ！","d.o.n.e.",
+  "\u3164".repeat(4),"PASS\u3164","x\u1160!!","™!!!","PASS™","PⒶSS"])(
   "keeps a blocker open on placeholder evidence %j", evidence => {
     const resolution = [{id:"B1", evidence}];
     expect(resolvedAll(["open"], resolution)).toBe(false);
@@ -80,3 +82,14 @@ it.each(["无","已解决","待补充"," N/A. ","OK","???","TODO","verified","�
     expect(reconcileFindings(open,"v2","r",[],resolution)).toEqual(open);
   },
 );
+
+it.each(["a.c:1","x:12","3/3 PASS","Ａ．Ｃ：１","𠮷.ts:3","入口已值守"])("closes the original blocker with terse evidence %j after a failed attempt", evidence => {
+  const open = reconcileFindings([], "v1", "r", ["open"], []);
+  const pending = reconcileFindings(open, "v2", "r", [], [{id:"B1", evidence:"PASS"}]);
+  expect(pending).toEqual(open);
+  const resolution = [{id:"B1", evidence}];
+  expect(resolvedAll(["open"], resolution)).toBe(true);
+  expect(reconcileFindings(pending, "v3", "r", [], resolution)).toEqual([
+    {...open[0], closed:{version:"v3", reviewer:"r", evidence}},
+  ]);
+});

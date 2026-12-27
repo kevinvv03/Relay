@@ -29,6 +29,18 @@ it("validates and orders plain and fenced responses against the authorized snaps
   expect(parsePosition(JSON.stringify({version:"abc",items:review}),"developer",state)).toBeNull();
 });
 
+it("rechecks a saved exchange before asking for confirmation or acting on an agreement", () => {
+  for (const bad of [{plan:"DONE"}, {evidence:"PASS\u3164"}]) {
+    const developer = [{...dev[0],...bad},dev[1]];
+    expect(nextPosition({...state,exchanges:[{developer}]}).kind).toBe("pause");
+    expect(nextPosition({...state,exchanges:[{developer,reviewer:review}]}).kind).toBe("pause");
+  }
+  for (const i of [0,1]) {
+    const reviewer = review.map((v,j) => i === j ? {...v,evidence:"PASS"} : v);
+    expect(nextPosition({...state,exchanges:[{developer:dev,reviewer}]}).kind).toBe("pause");
+  }
+});
+
 it.each([
   ["stale",{version:"old",items:dev}],
   ["missing",{version:"abc",items:[dev[0]]}],

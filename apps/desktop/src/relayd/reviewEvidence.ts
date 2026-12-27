@@ -90,16 +90,22 @@ export function assertVersion(dir: string, expected: ReviewSnapshot) {
     throw new Error("工作区版本已变化，请交还重审");
 }
 
-// Disallow placeholders, including with punctuation, spacing and invisible
-// characters. A substantive statement is still a claim, not a verified test.
+function placeholder(words: string) {
+  return /^(?:同意|不同意|无|无证据|同上|待定|暂无|待补充|已解决|已修复|已验证|验证通过|没有问题|不适用)$/u.test(words) ||
+    /^(?:已?(?:完成|通过|免测)|失败|断言失败|测试通过|测试失败)$/u.test(words) ||
+    /^(?:具体依据|具体处理方式和验证方法|本版文件位置核对结果或撤回原因)$/u.test(words) ||
+    /^(?:yes|no|ok|na|none|todo|tbd|null|unknown|fixed|resolved|verified|pass(?:ed)?|fail(?:ed)?|waived|done|approved)$/iu.test(words);
+}
+
+// Count visible letters and numbers before compatibility normalization. A
+// symbol such as ™ expands to letters, and some invisible fillers are letters.
 export function hasReviewEvidence(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 2000) return false;
-  const plain = value.normalize("NFKC").replace(/[\s\p{Cf}]/gu, "");
-  const words = plain.replace(/[\p{P}\p{S}]/gu, "");
-  return plain.length >= 4 && /[\p{L}\p{N}]/u.test(words) &&
-    !/^(?:同意|不同意|无|无证据|同上|待定|暂无|待补充|已解决|已修复|已验证|验证通过|测试通过|没有问题|不适用)$/u.test(words) &&
-    !/^(?:具体依据|具体处理方式和验证方法|本版文件位置核对结果或撤回原因)$/u.test(words) &&
-    !/^(?:yes|no|ok|na|none|todo|tbd|null|unknown|fixed|resolved|verified|passed|approved)$/iu.test(words);
+  const visible = value.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "");
+  const plain = visible.normalize("NFKC").replace(/\s/gu, "");
+  const original = visible.replace(/[^\p{L}\p{N}]/gu, "");
+  return plain.length >= 4 && Array.from(original).length >= 2 &&
+    !placeholder(original.normalize("NFKC")) && !placeholder(plain.replace(/[^\p{L}\p{N}]/gu, ""));
 }
 
 export function resolvedAll(previous: string[], resolved: unknown, ids?:string[]) {
