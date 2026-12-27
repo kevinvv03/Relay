@@ -31,6 +31,7 @@ const allowed = new Set([
   "agent.test",
   "agent.startCodexDaemon",
   "agent.bindAntigravitySession",
+  "agent.prepareAntigravity",
   "role.list",
   "role.configure",
   "role.reset",
@@ -53,6 +54,9 @@ const allowed = new Set([
   "chat.accept",
   "chat.preview",
   "chat.reviewControl",
+  "conversation.preview",
+  "conversation.change",
+  "conversation.archived",
   "direct.list",
   "direct.create",
   "direct.update",
@@ -67,6 +71,7 @@ const allowed = new Set([
   "remote.start",
   "remote.stop",
   "remote.createPairCode",
+  "remote.cancelPairCode",
   "remote.listDevices",
   "remote.revokeDevice",
 ]);
@@ -133,24 +138,6 @@ function connect() {
         ).join(","),
         ...(process.env.CODEX_HOME
           ? { CODEX_HOME: process.env.CODEX_HOME }
-          : {}),
-        ...(process.env.ANTIGRAVITY_LS_ADDRESS
-          ? { ANTIGRAVITY_LS_ADDRESS: process.env.ANTIGRAVITY_LS_ADDRESS }
-          : {}),
-        ...(process.env.ANTIGRAVITY_CSRF_TOKEN
-          ? { ANTIGRAVITY_CSRF_TOKEN: process.env.ANTIGRAVITY_CSRF_TOKEN }
-          : {}),
-        ...(process.env.ANTIGRAVITY_AGENTAPI_EXE
-          ? { ANTIGRAVITY_AGENTAPI_EXE: process.env.ANTIGRAVITY_AGENTAPI_EXE }
-          : {}),
-        ...(process.env.ANTIGRAVITY_APP_DATA_DIR
-          ? { ANTIGRAVITY_APP_DATA_DIR: process.env.ANTIGRAVITY_APP_DATA_DIR }
-          : {}),
-        ...(process.env.ANTIGRAVITY_LS_VERSION
-          ? { ANTIGRAVITY_LS_VERSION: process.env.ANTIGRAVITY_LS_VERSION }
-          : {}),
-        ...(process.env.ANTIGRAVITY_PROJECT_ID
-          ? { ANTIGRAVITY_PROJECT_ID: process.env.ANTIGRAVITY_PROJECT_ID }
           : {}),
       },
     },
@@ -265,7 +252,7 @@ function connect() {
     ) {
       throw new Error("Request denied");
     }
-    if (method.startsWith("review.")) {
+    if (method.startsWith("review.") || method === "agent.prepareAntigravity") {
       return callBackend(method, {...(params as object), _reviewKey:reviewKey});
     }
     if (method === "system.openLogsDir") {
@@ -371,7 +358,12 @@ function connect() {
           raw._secret = secret;
         }
       }
-      return callBackend(method, raw, 30000);
+      // Explicit host response checks include startup and up to 60 s of inference.
+      const checkingReply = method === "agent.test" && raw.verifyResponse === true;
+      return callBackend(method, raw, checkingReply ? 80_000 : 30_000);
+    }
+    if (method.startsWith("conversation.")) {
+      return callBackend(method, {...(params as object), _reviewKey:reviewKey}, 120000);
     }
     if (method === "direct.send" || method === "direct.regenerate") {
       const raw =

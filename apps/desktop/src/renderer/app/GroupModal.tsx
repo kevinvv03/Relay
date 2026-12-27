@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { buildExecutionPrompt, resolvePrompt } from "../../relayd/rolePrompt";
+import { useEffect, useState } from "react";
 import { FolderOpen, Plus, Settings2, SlidersHorizontal, Trash2 } from "lucide-react";
 import {
   roleLabels,
@@ -11,10 +12,10 @@ import {
 } from "./model";
 
 const sessionPromptModeLabels: Record<"" | PromptMode, string> = {
-  "": "继承全局",
-  default: "默认系统提示词",
-  append: "增量补充",
-  override: "覆盖提示词",
+  "": "跟随角色",
+  default: "使用原始默认",
+  append: "追加群规则",
+  override: "本群替换",
 };
 
 export function GroupEditor({
@@ -83,6 +84,10 @@ export function GroupEditor({
           },
         ],
   );
+  useEffect(() => {
+    if (defaultAgentId) setMembers(prev => prev.map(m =>
+      m.agentId ? m : { ...m, agentId: defaultAgentId }));
+  }, [defaultAgentId]);
   const [error, setError] = useState("");
 
   const updateMember = (idx: number, patch: Partial<GroupMemberDraft>) => {
@@ -245,6 +250,10 @@ export function GroupEditor({
           <span />
         </div>
         {members.map((m, idx) => {
+          const role = roles?.find(r => r.id === m.role);
+          const effectivePrompt = role && m.promptMode
+            ? resolvePrompt(role.defaultPrompt || role.effectivePrompt, m.promptMode, m.promptText || "")
+            : role?.effectivePrompt;
           const hasOverride = Boolean(m.promptMode);
           const isOpen = openPromptIdx === idx;
           return (
@@ -315,7 +324,7 @@ export function GroupEditor({
                   onClick={() => setOpenPromptIdx(isOpen ? null : idx)}
                 >
                   <SlidersHorizontal size={13} />
-                  {hasOverride ? "已自定义" : "全局"}
+                  {sessionPromptModeLabels[m.promptMode || ""]}
                 </button>
                 <button
                   type="button"
@@ -364,6 +373,12 @@ export function GroupEditor({
                       }
                     />
                   )}
+                  {role && effectivePrompt && <details>
+                    <summary>预览生效提示词 · {m.promptMode === "override" ? "仅本群" :
+                      !m.promptMode ? "包含角色的全局配置" :
+                      role.source === "custom" ? "基于自定义角色" : "基于原始默认，不使用全局修改"}</summary>
+                    <pre>{buildExecutionPrompt({ ...role, effectivePrompt })}</pre>
+                  </details>}
                   {agents.find((a) => a.id === m.agentId)?.kind ===
                     "antigravity_desktop" && (
                     <label>

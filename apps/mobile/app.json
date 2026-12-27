@@ -4,6 +4,7 @@
     "slug": "relay-mobile",
     "version": "0.4.0",
     "orientation": "portrait",
+    "icon": "./assets/relay-icon.png",
     "userInterfaceStyle": "automatic",
     "scheme": "relay",
     "plugins": [
@@ -29,7 +30,8 @@
       "versionCode": 40400,
       "package": "com.kevinvv03.relay.mobile",
       "adaptiveIcon": {
-        "backgroundColor": "#7057F5"
+        "foregroundImage": "./assets/relay-icon.png",
+        "backgroundColor": "#FFFFFF"
       },
       "usesCleartextTraffic": false
     },

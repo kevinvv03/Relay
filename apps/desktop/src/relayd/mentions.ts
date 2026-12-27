@@ -1,0 +1,61 @@
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function authoredText(content: string) {
+  let fence = "";
+  return content.split(/\r?\n/).filter(line => {
+    if (/^\s*>/.test(line)) return false;
+    const marker = line.match(/^\s*(\x60{3,}|~{3,})/)?.[1];
+    if (marker && !fence) fence = marker;
+    else if (marker?.startsWith(fence) && line.trim() === marker) fence = "";
+    else return !fence;
+    return false;
+  }).join("\n").replace(/\x60[^\x60\n]*\x60/g, " ");
+}
+
+// Resolve once on the authored body so that quoted text, pasted code and
+// attachments never decide who receives an invitation.
+export function teamDelivery<T extends {id?: unknown; displayName?: unknown}>(body: string, members: T[]) {
+  const text = authoredText(body).trim();
+  const invited = parseMentions(body, members);
+  const explicit = /^\/讨论(?:\s|$)/u.test(text);
+  const question = text.replace(/^(?:@[^\s，,。:：]+[\s，,。:：]+)+/u, "");
+  const collective = /^(?:请|麻烦)?(?:你们|大家|各位|所有人|全体成员|每个人)[，,\s]*(?:请|都|分别|各自|各|轮流|来|一起|也|先|可以)*\s*(?:谈谈|聊聊|说说|分享|发表|怎么看|怎么想|给出|讲讲|评价|讨论一下|觉得|有何|有什么)/u;
+  const opinions = /(?:看法|见解|观点|意见|建议|想法|怎么[看想]|觉得|利弊|感受|优缺点)/u;
+  const english = /^(?:can |could |would )?(?:each of you|everyone|you all|all of you)[, ]+(?:please )?(?:share|give|tell|weigh in|comment)\b/i;
+  const discussion = explicit || (collective.test(question) && opinions.test(question)) || english.test(question);
+  if (!discussion) return { discussion: false, targets: invited };
+  // An unresolved addressee must not accidentally broaden the audience.
+  const unknown = !invited.length && /(?:^|\s)@\S/u.test(text);
+  return { discussion: true, targets: invited.length || unknown ? invited : members };
+}
+
+export function parseMentions<T extends {id?: unknown; displayName?: unknown}>(content: string, members: T[]): T[] {
+  content = authoredText(content);
+  const positions = new Map<T, number>();
+  const ordered = [...members].sort(
+    (a, b) => String(b.displayName ?? "").length - String(a.displayName ?? "").length,
+  );
+  const matched: T[] = [];
+  const seen = new Set<string>();
+  const occupied: Array<[number, number]> = [];
+  for (const member of ordered) {
+    const name = String(member.displayName ?? "");
+    if (!name) continue;
+    const re = new RegExp(`(?<!\\S)@${escapeRegExp(name)}(?=\\s|$|[，。,.!！?？:：;；])`, "g");
+    for (const m of content.matchAll(re)) {
+      const start = m.index ?? 0;
+      const end = start + m[0].length;
+      if (occupied.some(([s, e]) => !(end <= s || start >= e))) continue;
+      occupied.push([start, end]);
+      const id = String(member.id ?? "");
+      if (!seen.has(id)) {
+        seen.add(id);
+        positions.set(member, start);
+        matched.push(member);
+      }
+    }
+  }
+  return matched.sort((a, b) => positions.get(a)! - positions.get(b)!);
+}

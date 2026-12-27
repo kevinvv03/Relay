@@ -1,5 +1,8 @@
+import { SendButton } from "./SendButton";
+import { parseMentions, teamDelivery } from "../../relayd/mentions";
+import { useDraft } from "./drafts";
 import { useEffect, useRef, useState } from "react";
-import { AtSign, FileText, ImagePlus, Paperclip, Send, Smile, Square, X } from "lucide-react";
+import { AtSign, FileText, ImagePlus, Paperclip, Smile, Square, X } from "lucide-react";
 import { applyMention, findMentionQuery, type MentionRange } from "./chatUtils";
 import { CollaborationModeSelector, MODE_OPTIONS } from "./CollaborationModeSelector";
 import {
@@ -7,8 +10,11 @@ import {
   processImageFile,
   type ImageAttachment,
 } from "./imageAttachments";
+import { memberLabel } from "./memberLabel";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
 import { roleLabels, type ChatMode, type GroupMember } from "./model";
+
+import { useDismiss } from "./useDismiss";
 
 const QUICK_EMOJIS = ["👍", "❤️", "🎉", "👀", "🚀", "✅", "🤔", "🙏", "💡", "🛠️"];
 const MAX_IMAGES = 4;
@@ -20,6 +26,7 @@ export interface AttachedSnippet {
 }
 
 export function MessageComposer({
+  groupId,
   members,
   input,
   onInputChange,
@@ -34,6 +41,7 @@ export function MessageComposer({
   onNotify,
   textareaRef,
 }: {
+  groupId: string;
   members: GroupMember[];
   input: string;
   onInputChange: (val: string) => void;
@@ -43,7 +51,7 @@ export function MessageComposer({
   isRunning: boolean;
   replyTarget: { id: string; sender: string; snippet: string } | null;
   onClearReply: () => void;
-  onSend: (attachments: AttachedSnippet[], images: ImageAttachment[]) => Promise<void | boolean>;
+  onSend: (attachments: AttachedSnippet[], images: ImageAttachment[], native?: {desktopThread: string; desktopMember: string}) => Promise<void | boolean>;
   onStop: () => void;
   onNotify: (msg: string) => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -51,13 +59,15 @@ export function MessageComposer({
   const [mentionRange, setMentionRange] = useState<MentionRange | null>(null);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [showEmoji, setShowEmoji] = useState(false);
-  const [attachments, setAttachments] = useState<AttachedSnippet[]>([]);
-  const [images, setImages] = useState<ImageAttachment[]>([]);
+  const { draft, snapshot: { images, attachments } } = useDraft(`group:${groupId}`);
+  const setAttachments = draft.setter("attachments");
+  const setImages = draft.setter("images");
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const emojiRef = useRef<HTMLDivElement>(null);
 
+  useDismiss(showEmoji, () => setShowEmoji(false));
   const mentionCandidates = mentionRange
     ? members.filter((m) => {
         const q = mentionRange.query.trim().toLowerCase();
@@ -123,7 +133,7 @@ export function MessageComposer({
   const triggerMentionButton = () => {
     const el = textareaRef.current;
     const needsSpace = input.length > 0 && !/\s$/.test(input);
-    const next = `${input}${needsSpace ? " " : ""}@`;
+    const next = input.endsWith("@") ? input : `${input}${needsSpace ? " " : ""}@`;
     onInputChange(next);
     const caret = next.length;
     setMentionRange({ start: caret - 1, end: caret, query: "" });
@@ -177,19 +187,27 @@ export function MessageComposer({
     }
   };
 
-  const hasContent = Boolean(input.trim() || attachments.length > 0 || images.length > 0);
+  const recipients = mode === "chat" ? parseMentions(input, members) : [];
+  const team = mode === "team" ? teamDelivery(input, members) : null;
+  const orphan = input.trim() === "@" || Boolean(team &&
+    (input.trim() === "/讨论" || input.trim() === "/分工" || (team.discussion && !team.targets.length)));
+  const hasContent = !orphan && Boolean(input.trim() || attachments.length > 0 || images.length > 0);
 
-  const submit = async () => {
+  const desktop = mode === "chat" && !replyTarget && !images.length && !attachments.length
+    ? members.find(m => m.agentKind === "codex_desktop" && m.sessionId && input.trimStart().startsWith("@" + m.displayName + " "))
+    : undefined;
+  const submit = async (viaDesktop = false) => {
     if (!hasContent || sending || isRunning) return;
     const currentAttachments = attachments;
     const currentImages = images;
     setShowEmoji(false);
     setMentionRange(null);
-    const ok = await onSend(currentAttachments, currentImages);
-    if (ok !== false) {
-      setAttachments([]);
-      setImages([]);
-    }
+    if (viaDesktop && desktop?.sessionId && !window.confirm(
+      "发送到 @" + desktop.displayName + " 的 Codex 原会话？本条沿用桌面的模型、工具与权限，可能修改项目。Relay 的角色只读限制不适用，回复不计入审查。"
+    )) return;
+    return viaDesktop && desktop?.sessionId
+      ? await onSend(currentAttachments, currentImages, {desktopMember: desktop.id, desktopThread: desktop.sessionId})
+      : await onSend(currentAttachments, currentImages);
   };
 
   return (
@@ -227,7 +245,7 @@ export function MessageComposer({
                 />
                 <div className="mention-meta">
                   <b>{m.displayName}</b>
-                  <small>{m.roleName || roleLabels[m.role] || m.role}</small>
+                  <small>{memberLabel(m)}</small>
                 </div>
               </button>
             ))}
@@ -303,6 +321,26 @@ export function MessageComposer({
             </div>
           )}
 
+          {team && (
+            <div className="delivery-hint" role="status">
+              <span>{team.discussion ? team.targets.length
+                ? "逐一发言 · " + team.targets.map(m => "@" + m.displayName).join("、")
+                : "未找到受邀成员，请检查 @ 名称"
+                : "负责人分工并汇总"}</span>
+              <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => {
+                const body = input.trimStart().replace(/^\/(?:讨论|分工)(?:\s+|$)/u, "");
+                onInputChange((team.discussion ? "/分工 " : "/讨论 ") + body);
+                textareaRef.current?.focus();
+              }}>{team.discussion ? "改为分工" : "逐一发言"}</button>
+            </div>
+          )}
+          {mode === "chat" && hasContent && (
+            <div className="delivery-hint" role="status">
+              {recipients.length ? "将通知 " + recipients.map(m => "@" + m.displayName).join("、") :
+                <>仅留言，不会触发回复 <button type="button" onMouseDown={e => e.preventDefault()}
+                  onClick={triggerMentionButton}>选择成员</button></>}
+            </div>
+          )}
           <textarea
             ref={textareaRef}
             rows={2}
@@ -326,7 +364,7 @@ export function MessageComposer({
                 updateMentionFromEl(e.currentTarget);
               }
             }}
-            onBlur={() => setTimeout(() => setMentionRange(null), 120)}
+            onBlur={() => setMentionRange(null)}
             onKeyDown={(e) => {
               if (
                 mentionRange &&
@@ -416,6 +454,7 @@ export function MessageComposer({
                 className="composer-tool-btn"
                 title="提及成员 (@)"
                 aria-label="提及成员"
+                onMouseDown={e => e.preventDefault()}
                 onClick={triggerMentionButton}
               >
                 <AtSign size={17} />
@@ -454,26 +493,27 @@ export function MessageComposer({
             </div>
 
             <div className="composer-tools-right">
+              {desktop && !isRunning && (
+                <button type="button" disabled={sending} className="composer-native-send"
+                  title="使用 Codex 桌面的模型和权限发送本条消息"
+                  onClick={() => void submit(true)}>发到原会话</button>
+              )}
               {isRunning && (
                 <button
                   type="button"
                   className="stop-btn"
-                  aria-label="停止执行"
-                  title="停止当前执行"
+                  aria-label="停止任务"
+                  title="停止任务，冻结后续交接"
                   onClick={onStop}
                 >
                   <Square size={13} />
                 </button>
               )}
-              <button
-                type="button"
-                className="send-btn"
-                aria-label="发送消息"
-                disabled={!hasContent || sending || isRunning}
-                onClick={() => void submit()}
-              >
-                <Send size={15} />
-              </button>
+              <SendButton
+                reason={isRunning ? "等待任务结束" : sending ? "正在发送" :
+                  orphan ? "请选择成员" : !hasContent ? "请输入消息或添加附件" : ""}
+                onSend={() => void submit()}
+              />
             </div>
           </div>
         </div>

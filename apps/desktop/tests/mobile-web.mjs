@@ -11,7 +11,7 @@ assert(process.argv[2], "Pass the Expo web export directory");
 const root = resolve(process.argv[2]);
 const origin = "https://mobile.test";
 const browser = await chromium.launch({channel:"chrome", headless:true});
-const types = {".ttf":"font/ttf",".js":"text/javascript",".html":"text/html; charset=utf-8",".css":"text/css"};
+const types = {".png":"image/png",".ttf":"font/ttf",".js":"text/javascript",".html":"text/html; charset=utf-8",".css":"text/css"};
 try {
   for (const width of [360,390]) {
     const page = await browser.newPage({ viewport:{width,height:780}, isMobile:true, hasTouch:true,
@@ -54,6 +54,8 @@ try {
       await page.getByText(label,{exact:true}).first().waitFor();
       assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), label);
     };
+    await visible("今天想做什么？");
+    await page.getByRole("button",{name:"连接电脑"}).click();
     await visible("连接桌面端");
     assert.equal(await page.getByRole("tab",{name:"局域网"}).count(),0);
     await page.getByLabel("配对链接").fill(uri);
@@ -78,14 +80,39 @@ try {
       assert.equal(await page.getByText("验收通过",{exact:true}).count(),status === "passed" ? 1 : 0);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), label);
     }
-    await page.getByRole("tab",{name:"私聊"}).click();
+    await page.getByRole("tab",{name:"模型对话"}).click();
     await visible("与模型直接对话");
     await page.getByRole("tab",{name:"设置"}).click();
     await visible("连接与密钥");
     assert.equal(await page.getByLabel("API 密钥").getAttribute("type"),"password");
+    // A browser invitation opens a remote-only session on the trusted HTTPS
+    // client. Visiting a link alone must not open a connection.
+    testStatus=undefined;
+    const openInvite=async value=>{
+      await page.goto("about:blank");
+      await page.goto(origin+"/#relay-cloud="+encodeURIComponent(value));
+      await visible("Relay 远程控制");
+      assert.ok(page.url()===origin+"/","Remove all invitation data before confirmation");
+    };
+    const before=attempts;
+    await openInvite(uri.replace("wss://","ws://").replace("wss%3A","ws%3A"));
+    await visible("此页面没有有效的配对信息");
+    await openInvite(uri);
+    await page.getByText(/relay\.test/).first().waitFor();
+    assert.equal(attempts,before);
+    await connect.click();
+    await visible("加密连接");
+    await visible("Alpha");
+    assert.equal(attempts,before+1);
+    assert.equal(await page.getByRole("tab").count(),0);
+    await page.getByRole("button",{name:"断开"}).click();
+    await visible("已断开连接");
+    assert.ok(await page.evaluate(()=>!localStorage.length && !sessionStorage.length));
     assert.deepEqual(errors,[]);
     await page.close();
   }
+  const {checkDirectChat} = await import("./mobile-direct.mjs");
+  await checkDirectChat(browser, root);
 } finally {
   await browser.close();
 }

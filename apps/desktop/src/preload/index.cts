@@ -25,9 +25,11 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "agent.save", params),
   removeAgent: (id: string) =>
     ipcRenderer.invoke("relay", "agent.remove", { id }),
-  testAgent: (id: string) => ipcRenderer.invoke("relay", "agent.test", { id }),
+  testAgent: (id: string) => ipcRenderer.invoke("relay", "agent.test", { id, verifyResponse: true }),
   startCodexDaemon: () =>
     ipcRenderer.invoke("relay", "agent.startCodexDaemon", {}),
+  prepareAntigravity: (workspacePath: string, checkOnly = false) =>
+    ipcRenderer.invoke("relay", "agent.prepareAntigravity", { workspacePath, checkOnly }),
   bindAntigravitySession: (conversationId: string, workspacePath: string) =>
     ipcRenderer.invoke("relay", "agent.bindAntigravitySession", {
       conversationId,
@@ -73,6 +75,9 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "chat.accept", { runId, version }),
   chatPreview: (groupId: string) => ipcRenderer.invoke("relay", "chat.preview", {groupId}),
   chatReviewControl: (params: unknown) => ipcRenderer.invoke("relay","chat.reviewControl",params),
+  archivedConversations: () => ipcRenderer.invoke("relay", "conversation.archived", {}),
+  conversationPreview: (params: object) => ipcRenderer.invoke("relay", "conversation.preview", params),
+  changeConversation: (params: object) => ipcRenderer.invoke("relay", "conversation.change", params),
   listDirectThreads: () => ipcRenderer.invoke("relay", "direct.list", {}),
   createDirectThread: (params: unknown) =>
     ipcRenderer.invoke("relay", "direct.create", params),
@@ -96,8 +101,10 @@ contextBridge.exposeInMainWorld("relay", {
   remoteStart: (params: unknown) =>
     ipcRenderer.invoke("relay", "remote.start", params),
   remoteStop: () => ipcRenderer.invoke("relay", "remote.stop", {}),
-  remoteCreatePairCode: () =>
-    ipcRenderer.invoke("relay", "remote.createPairCode", {}),
+  remoteCreatePairCode: (client:"app"|"browser"="app") =>
+    ipcRenderer.invoke("relay", "remote.createPairCode", {client}),
+  remoteCancelPairCode: (code:string) =>
+    ipcRenderer.invoke("relay", "remote.cancelPairCode", {code}),
   remoteRevokeDevice: (id: string) =>
     ipcRenderer.invoke("relay", "remote.revokeDevice", { id }),
 });

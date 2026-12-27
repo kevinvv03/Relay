@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { BrowserDevices, cloudBrowserLink, hasBrowserClient, isPrivateLan, serveBrowserClient } from "./browserClient.js";
 import { networkInterfaces } from "node:os";
 import { nowIso, withDb, type Data } from "./db.js";
 import { buildTunnelPairUri, generateRoomId, generateRoomKey } from "./e2ee.js";
@@ -30,6 +31,8 @@ const WARN_LOG_INTERVAL_MS = 10 * 1000;
 const LAST_SEEN_THROTTLE_MS = 60 * 1000;
 
 interface PendingPairCode {
+  client: "app" | "browser";
+  pairedId?: string;
   code: string;
   expiresAt: number;
   consumed: boolean;
@@ -44,6 +47,7 @@ interface ActiveBridge {
   allowRemoteWrite: boolean;
   allowedHosts: Set<string>;
   pendingPair: PendingPairCode | null;
+  browsers: BrowserDevices;
   rateBuckets: Map<string, number[]>;
   lastWarnAt: number;
   tunnel?: {
@@ -138,10 +142,17 @@ function isHostAllowed(bridge: ActiveBridge, req: IncomingMessage): boolean {
   return bridge.allowedHosts.has(rawHost);
 }
 
-function isOriginAllowed(req: IncomingMessage): boolean {
-  // Native mobile clients omit Origin; reject browser cross-origin calls to prevent DNS rebinding / CSRF.
+function servesBrowser(bridge:ActiveBridge,req:IncomingMessage) {
+  const address = req.socket.localAddress ?? "";
+  return bridge.host === "0.0.0.0" && !bridge.tunnel &&
+    (address === "127.0.0.1" || isPrivateLan(address)) && hasBrowserClient();
+}
+
+function isOriginAllowed(bridge:ActiveBridge, req:IncomingMessage):boolean {
   const origin = req.headers.origin;
-  return origin === undefined || String(origin).trim() === "";
+  if (origin === undefined) return true; // Native client.
+  return servesBrowser(bridge,req) &&
+    origin==="http://"+req.headers.host && req.headers["sec-fetch-site"]!=="cross-site";
 }
 
 function verifyDeviceToken(dataDir: string, bearer: string): { id: string; name: string } | null {
@@ -254,18 +265,19 @@ export function listRemoteDevices(dataDir: string): Data[] {
       created_at: string;
       last_seen_at: string;
     }>;
-    return rows.map((r) => ({
+    return [...(bridges.get(dataDir)?.browsers.list() ?? []), ...rows.map((r) => ({
       id: r.id,
       name: r.name,
       createdAt: r.created_at,
       lastSeenAt: r.last_seen_at,
-    }));
+    }))];
   });
 }
 
 export function revokeRemoteDevice(dataDir: string, deviceId: string): Data {
   const clean = deviceId.trim();
   if (!clean) throw new Error("缺少设备 ID");
+  if (bridges.get(dataDir)?.browsers.revoke(clean)) return {revoked:true,id:clean};
   return withDb(dataDir, (db) => {
     const info = db
       .prepare("UPDATE remote_devices SET revoked_at = ? WHERE id = ? AND revoked_at = ''")
@@ -276,7 +288,9 @@ export function revokeRemoteDevice(dataDir: string, deviceId: string): Data {
 
 export function getRemoteStatus(dataDir: string): Data {
   const active = bridges.get(dataDir);
-  const lanIps = getAllLanIpv4();
+  // Never advertise public interfaces as trusted Wi-Fi invitations.
+  const lanIps = getAllLanIpv4().filter(ip=>isPrivateLan(ip) &&
+    (!active || active.allowedHosts.has(ip+":"+active.port)));
   const lanIp = lanIps[0] ?? "";
   const baseUrl = active
     ? `http://${active.host === "0.0.0.0" ? lanIp || "127.0.0.1" : active.host}:${active.port}`
@@ -287,14 +301,21 @@ export function getRemoteStatus(dataDir: string): Data {
     active.pendingPair.attempts < PAIR_MAX_ATTEMPTS &&
     active.pendingPair.expiresAt > Date.now()
       ? {
+          client: active.pendingPair.client,
           code: active.pendingPair.code,
           expiresAt: new Date(active.pendingPair.expiresAt).toISOString(),
           attemptsLeft: PAIR_MAX_ATTEMPTS - active.pendingPair.attempts,
-          qrPayload: JSON.stringify({ url: baseUrl, code: active.pendingPair.code }),
+          qrPayload: active.pendingPair.client==="browser"
+            ? lanIp ? baseUrl+"/connect#relay-lan="+active.pendingPair.code : ""
+            : JSON.stringify({ url: baseUrl, code: active.pendingPair.code }),
         }
       : null;
 
+  const pairUri = active?.tunnel ? buildTunnelPairUri({
+    relayUrl:active.tunnel.relayUrl,roomId:active.tunnel.roomId,key:active.tunnel.roomKey,
+  }) : "";
   return {
+    browserAvailable: hasBrowserClient(),
     enabled: Boolean(active),
     host: active?.host ?? "127.0.0.1",
     port: active?.port ?? DEFAULT_PORT,
@@ -303,15 +324,13 @@ export function getRemoteStatus(dataDir: string): Data {
     lanIps,
     url: baseUrl,
     pendingPair: pending,
+    pairedId: active?.pendingPair?.pairedId,
     tunnel: active?.tunnel
       ? {
           status: active.tunnel.status,
           relayUrl: active.tunnel.relayUrl,
-          pairUri: buildTunnelPairUri({
-            relayUrl: active.tunnel.relayUrl,
-            roomId: active.tunnel.roomId,
-            key: active.tunnel.roomKey,
-          }),
+          pairUri,
+          browserUrl: cloudBrowserLink(pairUri),
         }
       : null,
     defaultRelayUrl: DEFAULT_CLOUD_RELAY_URL,
@@ -320,23 +339,18 @@ export function getRemoteStatus(dataDir: string): Data {
   };
 }
 
-export function createPairCode(dataDir: string): Data {
+export function createPairCode(dataDir: string, client:"app"|"browser"="app"): Data {
   const active = bridges.get(dataDir);
   if (!active) {
     throw new Error("请先开启手机远程控制服务");
   }
+  if (client==="browser" && (active.host!=="0.0.0.0" || active.tunnel || !hasBrowserClient()))
+    throw Error("请使用包含网页客户端的桌面版并开启局域网连接");
   const code = String(randomInt(100000, 1000000));
   const expiresAt = Date.now() + PAIR_TTL_MS;
-  active.pendingPair = { code, expiresAt, consumed: false, attempts: 0 };
-  const lanIp = getAllLanIpv4()[0] ?? "";
-  const url = `http://${active.host === "0.0.0.0" ? lanIp || "127.0.0.1" : active.host}:${active.port}`;
-  return {
-    code,
-    expiresAt: new Date(expiresAt).toISOString(),
-    attemptsLeft: PAIR_MAX_ATTEMPTS,
-    url,
-    qrPayload: JSON.stringify({ url, code }),
-  };
+  active.pendingPair = { client, code, expiresAt, consumed: false, attempts: 0 };
+  const status = getRemoteStatus(dataDir);
+  return {...(status.pendingPair as Data),url:status.url};
 }
 
 export async function startRemoteBridge(
@@ -375,7 +389,7 @@ export async function startRemoteBridge(
         if (!bridge) return sendJson(res, 503, { error: "服务不可用" });
 
         // Defend against DNS rebinding and cross-origin browser requests.
-        if (!isHostAllowed(bridge, req) || !isOriginAllowed(req)) {
+        if (!isHostAllowed(bridge, req) || !isOriginAllowed(bridge,req)) {
           logThrottledWarn(bridge, "remote.request.rejected_origin_host", {
             host: String(req.headers.host ?? "").slice(0, 80),
             hasOrigin: Boolean(req.headers.origin),
@@ -390,6 +404,9 @@ export async function startRemoteBridge(
           return sendJson(res, 400, { error: "无效的请求路径" });
         }
 
+        const origin = req.headers.origin;
+        if (req.method==="GET" && servesBrowser(bridge,req) &&
+            req.url===url.pathname && serveBrowserClient(url.pathname,res)) return;
         const remoteIp = String(req.socket.remoteAddress ?? "unknown");
 
         if (req.method === "GET" && url.pathname === "/health") {
@@ -414,9 +431,11 @@ export async function startRemoteBridge(
             const code = typeof body.code === "string" ? body.code.trim() : "";
             const rawName = typeof body.deviceName === "string" ? body.deviceName.trim() : "";
             const deviceName = rawName.slice(0, 64) || "Relay Mobile";
+            if (bridges.get(dataDir)!==bridge) return sendJson(res,401,{error:"服务已关闭"});
             const pending = bridge.pendingPair;
             if (
               !pending ||
+              pending.client!==(origin ? "browser" : "app") ||
               pending.consumed ||
               pending.attempts >= PAIR_MAX_ATTEMPTS ||
               pending.expiresAt <= Date.now()
@@ -438,12 +457,14 @@ export async function startRemoteBridge(
             pending.consumed = true;
             const rawToken = randomBytes(32).toString("base64url");
             const id = randomUUID().replaceAll("-", "");
-            withDb(dataDir, (db) => {
+            if (origin) bridge.browsers.add(hashToken(rawToken),id,deviceName,origin);
+            else withDb(dataDir, (db) => {
               db.prepare(
                 `INSERT INTO remote_devices (id, name, token_hash, created_at, last_seen_at, revoked_at)
                  VALUES (?, ?, ?, ?, ?, '')`,
               ).run(id, deviceName, hashToken(rawToken), nowIso(), nowIso());
             });
+            pending.pairedId = id;
             logInfo("remote.pair.ok", { deviceId: id, deviceName }, dataDir);
             return sendJson(res, 200, {
               ok: true,
@@ -462,11 +483,19 @@ export async function startRemoteBridge(
           }
         }
 
+        if (req.method==="POST" && origin && url.pathname==="/disconnect") {
+          const device=bridge.browsers.verify(hashToken(extractBearer(req)),origin);
+          if (!device) return sendJson(res,401,{error:"授权已失效"});
+          bridge.browsers.revoke(device.id);
+          return sendJson(res,200,{ok:true});
+        }
+
         if (req.method === "POST" && url.pathname === "/rpc") {
           if (!hasJsonContentType(req)) {
             return sendJson(res, 415, { error: "Content-Type 必须为 application/json" });
           }
-          const device = verifyDeviceToken(dataDir, extractBearer(req));
+          const token = extractBearer(req);
+          const device = origin ? bridge.browsers.verify(hashToken(token),origin) : verifyDeviceToken(dataDir,token);
           if (!device) {
             if (!checkRateLimit(bridge, `unauth:${remoteIp}`, RATE_MAX_UNAUTH_PER_IP)) {
               return sendJson(res, 429, { error: "未授权请求过于频繁" });
@@ -476,6 +505,10 @@ export async function startRemoteBridge(
           }
           try {
             const body = await readJsonBody(req);
+            // Recheck after reading the body. Revoking a grant while a request is
+            // in flight must prevent it from reaching the group dispatcher.
+            if (bridges.get(dataDir)!==bridge || (origin && !bridge.browsers.verify(hashToken(token),origin)))
+              return sendJson(res,401,{error:"授权已失效"});
             const method = typeof body.method === "string" ? body.method.trim() : "";
             const safeMethod = method.slice(0, 64);
             if (!REMOTE_RPC_ALLOWLIST.has(method)) {
@@ -539,6 +572,7 @@ export async function startRemoteBridge(
       allowRemoteWrite,
       allowedHosts: buildAllowedHosts(host, actualPort, lanIps),
       pendingPair: null,
+      browsers: new BrowserDevices(),
       rateBuckets: new Map(),
       lastWarnAt: 0,
     };
@@ -624,7 +658,14 @@ export async function remoteDispatch(
     });
   }
   if (method === "remote.stop") return await stopRemoteBridge(dataDir);
-  if (method === "remote.createPairCode") return createPairCode(dataDir);
+  if (method === "remote.createPairCode") return createPairCode(dataDir,params.client==="browser" ? "browser" : "app");
+  if (method === "remote.cancelPairCode") {
+    const active=bridges.get(dataDir);
+    const pending=active?.pendingPair;
+    if (active && pending && pending.code===params.code && !pending.consumed)
+      active.pendingPair=null;
+    return getRemoteStatus(dataDir);
+  }
   if (method === "remote.listDevices") return { devices: listRemoteDevices(dataDir) };
   if (method === "remote.revokeDevice") {
     return revokeRemoteDevice(dataDir, String(params.id ?? ""));

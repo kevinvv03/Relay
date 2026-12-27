@@ -33,7 +33,8 @@ async function fetchJsonWithTimeout<T>(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REMOTE_TIMEOUT_MS);
   try {
-    const res = await fetch(url, { ...init, signal: controller.signal });
+    const res = await fetch(url, { ...init, signal: controller.signal, redirect:"error",
+      credentials:"omit",referrerPolicy:"no-referrer" });
     const rawText = await res.text();
     let data: T | null = null;
     try {

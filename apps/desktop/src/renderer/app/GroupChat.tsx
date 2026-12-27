@@ -1,3 +1,6 @@
+import { flushSync } from "react-dom";
+import { memberLabel } from "./memberLabel";
+import { retainedScope, ScopeList } from "./ScopeList";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -14,7 +17,6 @@ import {
   Search,
   Settings2,
   Square,
-  Trash2,
   X,
 } from "lucide-react";
 import { MODE_OPTIONS } from "./CollaborationModeSelector";
@@ -24,19 +26,21 @@ import { AttachmentCard } from "./AttachmentCard";
 import {
   applyMention,
   extractMessageArtifacts,
+  collectArtifacts,
   extractShortConclusion,
   findMentionQuery,
   formatDateDivider,
   formatQuotePrefix,
   formatTime,
   parseReplyQuote,
-  parseVerdictMessage,
+  messageVerdict,
   shouldCollapseMessage,
   shouldShowDateDivider,
   type ChatArtifact,
 } from "./chatUtils";
 import { ExecutionIndicator } from "./ExecutionIndicator";
 import { GroupMemberPanel } from "./GroupMemberPanel";
+import { useDraft } from "./drafts";
 import type { ImageAttachment } from "./imageAttachments";
 import { MarkdownView } from "./MarkdownView";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
@@ -46,12 +50,13 @@ import { QuoteMessage } from "./QuoteMessage";
 import { ReviewCard } from "./ReviewCard";
 import {
   roleLabels,
-  type ChatMode,
   type Group,
   type GroupMember,
   type GroupMessage,
   type GroupRun,
 } from "./model";
+import { shortcuts } from "./shortcuts";
+import { useDismiss } from "./useDismiss";
 import { DEFAULT_USER_PROFILE, type UserProfile } from "./userProfile";
 
 export { applyMention, findMentionQuery };
@@ -59,7 +64,7 @@ export { applyMention, findMentionQuery };
 const runStateLabels: Record<GroupRun["state"], string> = {
   running: "执行中",
   paused: "已暂停",
-  stopped: "已终止",
+  stopped: "已停止",
   awaiting_accept: "待验收",
   accepted: "已验收",
   failed: "执行失败",
@@ -74,7 +79,6 @@ export function GroupChat({
   onOpenNav,
   onEdit,
   onManageAgents,
-  onDelete,
   onNotify,
   onMessagesChange,
 }: {
@@ -86,16 +90,19 @@ export function GroupChat({
   onOpenNav?: () => void;
   onEdit: () => void;
   onManageAgents: () => void;
-  onDelete: () => void;
   onNotify: (msg: string) => void;
   onMessagesChange?: (groupId: string, messages: GroupMessage[]) => void;
 }) {
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [activeRun, setActiveRun] = useState<GroupRun | null>(null);
-  const [pendingWriter, setPendingWriter] = useState<{runId:string; root:string; settling:boolean} | null>(null);
-  const [mode, setMode] = useState<ChatMode>("chat");
-  const [input, setInput] = useState("");
+  const [pendingWriter, setPendingWriter] = useState<{runId:string; root:string; settling:boolean; antigravity?: "unknown" | "conflict" | "reply" | "pending"} | null>(null);
+  const { draft, snapshot } = useDraft(`group:${group.id}`);
+  const { mode, input, replyTarget } = snapshot;
+  const setInput = draft.setter("input");
+  const setMode = draft.setter("mode");
+  const setReplyTarget = draft.setter("replyTarget");
   const [sending, setSending] = useState(false);
+  const [liveGroup, setLiveGroup] = useState(group);
   const [showRightPanel, setShowRightPanel] = useState(() => {
     if (typeof window === "undefined") return true;
     try {
@@ -121,16 +128,16 @@ export function GroupChat({
   const [showMenu, setShowMenu] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [replyTarget, setReplyTarget] = useState<{
-    id: string;
-    sender: string;
-    snippet: string;
-  } | null>(null);
   const [selectedMember, setSelectedMember] = useState<GroupMember | null>(null);
   const [previewArtifact, setPreviewArtifact] = useState<ChatArtifact | null>(null);
   const [copiedId, setCopiedId] = useState("");
   const [highlightedId, setHighlightedId] = useState("");
   const [showJumpBottom, setShowJumpBottom] = useState(false);
+
+  useDismiss(showMenu, () => setShowMenu(false));
+  useDismiss(showSearch, () => { setShowSearch(false); setSearchQuery(""); });
+  useDismiss(Boolean(previewArtifact), () => setPreviewArtifact(null));
+  useDismiss(Boolean(lightboxUrl), () => setLightboxUrl(""));
 
   const feedRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -147,13 +154,7 @@ export function GroupChat({
     [group.members, userProfile.displayName],
   );
 
-  const allArtifacts = useMemo(() => {
-    const out: ChatArtifact[] = [];
-    messages.forEach((m, idx) => {
-      out.push(...extractMessageArtifacts(m, idx + 1));
-    });
-    return out;
-  }, [messages]);
+  const allArtifacts = useMemo(() => collectArtifacts(messages), [messages]);
 
   const filteredMessages = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -201,6 +202,7 @@ export function GroupChat({
         setMessages(next);
         onMessagesChange?.(group.id, next);
       }
+      if (state.group) setLiveGroup(state.group);
       setActiveRun(state.activeRun);
       setPendingWriter(state.pendingWriter ?? null);
     } catch (error) {
@@ -211,13 +213,10 @@ export function GroupChat({
   useEffect(() => {
     page.current = [];
     setPendingWriter(null);
-    setMode("chat");
     setNote("");
-    setInput("");
     setHasOlder(false);
     setMessages([]);
     setActiveRun(null);
-    setReplyTarget(null);
     setSelectedMember(null);
     setPreviewArtifact(null);
     setShowSearch(false);
@@ -241,11 +240,8 @@ export function GroupChat({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && lightboxUrl) {
-        setLightboxUrl("");
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+      if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if ((e.metaKey || e.ctrlKey) && e.key === shortcuts.members.key) {
         e.preventDefault();
         toggleRightPanel();
       }
@@ -297,15 +293,30 @@ export function GroupChat({
   };
 
   const [note, setNote] = useState("");
-  const [testStatus, setTestStatus] = useState("passed");
+  const [testStatus, setTestStatus] = useState("");
+  const [evidence, setEvidence] = useState("");
+  useEffect(() => {
+    setTestStatus("");
+    setEvidence("");
+    setNote("");
+  }, [activeRun?.id, activeRun?.version]);
+  const failure = activeRun?.state === "failed" ?
+    messages.slice().reverse().find(msg => msg.runId === activeRun.id && (msg.error || msg.status === "failed")) : null;
   const [preview, setPreview] = useState<string[]>([]);
   const previewDialog = useRef<HTMLDialogElement>(null);
-  const confirmScope = async () => {
+  const [selected, setSelected] = useState<number[]>([]);
+  const [retained, setRetained] = useState<number | null>(null);
+  const confirmScope = async (prior?: string[]) => {
     const scope = await window.relay.chatPreview(group.id);
-    setPreview(scope.sections);
     const dialog = previewDialog.current;
-    if (!dialog) return;
-    dialog.querySelector("form")?.reset();
+    if (!dialog || dialog.open) return;
+    // Install the new selection before opening the native dialog to keyboard input.
+    flushSync(() => {
+      const initial = retainedScope(scope.sections, prior);
+      setPreview(scope.sections);
+      setSelected(initial);
+      setRetained(prior ? initial.length : null);
+    });
     dialog.returnValue = "";
     dialog.showModal();
     await new Promise<void>(done => dialog.addEventListener("close", () => done(), {once:true}));
@@ -318,6 +329,7 @@ export function GroupChat({
   const send = async (
     attachments: AttachedSnippet[],
     images: ImageAttachment[],
+    native?: { desktopThread: string; desktopMember: string },
   ) => {
     const parts: string[] = [];
     if (replyTarget) {
@@ -336,10 +348,11 @@ export function GroupChat({
     try {
       const confirmed = mode === "review_once" ? await confirmScope() : undefined;
       if (mode === "review_once" && !confirmed) return false;
-      const key = JSON.stringify([group.id, mode, confirmed, content, images.map(img => img.dataUrl)]);
+      const key = JSON.stringify([group.id, mode, confirmed, native, content, images.map(img => img.dataUrl)]);
       if (pending.current?.key !== key) pending.current = { key, id: crypto.randomUUID() };
-      const res = await window.relay.chatSend({
+      await window.relay.chatSend({
         ...confirmed,
+        ...native,
         commandId: pending.current.id,
         body: input.trim(),
         groupId: group.id,
@@ -348,16 +361,8 @@ export function GroupChat({
         images: images.map((img) => img.dataUrl),
       });
       pending.current = null;
-      setInput("");
-      setReplyTarget(null);
+      draft.sent(snapshot);
       nearBottomRef.current = true;
-      if (res.run) {
-        onNotify(
-          res.targets.length
-            ? `已派发给 @${res.targets.join("、@")}`
-            : "已启动协作任务",
-        );
-      }
       await refresh();
       return true;
     } catch (e) {
@@ -376,15 +381,17 @@ export function GroupChat({
       else if (action === "resume") await window.relay.chatResume(activeRun.id);
       else if (action === "accept") await window.relay.chatAccept(activeRun.id, activeRun.version);
       else {
-        const reselect = action === "handback" && activeRun.partial;
-        const confirmed = reselect ? await confirmScope() : undefined;
+        const reselect = action === "handback" && activeRun.mode === "review_once";
+        const confirmed = reselect ? await confirmScope(activeRun.approvedSections ?? []) : undefined;
         if (reselect && !confirmed) return;
         await window.relay.chatReviewControl({
           runId:activeRun.id,version:activeRun.version,epoch:activeRun.controlEpoch,...confirmed,
-          action,status:testStatus,detail:note.trim(),
+          action,status:testStatus,detail:action === "test" ? evidence.trim() : note.trim(),
         });
-        setTestStatus("passed");
-        setNote("");
+        if (action === "test") {
+          setTestStatus("");
+          setEvidence("");
+        } else setNote("");
       }
       await refresh();
     } catch (e) {
@@ -531,6 +538,7 @@ export function GroupChat({
                 type="button"
                 className="icon-btn-subtle"
                 aria-label="更多操作"
+                title="更多操作"
                 disabled={busy}
                 onClick={() => setShowMenu((v) => !v)}
               >
@@ -557,17 +565,6 @@ export function GroupChat({
                   >
                     <Settings2 size={14} />
                     Agent 连接
-                  </button>
-                  <button
-                    type="button"
-                    className="danger"
-                    onClick={() => {
-                      setShowMenu(false);
-                      onDelete();
-                    }}
-                  >
-                    <Trash2 size={14} />
-                    删除群聊
                   </button>
                 </div>
               )}
@@ -606,14 +603,10 @@ export function GroupChat({
           <form method="dialog">
             <h3>确认审查范围</h3>
             <p>仅将勾选的改动片段发送给审查者。请检查是否包含敏感信息。</p>
-            <div className="scope-list">
-              {preview.map((part,index)=><label key={index} className="scope-row">
-                <input type="checkbox" aria-label={"分享片段 "+(index+1)} value={index} defaultChecked/>
-                <pre>{part}</pre>
-              </label>)}
-            </div>
+            {retained !== null && <p>沿用 {retained} 个原授权片段，其他 {preview.length - retained} 个片段需重新选择。</p>}
+            <ScopeList sections={preview} selected={selected} onChange={setSelected} />
             <button className="run-btn" value="cancel">取消</button>
-            <button className="run-btn primary" value="share">确认并审查</button>
+            <button className="run-btn primary" disabled={!selected.length} value="share">确认并审查</button>
           </form>
         </dialog>
         {/* Active Task Status / Acceptance Bar */}
@@ -621,7 +614,14 @@ export function GroupChat({
           <div className="run-banner paused" role="status">
             <div className="run-banner-meta">
               <strong>{pendingWriter.settling ? "等待宿主停止" : "请核对写入结果"}</strong>
-              <small title={pendingWriter.root}>已暂时限制此目录的写入</small>
+              <small title={pendingWriter.root}>{pendingWriter.antigravity
+                ? ({
+                    reply: "Antigravity 已有迟到回复，尚未采纳。请核对会话和文件。",
+                    pending: "Antigravity 已接收本轮输入，尚未确认结束。请勿重复派发。",
+                    unknown: "暂时无法确认 Antigravity 的执行状态，目录仍受保护。",
+                    conflict: "Antigravity 会话有其他输入，请先核对实际写入。",
+                  })[pendingWriter.antigravity]
+                : "已暂时限制此目录的写入"}</small>
             </div>
             {!pendingWriter.settling && (
               <button className="run-btn" onClick={async () => {
@@ -641,13 +641,13 @@ export function GroupChat({
             <div className={`run-banner ${activeRun.state}`}>
               <div className="run-banner-meta">
                 <span className={`run-dot ${activeRun.state}`} />
-                <strong>{activeRun.takeover ? "人工接管" : activeRun.latestVerdict === "changes_required" ? "需返修" :
+                <strong>{activeRun.state === "failed" ? "执行失败" : activeRun.takeover ? "人工接管" : activeRun.latestVerdict === "changes_required" ? "需返修" :
                   activeRun.latestVerdict === "needs_info" ? "待补充" :
                   activeRun.mode === "repair_review" && activeRun.state === "awaiting_accept" && activeRun.latestVerdict === "approved"
                     ? ({passed:"待验收", waived:"免测，待验收", failed:"测试失败", error:"环境故障，待处理", not_run:"待验证"} as const)[activeRun.test?.status ?? "not_run"]
                     : runStateLabels[activeRun.state]}</strong>
                 {activeRun.partial && <small>部分片段</small>}
-                {activeRun.version && <code title={activeRun.workspace}>{activeRun.version.slice(0,8)}</code>}
+                {activeRun.version && <code title={activeRun.workspace}>快照 {activeRun.version.slice(0,8)}</code>}
                 {activeRun.round > 0 && (
                   <span>
                     第 {activeRun.round}
@@ -660,6 +660,10 @@ export function GroupChat({
                   </span>
                 )}
               </div>
+              {activeRun.state === "failed" && <details className="run-failure">
+                <summary>{failure?.error || failure?.content || "执行未完成"} · 查看记录</summary>
+                <p>{failure?.content} 请核对连接、项目改动和错误信息后重新提交。</p>
+              </details>}
               <div className="run-banner-actions">
                 {activeRun.state === "running" && (
                   <>
@@ -669,7 +673,7 @@ export function GroupChat({
                       onClick={() => void control("pause")}
                     >
                       <Pause size={13} />
-                      暂停
+                      暂停交接
                     </button>
                     <button
                       type="button"
@@ -677,7 +681,7 @@ export function GroupChat({
                       onClick={() => void control("stop")}
                     >
                       <Square size={12} />
-                      终止
+                      停止任务
                     </button>
                   </>
                 )}
@@ -698,7 +702,7 @@ export function GroupChat({
                       onClick={() => void control("stop")}
                     >
                       <Square size={12} />
-                      终止
+                      停止任务
                     </button>
                   </>
                 )}
@@ -724,23 +728,28 @@ export function GroupChat({
           )}
 
         {activeRun?.state === "awaiting_accept" && !activeRun.takeover && activeRun.mode !== "team" &&
-          <div className="review-actions">
-            <input aria-label="测试证据或补充要求" placeholder="填写测试记录、免测原因或补充要求" value={note} onChange={e=>setNote(e.target.value)} />
+          <details className="review-record" key={activeRun.id} open={window.innerWidth > 640}>
+            <summary>测试记录与退回要求</summary>
+            <div className="review-actions">
             {activeRun.mode === "repair_review" && activeRun.latestVerdict === "approved" && <>
               <select aria-label="测试结果" value={testStatus} onChange={e=>setTestStatus(e.target.value)}>
+                <option value="" disabled>请选择测试结果</option>
                 <option value="passed">测试通过</option><option value="failed">断言失败</option>
                 <option value="error">环境故障</option><option value="not_run">未执行</option>
                 <option value="waived">明确免测</option>
               </select>
-              <button className="run-btn" disabled={!note.trim()} onClick={()=>void control("test")}>
+              <input aria-label="测试证据" placeholder="测试结果、环境或免测原因" value={evidence} onChange={e=>setEvidence(e.target.value)} />
+              <button className="run-btn" disabled={!testStatus || !evidence.trim()} onClick={()=>void control("test")}>
                 {testStatus === "failed" && activeRun.round < activeRun.maxRounds ? "记录并返修" : "记录"}
               </button>
             </>}
+            <input aria-label="退回要求" placeholder="填写退回或补充要求" value={note} onChange={e=>setNote(e.target.value)} />
             <button className="run-btn" disabled={!note.trim()} onClick={()=>void control("return")}>
               {activeRun.mode === "repair_review" ? "退回返修" : "补充并重审"}
             </button>
-            <button className="run-btn danger" onClick={()=>void control("stop")}>结束</button>
-          </div>}
+            <button className="run-btn danger" onClick={()=>void control("stop")}>结束审查</button>
+            </div>
+          </details>}
         {/* Open Message Feed */}
         <div className="chat-canvas-wrap">
           <div
@@ -756,12 +765,12 @@ export function GroupChat({
                   <p>{mode === "chat" ? "点选成员填入 @，再输入你的问题。" : MODE_OPTIONS.find(m=>m.id===mode)?.desc}</p>
                   <div className="empty-chat-avatars">
                     {group.members.map(m=>(
-                      <button key={m.id} type="button" className="member-shortcut" onClick={()=>insertMention(m.displayName)}>
+                      <button key={m.id} type="button" className="member-shortcut" title={memberLabel(m)} onClick={()=>insertMention(m.displayName)}>
                         <MemberAvatar
                           memberId={m.id} name={m.agentName || m.displayName} role={m.role}
                           iconDataUrl={m.agentIconDataUrl} kind={m.agentKind} endpoint={m.agentEndpoint}
                           size={32} presence={mapAgentStatusToPresence(m.agentStatus)} showPresence />
-                        <span><b>{m.displayName}</b><small>{m.roleName || roleLabels[m.role] || m.role}</small></span>
+                        <span><b>{m.displayName}</b><small>{memberLabel(m)}</small></span>
                       </button>
                     ))}
                   </div>
@@ -779,15 +788,14 @@ export function GroupChat({
                   member?.agentStatus,
                   isRunningMsg,
                 );
+                const delivery = msg.senderKind === "system"
+                  ? msg.content.match(/^(.+?)。交付保留在 (\/.+)$/) : null;
                 const roleLabel =
                   member?.roleName || roleLabels[msg.role] || msg.role;
                 const quote = parseReplyQuote(msg.content);
                 const displayBody = quote ? quote.body : msg.content;
-                const parsedVerdict =
-                  msg.senderKind === "agent"
-                    ? parseVerdictMessage(displayBody, Boolean(msg.verdict))
-                    : null;
-                const artifacts = extractMessageArtifacts(msg, idx + 1);
+                const parsedVerdict = messageVerdict(msg, displayBody);
+                const artifacts = extractMessageArtifacts(msg);
                 const longDoc = artifacts.find((a) => a.kind === "markdown");
                 const diffArt = artifacts.find((a) => a.kind === "diff");
 
@@ -801,7 +809,10 @@ export function GroupChat({
 
                     {msg.senderKind === "system" ? (
                       <div className="chat-system">
-                        <span>{msg.content}</span>
+                        {delivery ? <details className="delivery-location">
+                          <summary>{delivery[1]} · 查看交付目录</summary>
+                          <code>{delivery[2]}</code>
+                        </details> : <span>{msg.content}</span>}
                       </div>
                     ) : msg.senderKind === "user" ? (
                       <div
@@ -922,8 +933,8 @@ export function GroupChat({
                         <div className="agent-msg-col">
                           {!collapsed && (
                             <div className="msg-head agent">
-                              <span className="msg-name">{displayName}</span>
-                              {roleLabel && (
+                              <span className="msg-name" title={member ? memberLabel(member, isRunningMsg) : undefined}>{displayName}</span>
+                              {roleLabel && roleLabel !== displayName && (
                                 <span className="msg-role">{roleLabel}</span>
                               )}
                               <span className="msg-time">
@@ -935,7 +946,7 @@ export function GroupChat({
                                 </span>
                               )}
                               {msg.status === "cancelled" && (
-                                <span className="msg-status-tag">已终止</span>
+                                <span className="msg-status-tag">已停止</span>
                               )}
                             </div>
                           )}
@@ -1054,7 +1065,8 @@ export function GroupChat({
 
         {/* Bottom Composer */}
         <MessageComposer
-          members={group.members}
+          groupId={group.id}
+          members={liveGroup.id === group.id && liveGroup.revision === group.revision ? liveGroup.members : group.members}
           input={input}
           onInputChange={setInput}
           mode={mode}

@@ -23,6 +23,7 @@ check-contracts: dependencies
 check: check-contracts
 	node scripts/release-assets.mjs version
 	node --test tests/release-assets.test.mjs
+	node --test apps/mobile/tests/pairingScan.test.mjs
 	.venv/bin/ruff check tests scripts
 	.venv/bin/ruff format --check tests scripts
 	.venv/bin/mypy tests scripts
@@ -30,8 +31,12 @@ check: check-contracts
 	npm_config_offline=true pnpm --dir apps/desktop run build
 	npm_config_offline=true pnpm --dir apps/desktop run test
 
-.PHONY: package-macos
-package-macos: dependencies
+.PHONY: mobile-web package-macos
+mobile-web:
+	@test -x apps/mobile/node_modules/.bin/expo || npm --prefix apps/mobile install --no-package-lock --no-audit --no-fund
+	cd apps/mobile && CI=1 EXPO_NO_DOTENV=1 EXPO_NO_TELEMETRY=1 npm run export:web -- --output-dir build/desktop-web
+
+package-macos: dependencies mobile-web
 	node scripts/release-assets.mjs version
 	@test -d apps/desktop/node_modules/electron/dist/Electron.app || node apps/desktop/node_modules/electron/install.js
 	pnpm --dir apps/desktop run build
@@ -44,6 +49,7 @@ verify-release:
 test-desktop: verify-release
 	node apps/desktop/tests/smoke.mjs
 	node apps/desktop/tests/workbench.mjs
+	@set -e; for suite in apps/desktop/tests/desktop-*.mjs; do node "$$suite"; done
 
 archive-macos: test-desktop
 	version=$$(node scripts/release-assets.mjs version) && \

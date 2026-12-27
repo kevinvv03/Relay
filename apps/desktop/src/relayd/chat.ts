@@ -1,5 +1,9 @@
+import { parseMentions, teamDelivery } from "./mentions.js";
+export { parseMentions };
+import { deliverCodexMessage } from "./codexQueue.js";
 import { availableRoot, releaseWriter, reserveWriter } from "./workspaceWriters.js";
 import { createRunWorktree } from "./worktree.js";
+import { assessmentPrompt, describePosition, nextPosition, parsePosition, positionSchema, type Agreement } from "./reviewAgreement.js";
 import { assertVersion, baseline, contentMap, reconcileFindings, reviewSchema, type Finding, resolvedAll, selectSections, snapshot, type ReviewSnapshot } from "./reviewEvidence.js";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -11,7 +15,7 @@ import { CodexCliStreamState } from "./adapters/codexCliParser.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { getGroup, updateMemberSession } from "./groups.js";
 import { logError, logInfo, logWarn, summarizeText } from "./logger.js";
-import { runAntigravityDesktopTurn, setCancelMarker } from "./nativeAntigravity.js";
+import { observeAntigravityTurn, runAntigravityDesktopTurn, setCancelMarker } from "./nativeAntigravity.js";
 import {
   findBinary,
   findCodexBinary,
@@ -93,6 +97,10 @@ export function ensureChatTables(db: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS workspace_writers (
       run_id TEXT PRIMARY KEY, root TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS antigravity_writes (
+      run_id TEXT PRIMARY KEY REFERENCES workspace_writers(run_id) ON DELETE CASCADE,
+      session TEXT NOT NULL, start_line INTEGER NOT NULL, prompt_hash TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS chat_commands (
       group_id TEXT NOT NULL, command_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
       receipt TEXT NOT NULL, PRIMARY KEY (group_id, command_id)
@@ -162,6 +170,9 @@ export function ensureChatTables(db: DatabaseSync): void {
       }>
     ).map((r) => r.name),
   );
+  if (!cols.has("delivery_round")) {
+    db.exec("ALTER TABLE group_messages ADD COLUMN delivery_round INTEGER NOT NULL DEFAULT 0");
+  }
   if (!cols.has("images_json")) {
     db.exec(
       "ALTER TABLE group_messages ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'",
@@ -210,47 +221,6 @@ function parseImagesJson(raw: string | undefined): string[] {
   } catch {
     return [];
   }
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-export function parseMentions(content: string, members: Data[]): Data[] {
-  let fence = "";
-  content = content.split(/\r?\n/).filter(line => {
-    if (/^\s*>/.test(line)) return false;
-    const marker = line.match(/^\s*(\x60{3,}|~{3,})/)?.[1];
-    if (marker && !fence) fence = marker;
-    else if (marker?.startsWith(fence) && line.trim() === marker) fence = "";
-    else return !fence;
-    return false;
-  }).join("\n").replace(/\x60[^\x60\n]*\x60/g, " ");
-  const positions = new Map<Data, number>();
-  const ordered = [...members].sort(
-    (a, b) => String(b.displayName ?? "").length - String(a.displayName ?? "").length,
-  );
-  const matched: Data[] = [];
-  const seen = new Set<string>();
-  const occupied: Array<[number, number]> = [];
-  for (const member of ordered) {
-    const name = String(member.displayName ?? "");
-    if (!name) continue;
-    const re = new RegExp(`(?<!\\S)@${escapeRegExp(name)}(?=\\s|$|[，。,.!！?？:：;；])`, "g");
-    for (const m of content.matchAll(re)) {
-      const start = m.index ?? 0;
-      const end = start + m[0].length;
-      if (occupied.some(([s, e]) => !(end <= s || start >= e))) continue;
-      occupied.push([start, end]);
-      const id = String(member.id ?? "");
-      if (!seen.has(id)) {
-        seen.add(id);
-        positions.set(member, start);
-        matched.push(member);
-      }
-    }
-  }
-  return matched.sort((a, b) => positions.get(a)! - positions.get(b)!);
 }
 
 export function parseReviewVerdict(output: string, previous: string[] = [], ids?:string[]): {
@@ -395,6 +365,7 @@ export function captureWorkspaceDiff(workspacePath: string): string {
 }
 
 interface MessageRow {
+  delivery_round?: number;
   cursor?:number;
   id: string;
   group_id: string;
@@ -463,12 +434,17 @@ function rowToMessage(r: MessageRow): Data {
     memberId: r.member_id,
     memberName: r.member_name,
     role: r.role,
-    content: r.content,
+    content: (r.status === "cancelled" || r.status === "failed") &&
+      /^(?:第 \d+ 轮 · )?正在(?:执行|独立只读审查|拆解任务并规划团队分工|汇总各成员交付结果|开发与自测|执行子任务：.+)…$/.test(r.content)
+      ? r.status === "cancelled" ? "任务已停止，未完成的步骤不再自动交接。" : "执行失败，请查看错误记录。"
+      : r.content,
     status: r.status,
     runId: r.run_id,
     mode: r.mode,
     verdict: r.verdict,
     diffText: r.diff_text,
+    deliveryRound: r.delivery_round || undefined,
+    patchId: r.diff_text ? createHash("sha256").update(r.diff_text).digest("hex") : undefined,
     error: r.error,
     images: parseImagesJson(r.images_json),
     createdAt: r.created_at,
@@ -631,8 +607,9 @@ function insertMessage(
     db.prepare(
       `INSERT INTO group_messages
        (id, group_id, sender_kind, member_id, member_name, role, content, status,
-        run_id, mode, verdict, diff_text, error, images_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        run_id, mode, verdict, diff_text, error, images_json, created_at, updated_at, delivery_round)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+         COALESCE((SELECT round FROM group_runs WHERE id = ?), 0))`,
     ).run(
       id,
       input.groupId,
@@ -650,6 +627,7 @@ function insertMessage(
       JSON.stringify(images),
       now,
       now,
+      input.runId ?? "",
     );
     return {
       id,
@@ -1050,6 +1028,7 @@ interface MemberCall {
   readOnly: boolean;
   ephemeral: boolean;
   structuredReview?:boolean;
+  assessmentSchema?: Data;
   secrets: Record<string, string>;
   onDelta?: (text: string) => void;
 }
@@ -1059,6 +1038,24 @@ async function executeMember(opts: MemberCall) {
   const current = getRun(opts.dataDir, opts.runId);
   if (!current || opts.ctx.controller.signal.aborted) throw new Error("任务已失效");
   assertBinding(opts.dataDir, getGroup(opts.dataDir, { id: current.groupId }), point);
+  if (opts.readOnly && opts.assessmentSchema && opts.member.agentKind === "antigravity_desktop") {
+    // The project connection can write. Send only the immutable evidence to
+    // a fresh conversation whose workspace list must be empty.
+    if (!opts.ephemeral || !point.version || !point.workspace) throw Error("核验必须绑定独立快照");
+    const promptText = opts.systemPrompt+"\n\n"+opts.prompt;
+    return runAntigravityDesktopTurn({
+      dataDir:opts.dataDir, runId:opts.runId, conversationId:"", workspacePath:"",
+      title:"Relay · 阻塞核验", prompt:promptText,
+      signal:opts.ctx.controller.signal,
+      beforeSend: sid => {
+        if (opts.ctx.paused || getRun(opts.dataDir, opts.runId)?.state !== "running")
+          throw Error("核验已暂停或失效");
+        assertBinding(opts.dataDir, getGroup(opts.dataDir,{id:current.groupId}), point);
+        assertVersion(opts.workspacePath, point.version!);
+        opts.ctx.agSession = {sessionId:sid, promptText};
+      },
+    }).finally(()=>{opts.ctx.agSession=undefined;});
+  }
   if (opts.readOnly) return invokeMember(opts, point);
   const root = reserveWriter(opts.dataDir, opts.runId, opts.workspacePath);
   // A transport exception cannot prove that the host has stopped writing.
@@ -1074,7 +1071,11 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
 }> {
   const agent = loadAgentForMember(opts.dataDir, String(opts.member.agentId));
   const kind = String(agent.kind);
-  if (opts.readOnly && !["codex_desktop","codex_cli","openai_compat"].includes(kind)) {
+  // A discussion may use a fresh, workspace-free Antigravity conversation.
+  // Never substitute a project grant or a bound developer conversation.
+  const privateOpinion = point.discussion && opts.ephemeral && !opts.workspacePath &&
+    kind === "antigravity_desktop" && !point.remoteReadOnly;
+  if (opts.readOnly && !privateOpinion && !["codex_desktop","codex_cli","openai_compat"].includes(kind)) {
     return {ok:false,reply:"",error:"该连接无法保证只读隔离，请使用 Codex 或 API 连接"};
   }
   if (opts.images?.length && !["codex_desktop", "openai_compat"].includes(kind)) {
@@ -1126,9 +1127,28 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
     const existingThreadId = opts.ephemeral
       ? ""
       : String(opts.member.sessionId ?? "").trim();
+    if (point.desktopThread) {
+      const result = await deliverCodexMessage({
+        socketPath: sock, threadId: point.desktopThread, messageId: opts.runId,
+        onDelta: opts.onDelta,
+        workspace: opts.workspacePath, text: opts.prompt, signal: opts.ctx.controller.signal,
+        timeoutMs: DEFAULT_MAX_TIMEOUT_MS,
+        beforeSend: () => {
+          const current = getRun(opts.dataDir, opts.runId);
+          if (current?.state !== "running" || current.mode !== "chat" || opts.ctx.paused)
+            throw Error("本次原生发送已失效");
+          const group = getGroup(opts.dataDir, { id: current.groupId });
+          assertBinding(opts.dataDir, group, point);
+          const target = (group.members as Data[]).find(m => m.id === opts.member.id);
+          if (target?.sessionId !== point.desktopThread) throw Error("Codex 原会话已变化");
+        },
+      });
+      recordFinish(result);
+      return result;
+    }
     const res = await runCodexDesktopTurn({
       socketPath: sock,
-      outputSchema:opts.structuredReview ? reviewSchema : undefined,
+      outputSchema:opts.structuredReview ? reviewSchema : opts.assessmentSchema,
       workspacePath: opts.workspacePath,
       prompt: opts.prompt,
       systemPrompt: opts.systemPrompt,
@@ -1141,7 +1161,9 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
       onThreadCreated: (newTid) => {
         if (opts.ephemeral) return;
         opts.member.sessionId = newTid;
-        updateMemberSession(opts.dataDir, String(opts.member.id), newTid, point.revision);
+        updateMemberSession(opts.dataDir, String(opts.member.id), newTid, point.revision, {
+          workspace: opts.workspacePath, endpoint: String(agent.endpoint), agent: String(opts.member.agentId),
+        });
       },
       onDelta: opts.onDelta,
       signal: opts.ctx.controller.signal,
@@ -1152,24 +1174,18 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
       opts.member.sessionId = res.threadId;
       updateMemberSession(opts.dataDir, String(opts.member.id), res.threadId, point.revision);
     }
-    return { ...recordFinish({ ok: res.ok, reply: res.reply, error: res.error }),
+    const error = !opts.ephemeral && existingThreadId && /already has an active writer/i.test(res.error)
+      ? "Codex 桌面正在使用此会话。可单独 @ 该成员，选择「发到原会话」，或在桌面释放会话后重试。"
+      : res.error;
+    return { ...recordFinish({ ok: res.ok, reply: res.reply, error }),
       unconfirmed: res.unconfirmed };
   }
   if (kind === "antigravity_desktop") {
     const sessionId = opts.ephemeral
       ? ""
       : String(opts.member.sessionId ?? "").trim();
-    // Upstream agentapi new-conversation cannot pass --workspace; allow
-    // read-only/chat turns to reuse the host session with explicit path guidance,
-    // while strictly enforcing workspace match for write turns.
-    const workspaceHint =
-      opts.readOnly && opts.workspacePath.trim()
-        ? `目标项目目录（仅阅读与分析，请勿修改宿主默认仓库）：${opts.workspacePath.trim()}\n\n`
-        : "";
-    const fullPrompt = `${opts.systemPrompt}\n\n${workspaceHint}${opts.prompt}`;
-    if (sessionId) {
-      opts.ctx.agSession = { sessionId, promptText: fullPrompt };
-    }
+    const groupId = getRun(opts.dataDir, opts.runId)?.groupId;
+    const fullPrompt = opts.systemPrompt + "\n\n" + opts.prompt;
     try {
       const res = await runAntigravityDesktopTurn({
         dataDir: opts.dataDir,
@@ -1179,19 +1195,30 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
         title: `Relay · ${String(opts.member.displayName ?? "成员")}`,
         prompt: fullPrompt,
         signal: opts.ctx.controller.signal,
-        requireWorkspaceMatch: !opts.readOnly,
+        sourceProject: point.workspace
+          ? String(getGroup(opts.dataDir, { id: groupId }).workspacePath)
+          : undefined,
+        beforeSend: (sid, offset, digest) => {
+          if (opts.ctx.paused || getRun(opts.dataDir, opts.runId)?.state !== "running")
+            throw new Error("任务已暂停或失效");
+          assertBinding(opts.dataDir, getGroup(opts.dataDir, { id: groupId }), point);
+          if (!opts.readOnly) withTx(opts.dataDir, db => {
+            db.prepare("INSERT INTO antigravity_writes (run_id, session, start_line, prompt_hash) VALUES (?, ?, ?, ?)")
+              .run(opts.runId, sid, offset, digest);
+          });
+          opts.ctx.agSession = { sessionId: sid, promptText: fullPrompt };
+        },
         idleTimeoutMs: DEFAULT_TIMEOUT_MS,
         maxTimeoutMs: DEFAULT_MAX_TIMEOUT_MS,
         onDelta: opts.onDelta,
         onConversationCreated: (newSid) => {
-          opts.ctx.agSession = { sessionId: newSid, promptText: fullPrompt };
           if (!opts.ephemeral) {
             updateMemberSession(opts.dataDir, String(opts.member.id), newSid, point.revision);
           }
         },
       });
       return { ...recordFinish({ ok: res.ok, reply: res.reply, error: res.error }),
-        unconfirmed: !res.ok && Boolean(opts.ctx.agSession) };
+        unconfirmed: res.unconfirmed };
     } finally {
       opts.ctx.agSession = undefined;
     }
@@ -1432,12 +1459,14 @@ interface Checkpoint {
   confirmOnRestart?: boolean;
   needsDesktop?: boolean;
   remoteReadOnly?: boolean;
+  desktopThread?: string;
   workspace?: string;
   base?: string;
   version?: ReviewSnapshot;
   test?: {status: keyof typeof testLabels; detail:string; digest:string};
   lastRejection?: string;
   stalled?: boolean;
+  agreement?: Agreement;
   takeover?: boolean;
   supplement?: string;
   revision: number;
@@ -1450,6 +1479,8 @@ interface Checkpoint {
   plan?: ReturnType<typeof parseLeaderPlan>;
   results?: TeamMemberResult[];
   completed?: number;
+  discussion?: boolean;
+  missingReplies?: number;
 }
 
 function canExtend(run: Data, point?: Checkpoint) {
@@ -1529,7 +1560,7 @@ function startPrepared(dir: string, runId: string, secrets: Record<string, strin
   launch?.();
 }
 
-async function runPipeline(opts: {
+type PipelineOptions = {
   point: Checkpoint;
   dataDir: string;
   groupId: string;
@@ -1541,7 +1572,89 @@ async function runPipeline(opts: {
   workspacePath: string;
   secrets: Record<string, string>;
   ctx: ActiveRunCtx;
-}): Promise<void> {
+};
+
+async function verifyBlockers(
+  opts: PipelineOptions, developer: Data, reviewer: Data, requirement: string,
+): Promise<string | null> {
+  const { dataDir, runId, groupId, mode, point, ctx, secrets } = opts;
+  const version = point.version;
+  const workspacePath = point.workspace;
+  const pause = (reason: string) => {
+    if (!ctx.controller.signal.aborted) {
+      updateRun(dataDir, runId, {state:"awaiting_accept", latestVerdict:"needs_info", activeMemberId:""});
+      insertMessage(dataDir, {groupId, runId, mode, senderKind:"system",
+        content: reason + "。已暂停返修，未开始写入。请补充依据或接管后交还复审。"});
+    }
+    return null;
+  };
+  if (!version || !workspacePath) return pause("缺少可核验的交付版本");
+  const open = point.findings?.filter(f=>!f.closed) ??
+    (point.feedback ?? []).map((text,i)=>({id:"B"+(i+1),text,opened:version.digest}));
+  if (!open.length) return pause("阻塞记录不完整");
+  const issues = open.map(f=>f.id);
+  const state: Agreement = point.agreement ??= {version:version.digest,issues,exchanges:[]};
+  if (state.version !== version.digest || JSON.stringify(state.issues) !== JSON.stringify(issues))
+    return pause("核验对象已变化");
+  const validate = () => {
+    assertBinding(dataDir, getGroup(dataDir, {id:groupId}), point);
+    assertVersion(workspacePath, version);
+  };
+  while (!ctx.controller.signal.aborted && !ctx.paused) {
+    validate();
+    const next = nextPosition(state);
+    if (next.kind === "pause") return pause(next.reason);
+    if (next.kind === "agreed") {
+      const keep = open.filter(f => next.repairs.some(item=>item.id===f.id));
+      point.feedback = keep.map(f=>f.text);
+      point.findings = reconcileFindings(point.findings ?? open, version.digest, String(reviewer.id),
+        point.feedback, next.withdrawn);
+      if (!keep.length) {
+        // All items were withdrawn by the reviewer. Re-review the same version
+        // without granting a write or treating an objection as an approval.
+        point.delivered = {diff:version.diff, artifacts:collectWorkspaceArtifacts({
+          workspacePath, diffText:version.diff, replyText:"原版本独立复审",
+        })};
+      }
+      insertMessage(dataDir, { groupId, runId, mode, senderKind:"system",
+        content: `核验一致 · ${version.digest.slice(0,12)} · 确认 ${keep.length} 项，撤回 ${next.withdrawn.length} 项。`
+          + (keep.length ? "仅按确认的方案返修。" : "无需写入，重新独立审查。") });
+      return next.repairs.map(item=>item.id+" · "+item.plan).join("\n");
+    }
+    const {side} = next;
+    const member = side === "developer" ? developer : reviewer;
+    const title = side === "developer" ? "开发者独立核验" : "审查者复核处理方案";
+    updateRun(dataDir, runId, {activeMemberId:String(member.id)});
+    const msg = insertMessage(dataDir, {
+      groupId, runId, mode, senderKind:"agent", status:"running",
+      memberId:String(member.id), memberName:String(member.displayName), role:String(member.role),
+      content:title+"…",
+    });
+    const {prompt,system} = assessmentPrompt(side, state, open, requirement, version.diff);
+    const result = await executeMember({
+      dataDir,runId,ctx,member,workspacePath,prompt,systemPrompt:system,
+      secrets, readOnly:true, ephemeral:true, assessmentSchema:positionSchema(side, version.digest, issues),
+    });
+    if (ctx.controller.signal.aborted) return null;
+    validate();
+    const items = result.ok ? parsePosition(result.reply, side, state) : null;
+    if (!items) {
+      updateMessage(dataDir,String(msg.id),{status:"failed",content:title+"未完成",
+        error:result.ok ? "回复缺少本版逐项证据或格式不符" : result.error});
+      return pause(title+"未完成");
+    }
+    if (side === "developer") state.exchanges.push({developer:items});
+    else state.exchanges.at(-1)!.reviewer = items;
+    withTx(dataDir, () => {
+      updateMessage(dataDir, String(msg.id), {status:"succeeded",
+        content:`**${title} · ${version.digest.slice(0,12)}**\n\n` + describePosition(items)});
+      persistCheckpoint(dataDir, runId, point);
+    });
+  }
+  return null;
+}
+
+async function runPipeline(opts: PipelineOptions): Promise<void> {
   const { dataDir, groupId, runId, mode, images, secrets, ctx } =
     opts;
   const { point } = opts;
@@ -1567,16 +1680,20 @@ async function runPipeline(opts: {
       insertMessage(dataDir, {groupId, senderKind:"system", runId, mode,
         content:"已从 HEAD 建立独立工作树，原目录的未提交改动不会带入。交付保留在 " + workspacePath});
     }
-    if (mode === "chat") {
+    if (mode === "chat" || point.discussion) {
       for (const member of opts.targets.slice(point.completed ?? 0)) {
         if (ctx.paused) return;
         if (ctx.controller.signal.aborted) {
           updateRun(dataDir, runId, { state: "stopped", activeMemberId: "" });
           return;
         }
-        updateRun(dataDir, runId, { activeMemberId: String(member.id) });
+        updateRun(dataDir, runId, {
+          activeMemberId: String(member.id),
+          ...(point.discussion ? { currentStep: (point.completed ?? 0) + 1 } : {}),
+        });
         const roleSpec = memberRoleSpec(dataDir, member);
-        const readOnly = point.remoteReadOnly || roleSpec.accessMode !== "workspace_write";
+        const readOnly = Boolean(point.discussion) ||
+          (!point.desktopThread && (point.remoteReadOnly || roleSpec.accessMode !== "workspace_write"));
         const msg = insertMessage(dataDir, {
           groupId,
           senderKind: "agent",
@@ -1595,12 +1712,14 @@ async function runPipeline(opts: {
           runId,
           ctx,
           member,
-          workspacePath,
+          workspacePath: point.discussion && member.agentKind === "antigravity_desktop" ? "" : workspacePath,
           prompt: requirement,
-          systemPrompt: buildExecutionPrompt(roleSpec),
+          systemPrompt: point.discussion
+            ? [roleSpec.effectivePrompt, "本轮仅讨论。请独立陈述你的看法、依据和不确定性，不要修改文件、执行任务或代替其他成员作答。"].join("\n")
+            : point.desktopThread ? "" : buildExecutionPrompt(roleSpec),
           images,
           readOnly,
-          ephemeral: Boolean(point.remoteReadOnly),
+          ephemeral: Boolean(point.remoteReadOnly || point.discussion),
           secrets,
           onDelta: flusher.onDelta,
         });
@@ -1624,7 +1743,7 @@ async function runPipeline(opts: {
         }
         const diff = readOnly ? "" : captureWorkspaceDiff(workspacePath);
         if (res.ok) {
-          const verdict = roleSpec.structuredVerdict
+          const verdict = !point.discussion && !point.desktopThread && roleSpec.structuredVerdict
             ? parseReviewVerdict(res.reply).verdict
             : "";
           const violationWarning =
@@ -1645,17 +1764,22 @@ async function runPipeline(opts: {
             status: cancelled ? "cancelled" : "failed",
             error: res.error,
           });
-          updateRun(dataDir, runId, {
-            state: cancelled ? "stopped" : "failed",
-            activeMemberId: "",
-          });
-          return;
+          if (!point.discussion || cancelled || readonlyViolations.length) {
+            updateRun(dataDir, runId, { state: cancelled ? "stopped" : "failed", activeMemberId: "" });
+            return;
+          }
+          point.missingReplies = (point.missingReplies ?? 0) + 1;
         }
         point.completed = (point.completed ?? 0) + 1;
         checkpoint();
       }
-      updateRun(dataDir, runId, { state: "accepted", activeMemberId: "" });
-  logInfo("chat.completed", { groupId, runId }, dataDir);
+      if (ctx.controller.signal.aborted || ctx.paused) return;
+      if (point.missingReplies) {
+        insertMessage(dataDir, { groupId, runId, mode, senderKind: "system",
+          content: `本轮收到 ${opts.targets.length - point.missingReplies}/${opts.targets.length} 份观点，请查看未回复成员的连接状态。` });
+      }
+      updateRun(dataDir, runId, { state: point.missingReplies ? "failed" : "accepted", activeMemberId: "" });
+      logInfo("chat.completed", { groupId, runId }, dataDir);
       return;
     }
 
@@ -2106,6 +2230,14 @@ async function runPipeline(opts: {
         });
         return;
       }
+      if (!reviewer || reviewer.id === dev.id) throw new Error("缺少独立审查者");
+      let agreedPlan = "";
+      if (!point.delivered && (blockingFeedback.length || point.findings?.some(f=>!f.closed))) {
+        const plan = await verifyBlockers(opts, dev, reviewer, requirement);
+        if (plan === null || ctx.paused || ctx.controller.signal.aborted) return;
+        agreedPlan = plan;
+        blockingFeedback = point.feedback ?? [];
+      }
       let diff = point.delivered?.diff ?? "";
       let devArtifacts = point.delivered?.artifacts ?? [];
       if (!point.delivered) {
@@ -2129,7 +2261,7 @@ async function runPipeline(opts: {
           requirement,
           round: roundNum,
           blocking: blockingFeedback,
-        }) + (point.test?.status === "failed"
+        }) + (agreedPlan ? "\n已核验处理范围（只处理这些阻塞项，不扩大授权）：\n" + agreedPlan : "") + (point.test?.status === "failed"
           ? "\n本版测试失败，请修复并重新验证：\n" + point.test.detail : "");
         const devStepStarted = Date.now();
         const devStepId = startRunStep(dataDir, {
@@ -2210,7 +2342,8 @@ async function runPipeline(opts: {
         checkpoint();
       }
 
-      if (!reviewer || reviewer.id === dev.id) throw new Error("缺少独立审查者");
+      delete point.agreement;
+      checkpoint();
       if (!point.version) throw new Error("请先核对交付版本");
       assertVersion(workspacePath, point.version);
       if (ctx.controller.signal.aborted) {
@@ -2383,7 +2516,7 @@ async function runPipeline(opts: {
         insertMessage(dataDir, {
           groupId,
           senderKind: "system",
-          content: `第 ${roundNum} 轮复核通过：${summary || "无阻塞项"}。已停止自动执行，请验收当前版本。`,
+          content: `第 ${roundNum} 轮复核通过：${summary || "无阻塞项"}\n请记录当前版本的测试结果或免测原因。`,
           runId,
           mode,
         });
@@ -2416,7 +2549,7 @@ async function runPipeline(opts: {
         insertMessage(dataDir, {
           groupId,
           senderKind: "system",
-          content: `第 ${roundNum} 轮存在 ${blockingFeedback.length} 个阻塞项，自动交回 @${String(dev.displayName)} 进入第 ${roundNum + 1} 轮返修。`,
+          content: `第 ${roundNum} 轮存在 ${blockingFeedback.length} 个阻塞项，请 @${String(dev.displayName)} 先独立核验，双方达成一致后再返修。`,
           runId,
           mode,
         });
@@ -2471,7 +2604,7 @@ export function getChatState(dataDir: string, params: Data): Data {
     const after = Number(params.after) || 0;
     const refresh = Array.isArray(params.refresh) ? params.refresh.map(String).slice(0,10) : [];
     const lightweight = typeof params._remoteWrite === "boolean" || params.preview === true;
-    const fields = `rowid AS cursor,id,group_id,sender_kind,member_id,member_name,role,content,
+    const fields = `rowid AS cursor,delivery_round,id,group_id,sender_kind,member_id,member_name,role,content,
         status,run_id,mode,verdict,error,created_at,updated_at,
         ${lightweight ? "'' AS diff_text,'[]' AS images_json" : "diff_text,images_json"}`;
     const msgRows = db.prepare(`SELECT ${fields} FROM group_messages WHERE group_id=?
@@ -2507,18 +2640,24 @@ export function getChatState(dataDir: string, params: Data): Data {
           .all(runRow.id) as unknown as RunStepRow[])
       : [];
     const activeRun = runRow ? rowToRun(runRow) : null;
-    const writer = db.prepare(`SELECT w.run_id, w.root FROM workspace_writers w
+    const writer = db.prepare(`SELECT w.run_id, w.root, a.session, a.start_line, a.prompt_hash
+      FROM workspace_writers w LEFT JOIN antigravity_writes a ON a.run_id=w.run_id
       JOIN group_runs g ON g.id=w.run_id WHERE g.group_id=? AND g.state IN ('stopped','failed')
       LIMIT 1`).get(groupId);
     return {
       group,
       pendingWriter: writer ? {
         runId: writer.run_id, root: writer.root, settling: activeRuns.has(String(writer.run_id)),
+        antigravity: writer.session && typeof params._remoteWrite !== "boolean"
+          ? observeAntigravityTurn(String(writer.session), Number(writer.start_line), String(writer.prompt_hash))
+          : undefined,
       } : null,
       messages: msgRows.map(rowToMessage),
       hasOlder: !after && more,
       activeRun: activeRun
         ? { ...activeRun, canExtend: canExtend(activeRun, point), steps: stepRows.map(rowToRunStep),
+            approvedSections: activeRun.mode === "review_once" && point?.takeover &&
+              typeof params._remoteWrite !== "boolean" ? point.version?.sections ?? [] : undefined,
             partial:Boolean(point?.version?.scope), version: point?.version?.digest, workspace:point?.workspace, test:point?.test,
             findings:point?.findings ?? [], takeover:Boolean(point?.takeover), blocking:point?.feedback ?? [] }
         : null,
@@ -2534,6 +2673,7 @@ export function sendChat(dataDir: string, params: Data): Data {
     const command = params.commandId ? validText(params.commandId, 128).trim() : "";
     const fingerprint = createHash("sha256").update(JSON.stringify([
       params.content, params.body, params.mode, params.images, params.version, params.sections,
+      ...(params.desktopThread ? [params.desktopThread, params.desktopMember] : []),
     ])).digest("hex");
     if (command) {
       const prior = db.prepare("SELECT * FROM chat_commands WHERE group_id=? AND command_id=?")
@@ -2587,7 +2727,22 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   const group = getGroup(dataDir, { id: groupId });
   const members = group.members as Data[];
   if (!members.length) throw new Error("请先配置群成员");
-  let targets = parseMentions(typeof params.body === "string" ? params.body : content, members);
+  const body = typeof params.body === "string" ? params.body : content;
+  const delivery = mode === "team" ? teamDelivery(body, members) : null;
+  const discussion = delivery?.discussion === true;
+  let targets = delivery?.targets ?? parseMentions(body, members);
+  if (discussion && !targets.length) throw new Error("没有匹配到受邀成员，请重新选择");
+  if (mode === "team" && /^\/(?:讨论|分工)$/u.test(body.trim())) throw new Error("请输入问题或任务");
+
+  const desktopThread = params.desktopThread;
+  if (desktopThread !== undefined) {
+    const target = targets[0];
+    if (typeof desktopThread !== "string" || !desktopThread || mode !== "chat" ||
+        typeof params._remoteWrite === "boolean" || !group.workspacePath ||
+        !params.commandId || images.length || rawContent !== params.body || targets.length !== 1 ||
+        target.agentKind !== "codex_desktop" || target.sessionId !== desktopThread ||
+        target.id !== params.desktopMember) throw Error("原会话仅支持本机单独 @ 已绑定的 Codex 成员发送纯文本");
+  }
 
   const userMsg = insertMessage(dataDir, {
     groupId,
@@ -2633,7 +2788,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
     mode === "repair_review"
       ? DEFAULT_ROUNDS * 2
       : mode === "team"
-        ? MAX_TEAM_DELEGATIONS + 2
+        ? discussion ? targets.length : MAX_TEAM_DELEGATIONS + 2
         : 0;
   withTx(dataDir, (db) => {
     ensureChatTables(db);
@@ -2642,8 +2797,8 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
         "SELECT id FROM group_runs WHERE group_id = ? AND state IN ('running', 'paused') LIMIT 1",
       )
       .get(groupId) as { id?: string } | undefined;
-    if (params._remoteWrite !== false && (mode === "chat" || mode === "team") &&
-        (mode === "team" ? members : targets).some(m => memberRoleSpec(dataDir, m).accessMode === "workspace_write")) {
+    if (!discussion && params._remoteWrite !== false && (mode === "chat" || mode === "team") &&
+        (desktopThread || (mode === "team" ? members : targets).some(m => memberRoleSpec(dataDir, m).accessMode === "workspace_write"))) {
       availableRoot(db, String(group.workspacePath ?? ""));
     }
     if (busy?.id) {
@@ -2660,7 +2815,8 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
 
   const point: Checkpoint = {
     binding: binding(dataDir, group), pendingEpoch: 1,
-    confirmOnRestart: typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
+    desktopThread, discussion,
+    confirmOnRestart: Boolean(desktopThread) || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
       withDb(dataDir, db => Boolean(db.prepare(`SELECT 1 FROM group_members m
         JOIN agent_connections a ON a.id=m.agent_id WHERE m.group_id=? AND a.has_secret=1`).get(groupId))),
     remoteReadOnly: params._remoteWrite === false,
@@ -2679,6 +2835,8 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
       point.base = baseline(String(group.workspacePath ?? ""));
     }
   }
+  if (desktopThread) insertMessage(dataDir, {groupId, runId, senderKind: "system", mode,
+    content: "已选择发送至 Codex 原会话。本条使用桌面权限，回复仅作聊天记录。"});
   persistCheckpoint(dataDir, runId, point);
   schedule(() => startPrepared(dataDir, runId, secrets, false));
   return {
@@ -2721,7 +2879,9 @@ export function stopRun(dataDir: string, params: Data): Data {
   insertMessage(dataDir, {
     groupId: String(run.groupId),
     senderKind: "system",
-    content: "已请求终止执行并冻结后续自动交接。",
+    content: run.state === "awaiting_accept"
+      ? "已结束审查，保留交付记录。"
+      : "已停止任务，保留已完成的步骤，不再自动交接。外部执行的停止状态以宿主为准。",
     runId,
     mode: String(run.mode),
   });
@@ -2889,6 +3049,7 @@ function reviewControl(dir: string, params: Data): Data {
     resume = true;
   } else if (action === "takeover" && !point.takeover) {
     point.takeover = true;
+    delete point.agreement;
     message = "已转为人工接管，交还后重新审查";
   } else if (action === "test" && run.mode === "repair_review" && !point.takeover &&
       point.version && run.state === "awaiting_accept" && run.latestVerdict === "approved") {
@@ -2911,6 +3072,7 @@ function reviewControl(dir: string, params: Data): Data {
     }
   } else if ((action === "handback" && point.takeover) || (action === "return" && !point.takeover)) {
     point.takeover = false;
+    delete point.agreement;
     delete point.test;
     if (action === "return") {
       const note = validText(params.detail, 2000);
@@ -2918,7 +3080,7 @@ function reviewControl(dir: string, params: Data): Data {
     }
     if (action === "handback" || run.mode === "review_once") {
       const updated = snapshot(workspace,point.base);
-      if (point.version?.scope && action === "handback") {
+      if (action === "handback" && (point.version?.scope || params.sections !== undefined)) {
         if (params.version !== updated.digest || !Array.isArray(params.sections))
           throw new Error("请选择交还后的审查范围");
         point.version = selectSections(updated,params.sections);
@@ -2930,7 +3092,7 @@ function reviewControl(dir: string, params: Data): Data {
       })};
     } else {
       if (point.version) assertVersion(workspace, point.version);
-      delete point.version;
+      if (!point.feedback?.length && !point.findings?.some(f=>!f.closed)) delete point.version;
       delete point.delivered;
     }
     message = action === "handback" ? "已交还，重新独立审查" : "已退回并补充要求：" + params.detail;

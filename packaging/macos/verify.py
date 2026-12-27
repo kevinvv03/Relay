@@ -39,6 +39,11 @@ for module in ("main/index.cjs", "main/processIO.cjs", "preload/index.cjs"):
     if not (root / "app/dist" / module).is_file():
         raise SystemExit(f"Missing desktop module: {module}")
 relayd_entry = root / "relayd/main.js"
+if not (relayd_entry.parent / "antigravitySidecar.js").is_file():
+    raise SystemExit("Missing Antigravity Sidecar worker")
+web = json.loads((relayd_entry.parent / "mobile-web.json").read_text())["files"]
+if "/connect" not in web or not any(k.endswith(".js") for k in web):
+    raise SystemExit("Missing mobile browser client")
 if not relayd_entry.is_file():
     raise SystemExit(f"Missing relayd entry: {relayd_entry}")
 with tempfile.TemporaryDirectory() as directory:

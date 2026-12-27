@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { validProviderUrl } from "../../relayd/providerPresets";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   CheckCircle2,
   Cpu,
@@ -98,12 +99,12 @@ const FALLBACK_PRESETS: ProviderPreset[] = [
   },
   {
     id: "custom",
-    label: "自定义中转",
+    label: "自定义 API",
     protocol: "openai_chat",
     baseUrl: "https://",
     defaultModels: [],
     requiresKey: true,
-    hint: "New API / One API / 自建中转",
+    hint: "New API / One API / 自建服务",
   },
 ];
 
@@ -193,16 +194,12 @@ function formatDetectDetail(detail: string): string {
   if (/官方托管 App Server 已连接/.test(raw)) {
     return version ? `${version} · 运行中` : "运行中";
   }
-  if (/未验证登录状态/.test(raw)) {
-    return version ? `${version} · 未验证登录` : "未验证登录";
-  }
-  if (/Sidecar agentapi 就绪/.test(raw)) {
-    return version || "就绪";
-  }
+  if (raw.includes("Sidecar")) return raw;
   return version || raw.replace(/[()（）]/g, " ").replace(/\s+/g, " ").trim();
 }
 
 export function AgentsPanel({
+  entry,
   agents,
   detected,
   presets = FALLBACK_PRESETS,
@@ -215,6 +212,7 @@ export function AgentsPanel({
   onRemove,
   onFetchModels,
 }: {
+  entry?: "detect" | "api";
   agents: AgentConnection[];
   detected: DetectedAgent[];
   presets?: ProviderPreset[];
@@ -230,7 +228,7 @@ export function AgentsPanel({
     protocol?: ApiProtocol;
     models?: string[];
     apiKey?: string;
-  }) => Promise<void>;
+  }) => Promise<boolean | void>;
   onTest: (id: string) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
   onFetchModels?: (params: {
@@ -239,7 +237,7 @@ export function AgentsPanel({
     apiKey?: string;
   }) => Promise<{ ok: boolean; models: string[]; error: string }>;
 }) {
-  const [tab, setTab] = useState<"connected" | "detect">("connected");
+  const [tab, setTab] = useState<"connected" | "detect">(entry === "detect" ? "detect" : "connected");
   const [kind, setKind] = useState<AgentKind>("openai_compat");
   const [protocol, setProtocol] = useState<ApiProtocol>("openai_chat");
   const [activePresetId, setActivePresetId] = useState("deepseek");
@@ -251,11 +249,25 @@ export function AgentsPanel({
     "deepseek-reasoner",
   ]);
   const [apiKey, setApiKey] = useState("");
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(entry === "api");
   const [fetchingModels, setFetchingModels] = useState(false);
   const [fetchHint, setFetchHint] = useState("");
 
+  const revision = useRef(0);
+  const resetProvider = () => {
+    revision.current++;
+    setApiKey("");
+    setModelInput("");
+    setModels([]);
+    setFetchHint("");
+    setFetchingModels(false);
+  };
+  const cancel = () => {
+    resetProvider();
+    setAdding(false);
+  };
   const applyPreset = (preset: ProviderPreset) => {
+    resetProvider();
     setActivePresetId(preset.id);
     setKind("openai_compat");
     setProtocol(preset.protocol);
@@ -274,6 +286,7 @@ export function AgentsPanel({
 
   const handleFetchModels = async () => {
     if (!onFetchModels || fetchingModels) return;
+    const request = revision.current;
     setFetchingModels(true);
     setFetchHint("");
     try {
@@ -282,6 +295,7 @@ export function AgentsPanel({
         protocol,
         apiKey: apiKey.trim() || undefined,
       });
+      if (request !== revision.current) return;
       if (res.ok && res.models.length > 0) {
         setModels((prev) => Array.from(new Set([...prev, ...res.models])));
         setFetchHint(`已拉取 ${res.models.length} 个模型`);
@@ -289,20 +303,23 @@ export function AgentsPanel({
         setFetchHint(res.error || "未获取到模型，可手动输入添加");
       }
     } catch (e) {
+      if (request !== revision.current) return;
       setFetchHint(String(e).replace(/^.*Error: /, ""));
     } finally {
-      setFetchingModels(false);
+      if (request === revision.current) setFetchingModels(false);
     }
   };
 
   const submit = async () => {
+    const request = revision.current;
     const finalModels = Array.from(
       new Set([
         ...models,
         ...(modelInput.trim() ? [modelInput.trim()] : []),
       ]),
     );
-    await onSave({
+    if (invalidAddress) return;
+    const saved = await onSave({
       name:
         name.trim() ||
         (kind === "openai_compat"
@@ -315,17 +332,66 @@ export function AgentsPanel({
       models: kind === "openai_compat" ? finalModels : undefined,
       apiKey: kind === "openai_compat" ? apiKey.trim() || undefined : undefined,
     });
-    setApiKey("");
-    setModelInput("");
-    setAdding(false);
+    if (revision.current !== request || saved === false) return;
+    cancel();
     setTab("connected");
   };
 
+  const [sidecarHint, setSidecarHint] = useState("");
+  const [pendingScope, setPendingScope] = useState<string | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const refreshDetection = useEffectEvent(onDetect);
+  useEffect(() => {
+    if (pendingScope === null || tab !== "detect") return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const until = Date.now() + 120_000;
+    const check = async () => {
+      try {
+        const result = await window.relay.prepareAntigravity(pendingScope, true);
+        if (cancelled) return;
+        if (result.ready) {
+          setPendingScope(null);
+          setSidecarHint(result.detail);
+          void refreshDetection();
+          return;
+        }
+      } catch {
+        if (cancelled) return;
+      }
+      if (Date.now() >= until) {
+        setPendingScope(null);
+        setSidecarHint("尚未连接。请在 Antigravity 核对授权后重新检测。");
+      } else timer = setTimeout(check, 2000);
+    };
+    timer = setTimeout(check, 1500);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [tab, pendingScope]);
+
+  const prepareAntigravity = async (project: boolean) => {
+    setPreparing(true);
+    try {
+      const workspace = project ? await window.relay.pickWorkspace() : "";
+      if (project && !workspace) return;
+      setPendingScope(null);
+      const setup = await window.relay.prepareAntigravity(workspace);
+      setSidecarHint(setup.detail);
+      if (setup.ready) void onDetect();
+      else setPendingScope(workspace);
+    } catch (err) {
+      setSidecarHint(String(err).replace(/^.*Error: /, ""));
+    } finally {
+      setPreparing(false);
+    }
+  };
+
   const openDetect = () => {
+    cancel();
     setTab("detect");
     void onDetect();
   };
 
+  const invalidAddress = kind === "openai_compat" && !validProviderUrl(endpoint);
   const urlPreview =
     kind === "openai_compat" ? previewRequestUrl(endpoint, protocol) : "";
 
@@ -338,7 +404,7 @@ export function AgentsPanel({
             className={tab === "connected" ? "on" : ""}
             onClick={() => setTab("connected")}
           >
-            已连接 <em>{agents.length}</em>
+            已添加 <em>{agents.length}</em> · 测试通过 {agents.filter(a => a.kind === "openai_compat" && a.status === "available").length} 个 API
           </button>
           <button
             type="button"
@@ -358,10 +424,16 @@ export function AgentsPanel({
             <button
               className="primary"
               disabled={busy}
-              onClick={() => setAdding(!adding)}
+              onClick={() => {
+                if (adding) cancel();
+                else {
+                  applyPreset(presets[0]!);
+                  setAdding(true);
+                }
+              }}
             >
-              <Plus size={14} />
-              添加 API / 服务商
+              {adding ? <X size={14} /> : <Plus size={14} />}
+              {adding ? "收起表单" : "添加连接"}
             </button>
           )}
         </div>
@@ -369,6 +441,10 @@ export function AgentsPanel({
 
       {tab === "connected" && adding && (
         <div className="agent-form">
+          <div className="actions">
+            <button type="button" onClick={openDetect}>检测本机应用与 CLI</button>
+            <button type="button" onClick={() => applyPreset(presets[0]!)}>配置 API</button>
+          </div>
           {kind === "openai_compat" && (
             <div className="preset-grid" role="group" aria-label="服务商预设">
               {presets.map((p) => (
@@ -396,6 +472,9 @@ export function AgentsPanel({
                 value={kind}
                 onChange={(e) => {
                   const next = e.target.value as AgentKind;
+                  resetProvider();
+                  if (next === "openai_compat") return applyPreset(presets[0]!);
+                  setName("");
                   setKind(next);
                   if (next === "codex_desktop")
                     setEndpoint(
@@ -414,7 +493,7 @@ export function AgentsPanel({
                   else setEndpoint("https://api.deepseek.com/v1");
                 }}
               >
-                <option value="openai_compat">API Key / 自定义中转</option>
+                <option value="openai_compat">API Key / 自定义 API</option>
                 <option value="codex_desktop">Codex</option>
                 <option value="codex_cli">Codex CLI</option>
                 <option value="antigravity_desktop">Antigravity</option>
@@ -432,7 +511,7 @@ export function AgentsPanel({
                 <select
                   aria-label="接口协议"
                   value={protocol}
-                  onChange={(e) => setProtocol(e.target.value as ApiProtocol)}
+                  onChange={(e) => { resetProvider(); setProtocol(e.target.value as ApiProtocol); }}
                 >
                   <option value="openai_chat">OpenAI 兼容（/chat/completions）</option>
                   <option value="anthropic_messages">Anthropic 兼容（/v1/messages）</option>
@@ -457,7 +536,7 @@ export function AgentsPanel({
               <input
                 aria-label="连接名称"
                 value={name}
-                placeholder="例如：DeepSeek 官方 / 我的中转站"
+                placeholder="例如：DeepSeek 官方 / 我的 API"
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
@@ -475,11 +554,16 @@ export function AgentsPanel({
                   : "CLI 路径"}
             <input
               aria-label="连接地址"
+              aria-invalid={invalidAddress}
+              aria-describedby={invalidAddress ? "provider-address-hint" : undefined}
               value={endpoint}
               placeholder="https://api.deepseek.com/v1"
-              onChange={(e) => setEndpoint(e.target.value)}
+              onChange={(e) => { resetProvider(); setEndpoint(e.target.value); }}
             />
-            {urlPreview && (
+            {invalidAddress && <small id="provider-address-hint" role="alert">
+              请输入完整地址，例如 https://example.com/v1 或 http://localhost:11434
+            </small>}
+            {!invalidAddress && urlPreview && (
               <small className="url-preview">实际请求：{urlPreview}</small>
             )}
           </label>
@@ -487,7 +571,7 @@ export function AgentsPanel({
           {kind === "openai_compat" && (
             <>
               <label>
-                API Key（通过系统 safeStorage 加密保存）
+                API Key（使用系统密钥服务加密保存）
                 <input
                   aria-label="API Key"
                   type="password"
@@ -504,7 +588,7 @@ export function AgentsPanel({
                     <button
                       type="button"
                       className="link mini"
-                      disabled={fetchingModels || !endpoint.trim()}
+                      disabled={fetchingModels || invalidAddress || !endpoint.trim()}
                       onClick={() => void handleFetchModels()}
                     >
                       <Download size={12} />
@@ -529,7 +613,12 @@ export function AgentsPanel({
                     添加
                   </button>
                 </div>
-                {fetchHint && <small className="fetch-hint">{fetchHint}</small>}
+                {fetchHint && (fetchHint.startsWith("已拉取") ?
+                  <small role="status">{fetchHint}</small> :
+                  <div role="alert" className="fetch-hint">
+                    无法拉取模型，请检查地址、服务和密钥后重试，也可手动添加模型。
+                    <details><summary>技术详情</summary>{fetchHint}</details>
+                  </div>)}
                 {models.length > 0 && (
                   <div className="model-chips">
                     {models.map((m) => (
@@ -553,11 +642,11 @@ export function AgentsPanel({
           )}
 
           <div className="actions">
-            <button onClick={() => setAdding(false)}>取消</button>
+            <button onClick={cancel}>取消</button>
             <button
               className="primary"
               disabled={
-                busy ||
+                busy || invalidAddress ||
                 !endpoint.trim() ||
                 (kind === "openai_compat" &&
                   models.length === 0 &&
@@ -575,7 +664,7 @@ export function AgentsPanel({
         <div className="agent-list">
           {agents.length === 0 ? (
             <div className="empty-box">
-              <small>暂无已连接 Agent</small>
+              <small>暂无已添加的连接</small>
               <button disabled={busy} onClick={openDetect}>
                 去检测本机应用
               </button>
@@ -586,14 +675,16 @@ export function AgentsPanel({
               const modelCount = agent.models?.length ?? (agent.model ? 1 : 0);
               const isApi = agent.kind === "openai_compat";
               const isAvailable = agent.status === "available";
+              const responseTest = ["zcode_cli", "zcode_desktop", "deepseek_cli", "deepseek_desktop"].includes(agent.kind);
               const statusText =
+                agent.status === "detected" ? "已检测到" :
                 agent.status === "available"
-                  ? "可用"
+                  ? isApi ? "测试通过" : responseTest ? "已响应" : "可用"
                   : agent.status === "needs_login"
                     ? "需登录"
-                    : agent.status === "unavailable"
-                      ? "不可用"
-                      : "未验证";
+                    : (agent.status === "unavailable" || agent.status === "error")
+                      ? "连接失败"
+                      : "未测试";
               const summary = isApi
                 ? [
                     agent.protocol === "anthropic_messages"
@@ -622,6 +713,7 @@ export function AgentsPanel({
                     <div className="detect-info">
                       <b>{displayName}</b>
                       {summary && <small>{summary}</small>}
+                      {(agent.kind === "antigravity_desktop" || responseTest) && <small title={agent.detail}>{agent.detail}</small>}
                     </div>
                   </div>
                   <div className="detect-col-status">
@@ -629,8 +721,9 @@ export function AgentsPanel({
                     <span>{statusText}</span>
                   </div>
                   <div className="detect-col-action">
-                    <button disabled={busy} onClick={() => void onTest(agent.id)}>
-                      测试
+                    <button disabled={busy} onClick={() => void onTest(agent.id)}
+                      title={responseTest ? "发送一条无项目内容的测试消息，会使用模型额度" : undefined}>
+                      {responseTest ? "验证对话" : "测试"}
                     </button>
                     <button
                       className="icon-trash-subtle"
@@ -653,22 +746,27 @@ export function AgentsPanel({
         const joinedItems = detected.filter((item) =>
           agents.some((a) => a.kind === item.kind),
         );
+        const canConfigure = (item: DetectedAgent) =>
+          item.kind === "antigravity_desktop" && item.found;
+        const canAdd = (item: DetectedAgent) =>
+          item.status === "available" || item.status === "detected";
         const readyItems = detected.filter(
           (item) =>
             !agents.some((a) => a.kind === item.kind) &&
-            item.status === "available",
+            (canAdd(item) || canConfigure(item)),
         );
         const missingItems = detected.filter(
           (item) =>
             !agents.some((a) => a.kind === item.kind) &&
-            item.status !== "available",
+            !canAdd(item) && !canConfigure(item),
         );
 
         const renderDetectRow = (item: DetectedAgent) => {
           const exists = agents.some((a) => a.kind === item.kind);
           const displayName = cleanAgentName(item.name);
           const shortDetail = formatDetectDetail(item.detail);
-          const isAvailable = item.status === "available";
+          const isAvailable = canAdd(item);
+          const unverified = item.status === "detected";
           return (
             <div
               className={`detect-row ${!isAvailable && !exists ? "is-missing" : ""}`.trim()}
@@ -683,12 +781,13 @@ export function AgentsPanel({
                 />
                 <div className="detect-info">
                   <b>{displayName}</b>
-                  {shortDetail && <small>{shortDetail}</small>}
+                  {shortDetail && <small>{canConfigure(item)
+                    ? item.detail : unverified ? "已找到程序，添加后可验证对话" : shortDetail}</small>}
                 </div>
               </div>
               <div className="detect-col-status">
-                <span className={`detect-dot ${isAvailable ? "ok" : "off"}`} />
-                <span>{isAvailable ? "可用" : "未安装"}</span>
+                <span className={`detect-dot ${isAvailable && !unverified ? "ok" : "off"}`} />
+                <span>{isAvailable ? unverified ? "已检测到" : "可用" : canConfigure(item) ? "待启用" : item.found ? "未就绪" : "未安装"}</span>
               </div>
               <div className="detect-col-action">
                 {item.kind === "codex_desktop" &&
@@ -703,7 +802,7 @@ export function AgentsPanel({
                       启动
                     </button>
                   )}
-                <button
+                {(exists || isAvailable || !canConfigure(item)) && <button
                   className={
                     exists
                       ? "detect-btn joined"
@@ -721,8 +820,17 @@ export function AgentsPanel({
                   }
                 >
                   {exists ? "已接入" : isAvailable ? "接入" : "未就绪"}
-                </button>
+                </button>}
               </div>
+              {canConfigure(item) && !item.diagnostics?.lsAddressPresent && <div className="host-setup">
+                <p>首次连接由 Antigravity 管理权限。项目只授权所选目录，私聊不关联项目。请在 Automations 核对对应名称。</p>
+                <div className="actions">
+                  <button disabled={busy || preparing} onClick={() => void prepareAntigravity(true)}>设置项目连接</button>
+                  <button disabled={busy || preparing || item.diagnostics?.directConnected} onClick={() => void prepareAntigravity(false)}>{item.diagnostics?.directConnected ? "私聊已连接" : "设置私聊连接"}</button>
+                  <button disabled={detecting} onClick={openDetect}>重新检测应用</button>
+                </div>
+                {sidecarHint && <p role="status">{sidecarHint}</p>}
+              </div>}
             </div>
           );
         };
@@ -743,7 +851,7 @@ export function AgentsPanel({
                 )}
                 {readyItems.length > 0 && (
                   <div className="detect-group">
-                    <div className="detect-group-label">可接入 · {readyItems.length}</div>
+                    <div className="detect-group-label">{readyItems.some((item) => item.status !== "available") ? "本机已安装" : "可接入"} · {readyItems.length}</div>
                     {readyItems.map(renderDetectRow)}
                   </div>
                 )}

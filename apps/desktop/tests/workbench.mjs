@@ -1,5 +1,5 @@
 import { _electron as electron } from "playwright-core";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import assert from "node:assert/strict";
@@ -26,10 +26,12 @@ try {
   await see("今天想和谁协作？");
   assert.equal(await page.getByText("副本整理").count(), 0);
 
-  // Verify roles tab inside Codex-style Settings modal shows built-in roles
+  // Compare the installed runtime and visible version with the build manifest.
   await page.getByRole("button", { name: "打开设置" }).first().click();
-  await page.getByRole("button", { name: "通用与说明" }).click();
-  await see("Relay · 桌面版 " + await app.evaluate(({ app }) => app.getVersion()));
+  await page.getByRole("button", { name: "关于与快捷键", exact: true }).click();
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(await app.evaluate(({ app }) => app.getVersion()), version);
+  await see("Relay · 桌面版 " + version);
   await page.getByRole("button", { name: /角色与提示词/ }).click();
   await see("开发者");
   await see("代码评审者");
@@ -76,10 +78,11 @@ try {
     assert.equal(overflow, false, `horizontal overflow at width ${width}`);
   }
 
-  // Delete group via compact header more menu and verify welcome screen returns
-  await page.getByRole("button", { name: "更多操作" }).click();
-  await page.getByRole("button", { name: "删除群聊" }).click();
-  await see("删除协作群聊");
+  // The compact drawer exposes the same actions as a pointer context menu.
+  await page.getByRole("button", { name: "打开菜单" }).first().click();
+  await page.getByRole("button", { name: "会话操作 UI E2E 群聊" }).click();
+  await page.getByRole("menuitem", { name: "删除" }).click();
+  await see("删除群聊");
   await page.getByRole("button", { name: "确认删除" }).click();
   await see("今天想和谁协作？");
 

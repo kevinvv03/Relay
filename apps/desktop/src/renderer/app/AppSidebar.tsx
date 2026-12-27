@@ -1,11 +1,13 @@
+import { shortcuts } from "./shortcuts";
 import {
   Bug,
   Code2,
+  House,
   Layers,
   Palette,
   PanelLeft,
   Pin,
-  PinOff,
+  Archive,
   Plus,
   Search,
   Settings,
@@ -16,7 +18,9 @@ import {
 import { resolveGroupAvatarTheme } from "./avatars";
 import { formatRelativeDateTime } from "./chatUtils";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
-import type { DirectThread, Group } from "./model";
+import { useState } from "react";
+import { ConversationRow, ConversationDialog } from "./ConversationActions";
+import type { Conversation, ConversationAction, ConversationRequest, DirectThread, Group } from "./model";
 import { DEFAULT_USER_PROFILE, type UserProfile } from "./userProfile";
 
 export interface GroupSummaryMeta {
@@ -105,6 +109,8 @@ export function AppSidebar({
   userProfile = DEFAULT_USER_PROFILE,
   onPickGroup,
   onPickDirect,
+  archived = [],
+  onConversationChanged = ()=>{},
   onPinGroup,
   onPinDirect,
   onCreateGroup,
@@ -112,6 +118,7 @@ export function AppSidebar({
   onToggleSidebar,
   onOpenSettings,
   onCloseMobile,
+  onHome,
   searchBoxRef,
 }: {
   groups: Group[];
@@ -127,6 +134,8 @@ export function AppSidebar({
   userProfile?: UserProfile;
   onPickGroup: (group: Group) => void;
   onPickDirect?: (thread: DirectThread) => void;
+  archived?: Conversation[];
+  onConversationChanged?: (request:ConversationRequest)=>void;
   onPinGroup?: (group: Group, pinned: boolean) => void;
   onPinDirect?: (thread: DirectThread, pinned: boolean) => void;
   onCreateGroup: () => void;
@@ -134,8 +143,10 @@ export function AppSidebar({
   onToggleSidebar?: () => void;
   onOpenSettings: () => void;
   onCloseMobile?: () => void;
+  onHome: () => void;
   searchBoxRef: React.RefObject<HTMLInputElement | null>;
 }) {
+  const [selection,choose] = useState<{item:Conversation;action:ConversationAction}>();
   return (
     <aside className="nav">
       <div className="sidebar-chrome drag">
@@ -164,10 +175,16 @@ export function AppSidebar({
         </div>
       </div>
       <div className="brand drag">
-        <div className="brand-left">
-          <i className="mark" aria-hidden="true" />
-          <h1>Relay</h1>
-        </div>
+        <h1>
+          <button type="button" className="brand-home no-drag" onClick={onHome}
+            aria-label="返回首页" aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
+            aria-current={!activeGroupId && !activeDirectId ? "page" : undefined}
+            title={`返回首页 (${shortcuts.home.label})`}>
+            <i className="mark" aria-hidden="true" />
+            Relay
+            <House className="brand-home-hint" size={14} aria-hidden="true" />
+          </button>
+        </h1>
       </div>
 
       <div className="search-wrap">
@@ -175,12 +192,21 @@ export function AppSidebar({
           <Search size={15} />
           <input
             ref={searchBoxRef}
-            aria-label="搜索群聊"
+            aria-label="搜索会话"
+            title={shortcuts.search.detail}
+            onKeyDown={e => {
+              if (e.key === "Escape" && query && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                onQueryChange("");
+              }
+            }}
             value={query}
-            placeholder="搜索"
+            placeholder="搜索会话、成员或模型"
             onChange={(e) => onQueryChange(e.target.value)}
           />
-          <kbd>⌘ K</kbd>
+          {query ? <button className="icon-btn-subtle" aria-label="清除搜索"
+            onClick={() => { onQueryChange(""); searchBoxRef?.current?.focus(); }}><X size={14} /></button>
+            : <kbd>{shortcuts.search.label}</kbd>}
         </div>
       </div>
 
@@ -214,10 +240,9 @@ export function AppSidebar({
               : "";
 
             return (
-              <div
-                key={g.id}
-                className={`conv-item-wrap ${isSelected ? "selected" : ""} ${isPinned ? "pinned" : ""}`.trim()}
-              >
+              <ConversationRow key={g.id} item={{kind:"group",id:g.id,title:g.name}}
+                selected={isSelected} pinned={isPinned} busy={busy} choose={choose}
+                pin={onPinGroup && (()=>onPinGroup(g,!isPinned))}>
                 <button
                   type="button"
                   disabled={busy}
@@ -243,22 +268,7 @@ export function AppSidebar({
                     </div>
                   </div>
                 </button>
-                {onPinGroup && (
-                  <button
-                    type="button"
-                    className={`conv-pin-btn ${isPinned ? "active" : ""}`.trim()}
-                    title={isPinned ? "取消置顶" : "置顶会话"}
-                    aria-label={isPinned ? `取消置顶 ${g.name}` : `置顶 ${g.name}`}
-                    disabled={busy}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onPinGroup(g, !isPinned);
-                    }}
-                  >
-                    {isPinned ? <PinOff size={13} /> : <Pin size={13} />}
-                  </button>
-                )}
-              </div>
+              </ConversationRow>
             );
           })}
           {!filteredGroups.length && (
@@ -294,10 +304,9 @@ export function AppSidebar({
               const isSelected = activeDirectId === dm.id;
               const isPinned = Boolean(dm.pinned);
               return (
-                <div
-                  key={dm.id}
-                  className={`conv-item-wrap ${isSelected ? "selected" : ""} ${isPinned ? "pinned" : ""}`.trim()}
-                >
+                <ConversationRow key={dm.id} item={{kind:"direct",id:dm.id,title:dm.title}}
+                  selected={isSelected} pinned={isPinned} busy={busy} choose={choose}
+                  pin={onPinDirect && (()=>onPinDirect(dm,!isPinned))}>
                   <button
                     type="button"
                     disabled={busy}
@@ -334,31 +343,31 @@ export function AppSidebar({
                       </div>
                     </div>
                   </button>
-                  {onPinDirect && (
-                    <button
-                      type="button"
-                      className={`conv-pin-btn ${isPinned ? "active" : ""}`.trim()}
-                      title={isPinned ? "取消置顶" : "置顶私聊"}
-                      aria-label={isPinned ? `取消置顶 ${dm.title}` : `置顶 ${dm.title}`}
-                      disabled={busy}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onPinDirect(dm, !isPinned);
-                      }}
-                    >
-                      {isPinned ? <PinOff size={13} /> : <Pin size={13} />}
-                    </button>
-                  )}
-                </div>
+                </ConversationRow>
               );
             })
           ) : (
             <div className="sidebar-empty dm-empty">
-              {onCreateDirect ? "点击 + 发起独立私聊" : "独立私聊即将支持"}
+              {query.trim() ? "没有匹配的私聊" : onCreateDirect ? "点击 + 发起独立私聊" : "独立私聊即将支持"}
             </div>
           )}
         </div>
+        {archived.length > 0 && <details className="archived-conversations">
+          <summary><Archive size={15}/>已归档 <span>{archived.length}</span></summary>
+          <div className="conversation-list">
+            {archived.map(item=><ConversationRow key={item.kind+item.id} item={item}
+              busy={busy} choose={choose}>
+              <button className="conv-item" disabled={busy} title="恢复到列表"
+                onClick={()=>choose({item,action:"restore"})}>
+                <small>{item.kind==="group" ? "群聊" : "私聊"}</small>
+                <span className="conv-name">{item.title}</span>
+              </button>
+            </ConversationRow>)}
+          </div>
+        </details>}
       </div>
+      {selection && <ConversationDialog selection={selection} close={()=>choose(undefined)}
+        changed={onConversationChanged} />}
 
       <div className="sidebar-user-bar">
         <div className="user-bar-profile">

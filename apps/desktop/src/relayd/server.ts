@@ -1,3 +1,4 @@
+import { checkAntigravityScope } from "./nativeAntigravity.js";
 import { hostReview } from "./hostReview.js";
 import { randomUUID } from "node:crypto";
 import { getGroup } from "./groups.js";
@@ -7,6 +8,7 @@ import { join } from "node:path";
 import { agentDispatch } from "./agents.js";
 import { chatDispatch } from "./chat.js";
 import { ensureDataDir, type Data } from "./db.js";
+import { conversationDispatch } from "./conversations.js";
 import { directDispatch } from "./direct.js";
 import { groupDispatch } from "./groups.js";
 import { logError, logInfo, readRecentLogs } from "./logger.js";
@@ -59,7 +61,11 @@ export async function dispatch(
   const startedAt = Date.now();
   try {
     let result: Data;
-    if (method.startsWith("review.")) {
+    if (method === "agent.prepareAntigravity") {
+      if (!reviewKey || params._reviewKey !== reviewKey)
+        throw new Error("只允许桌面端准备 Sidecar");
+      result = await checkAntigravityScope(dataDir, String(params.workspacePath ?? ""), params.checkOnly === true);
+    } else if (method.startsWith("review.")) {
       if (!["review.request","review.ack"].includes(method) && (!reviewKey || params._reviewKey !== reviewKey))
         throw new Error("只允许桌面端确认审查");
       result = hostReview(dataDir, method, params);
@@ -75,6 +81,9 @@ export async function dispatch(
       result = roleDispatch(dataDir, method, params);
     } else if (method.startsWith("group.")) {
       result = groupDispatch(dataDir, method, params);
+    } else if (method.startsWith("conversation.")) {
+      if (!reviewKey || params._reviewKey !== reviewKey) throw Error("仅限桌面端管理会话");
+      result = await conversationDispatch(dataDir, method, params);
     } else if (method.startsWith("remote.")) {
       result = await remoteDispatch(dataDir, method, params, dispatch);
     } else {
