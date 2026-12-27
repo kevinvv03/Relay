@@ -257,6 +257,7 @@ export async function callOpenAiCompatibleStream(
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buf = "";
+        let finished = false;
         let full = "";
         let reasoning = "";
         while (true) {
@@ -271,11 +272,13 @@ export async function callOpenAiCompatibleStream(
             nl = buf.indexOf("\n");
             if (!line.startsWith("data:")) continue;
             const dataPayload = line.slice(5).trim();
-            if (!dataPayload || dataPayload === "[DONE]") continue;
+            if (!dataPayload) continue;
+            if (dataPayload === "[DONE]") { finished = true; continue; }
             try {
               const chunk = JSON.parse(dataPayload) as {
                 error?: { message?: unknown; code?: unknown } | string;
                 choices?: Array<{
+                  finish_reason?: string;
                   delta?: { content?: unknown; reasoning_content?: unknown };
                 }>;
               };
@@ -303,6 +306,10 @@ export async function callOpenAiCompatibleStream(
                 full += piece;
                 changed = true;
               }
+              const reason = chunk.choices?.[0]?.finish_reason;
+              if (reason && reason !== "stop")
+                return {ok:false, reply:full.trim(), error:"模型未正常完成："+reason};
+              if (reason === "stop") finished = true;
               if (changed) {
                 emittedDelta = true;
                 partialReply = full;
@@ -314,6 +321,7 @@ export async function callOpenAiCompatibleStream(
             }
           }
         }
+        if (!finished) return {ok:false, reply:full.trim(), error:"响应流提前结束，内容不完整"};
         if (!full.trim()) {
           return {
             ok: false,
@@ -333,6 +341,7 @@ export async function callOpenAiCompatibleStream(
       const body = JSON.parse(rawText) as {
         error?: { message?: unknown } | string;
         choices?: Array<{
+          finish_reason?: string;
           message?: { content?: unknown; reasoning_content?: unknown };
         }>;
       };
@@ -345,6 +354,8 @@ export async function callOpenAiCompatibleStream(
       }
       const msg = body.choices?.[0]?.message;
       const content = String(msg?.content ?? "").trim();
+      const reason = body.choices?.[0]?.finish_reason;
+      if (reason && reason !== "stop") return {ok:false,reply:content,error:"模型未正常完成："+reason};
       const reasoning = String(msg?.reasoning_content ?? "").trim();
       if (!content) {
         return { ok: false, reply: "", error: "API 响应缺少有效内容" };
@@ -480,6 +491,7 @@ export async function callAnthropicMessagesStream(
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buf = "";
+        let finished = false;
         let full = "";
         let reasoning = "";
         while (true) {
@@ -499,7 +511,7 @@ export async function callAnthropicMessagesStream(
               const ev = JSON.parse(dataPayload) as {
                 type?: string;
                 error?: { message?: unknown };
-                delta?: { type?: string; text?: unknown; thinking?: unknown };
+                delta?: { stop_reason?: string; type?: string; text?: unknown; thinking?: unknown };
               };
               if (ev.type === "error" || ev.error) {
                 return {
@@ -509,6 +521,10 @@ export async function callAnthropicMessagesStream(
                   error: `上游流式错误：${String(ev.error?.message ?? "未知错误").slice(0, 260)}`,
                 };
               }
+              if (ev.type === "message_stop") finished = true;
+              const reason = ev.delta?.stop_reason;
+              if (reason && !["end_turn","stop_sequence"].includes(reason))
+                return {ok:false,reply:full.trim(),error:"模型未正常完成："+reason};
               if (ev.type === "content_block_delta" && ev.delta) {
                 if (typeof ev.delta.thinking === "string" && ev.delta.thinking) {
                   reasoning += ev.delta.thinking;
@@ -527,6 +543,7 @@ export async function callAnthropicMessagesStream(
             }
           }
         }
+        if (!finished) return {ok:false, reply:full.trim(), error:"响应流提前结束，内容不完整"};
         if (!full.trim()) {
           return { ok: false, reply: "", error: "Anthropic 流式响应缺少有效内容" };
         }
@@ -539,6 +556,7 @@ export async function callAnthropicMessagesStream(
       }
       const rawText = await res.text();
       const body = JSON.parse(rawText) as {
+        stop_reason?: string;
         content?: Array<{ type?: string; text?: unknown; thinking?: unknown }>;
       };
       const textParts: string[] = [];
@@ -551,6 +569,8 @@ export async function callAnthropicMessagesStream(
         }
       }
       const content = textParts.join("").trim();
+      if (body.stop_reason && !["end_turn","stop_sequence"].includes(body.stop_reason))
+        return {ok:false,reply:content,error:"模型未正常完成："+body.stop_reason};
       if (!content) {
         return { ok: false, reply: "", error: "Anthropic 响应缺少有效内容" };
       }

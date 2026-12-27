@@ -1,3 +1,4 @@
+import { memberLabel } from "./memberLabel";
 import { AtSign, PanelRightClose, Pencil, Plus } from "lucide-react";
 import { AttachmentCard } from "./AttachmentCard";
 import type { ChatArtifact } from "./chatUtils";
@@ -95,6 +96,7 @@ export function GroupMemberPanel({
                 <button
                   type="button"
                   className={`rp-member-row ${isSelected ? "selected" : ""}`.trim()}
+                  title={memberLabel(m, isRunning)}
                   onClick={() => onSelectMember(isSelected ? null : m)}
                 >
                   <MemberAvatar
@@ -110,7 +112,7 @@ export function GroupMemberPanel({
                   />
                   <div className="rp-member-meta">
                     <b>{m.displayName}</b>
-                    <small>{m.roleName || roleLabels[m.role] || m.role}</small>
+                    <small>{memberLabel(m, isRunning)}</small>
                   </div>
                 </button>
 

@@ -76,13 +76,21 @@ export function withDb<T>(dataDir: string, fn: (db: DatabaseSync) => T): T {
 
 export function withTx<T>(dataDir: string, fn: (db: DatabaseSync) => T): T {
   return withDb(dataDir, (db) => {
+    if (db.isTransaction) return fn(db);
     db.exec("BEGIN IMMEDIATE");
     try {
       const result = fn(db);
       db.exec("COMMIT");
       return result;
     } catch (err) {
-      db.exec("ROLLBACK");
+      // SQLite may already have rolled back the transaction (e.g. SQLITE_FULL).
+      if (db.isTransaction) {
+        try {
+          db.exec("ROLLBACK");
+        } catch (rollbackError) {
+          throw new AggregateError([err, rollbackError], String(err), { cause: rollbackError });
+        }
+      }
       throw err;
     }
   });
@@ -98,6 +106,18 @@ function getTableColumns(db: DatabaseSync, table: string): Set<string> {
 
 export function ensureSchema(db: DatabaseSync): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS conversation_archives (
+      kind TEXT NOT NULL, owner TEXT NOT NULL, archived_at TEXT NOT NULL, PRIMARY KEY (kind, owner)
+    );
+    CREATE TABLE IF NOT EXISTS codex_session_owners (
+      thread TEXT PRIMARY KEY, kind TEXT NOT NULL, owner TEXT NOT NULL, member TEXT NOT NULL,
+      agent TEXT NOT NULL, endpoint TEXT NOT NULL, workspace TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'active'
+    );
+    CREATE INDEX IF NOT EXISTS codex_session_owner ON codex_session_owners(kind, owner);
+    CREATE TABLE IF NOT EXISTS direct_bindings (
+      id TEXT PRIMARY KEY, session TEXT NOT NULL, endpoint TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS tasks (
       id TEXT PRIMARY KEY,
       body TEXT NOT NULL,
@@ -198,6 +218,7 @@ export function ensureSchema(db: DatabaseSync): void {
       model TEXT NOT NULL DEFAULT '',
       system_prompt TEXT NOT NULL DEFAULT '',
       context_limit INTEGER NOT NULL DEFAULT 20,
+      auto_title INTEGER NOT NULL DEFAULT 0,
       pinned INTEGER NOT NULL DEFAULT 0,
       last_message_at TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
@@ -251,6 +272,10 @@ export function ensureSchema(db: DatabaseSync): void {
     );
   }
 
+  // Older clients persisted version-only probes as successful connections.
+  db.exec(`UPDATE agent_connections SET status='detected', detail='已检测到，尚未调用模型'
+    WHERE status='available' AND kind IN ('zcode_cli','zcode_desktop','deepseek_cli','deepseek_desktop')
+    AND detail LIKE '%未验证登录状态%'`);
   const agentCols = getTableColumns(db, "agent_connections");
   if (!agentCols.has("protocol")) {
     db.exec(
@@ -268,6 +293,10 @@ export function ensureSchema(db: DatabaseSync): void {
     db.exec("ALTER TABLE groups ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0");
   }
   const directCols = getTableColumns(db, "direct_threads");
+  if (!directCols.has("auto_title")) {
+    // Preserve legacy titles. Their creation intent is unknown.
+    db.exec("ALTER TABLE direct_threads ADD COLUMN auto_title INTEGER NOT NULL DEFAULT 0");
+  }
   if (!directCols.has("pinned")) {
     db.exec(
       "ALTER TABLE direct_threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",

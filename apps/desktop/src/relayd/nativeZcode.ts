@@ -70,6 +70,13 @@ function isRegularFile(filePath: string): boolean {
   }
 }
 
+export function zcodeModelHint(endpoint: string) {
+  const desktop = /\.app(?:\/Contents\/Resources\/glm\/zcode\.cjs)?\/?$/.test(endpoint.trim());
+  return desktop
+    ? "请打开 ZCode 的模型设置，添加并选择可用模型"
+    : "请在 ZCode 终端使用 /model 选择模型";
+}
+
 export function extractZcodeSessionId(output: string): string {
   const m = output.match(EXPLICIT_SESSION_LINE_RE);
   return m?.[1] && SAFE_ZCODE_SESSION_RE.test(m[1]) ? m[1] : "";
@@ -108,13 +115,18 @@ export function resolveZcodeInvocation(endpoint: string): {
     const scriptPath = resolveZcodeEmbeddedCli(target);
     if (!scriptPath) return null;
     const nodeBin = findBinary("node");
+    const provider = join(target,"Contents/Resources/config/provider/zcode-builtin.json");
+    const envExtra: Record<string,string> = {};
+    if (!process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim() && isRegularFile(provider)) {
+      envExtra.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = provider;
+    }
     if (nodeBin) {
-      return { command: nodeBin, baseArgs: [scriptPath], resolvedEndpoint: target };
+      return { command: nodeBin, baseArgs: [scriptPath], resolvedEndpoint: target, envExtra };
     }
     return {
       command: process.execPath,
       baseArgs: [scriptPath],
-      envExtra: { ELECTRON_RUN_AS_NODE: "1" },
+      envExtra: { ...envExtra, ELECTRON_RUN_AS_NODE: "1" },
       resolvedEndpoint: target,
     };
   }
@@ -168,7 +180,7 @@ export function probeZcodeCli(endpoint: string): { status: string; detail: strin
   }
   return {
     status: "available",
-    detail: `zcode ${line || "unknown"} · 已检测到（未验证登录状态）`,
+    detail: `zcode ${line || "unknown"} · 已检测到，尚未调用模型`,
   };
 }
 
@@ -386,6 +398,9 @@ export function runZcodeTurn(opts: {
           error: "",
           sessionId: detectedSession || safeSession || undefined,
         });
+      }
+      if (stderr.includes("Select a model before sending a message")) {
+        return finish({ok:false,reply,error:"ZCode 尚未选择模型。"+zcodeModelHint(opts.endpoint)});
       }
       const errDetail = stderr.trim().split("\n").slice(-5).join("\n");
       return finish({

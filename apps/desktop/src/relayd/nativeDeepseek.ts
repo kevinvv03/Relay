@@ -118,7 +118,7 @@ export function probeDeepseekCli(endpoint: string): { status: string; detail: st
   }
   return {
     status: "available",
-    detail: `dsh ${line || "unknown"} · 已检测到（未验证登录状态）`,
+    detail: `dsh ${line || "unknown"} · 已检测到，尚未调用模型`,
   };
 }
 
@@ -331,6 +331,9 @@ export function runDeepseekTurn(opts: {
           error: "",
           sessionId: detectedSession || safeSession || undefined,
         });
+      }
+      if (stderr.includes("MISSING_CREDENTIAL")) {
+        return finish({ok:false,reply,error:"DeepSeek Harness 缺少模型凭据，请在宿主的模型设置中检查授权。"});
       }
       const errDetail = stderr.trim().split("\n").slice(-5).join("\n");
       return finish({

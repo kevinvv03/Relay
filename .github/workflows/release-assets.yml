@@ -1,0 +1,32 @@
+name: Verify release downloads
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  downloads:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check installer links and SHA-256 sidecars against the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(node scripts/release-assets.mjs version)
+          tag="${TAG:-v$version}"
+          test "$tag" = "v$version"
+          gh release view "$tag" --json tagName,assets > "$RUNNER_TEMP/release.json"
+          node scripts/release-assets.mjs published "$RUNNER_TEMP/release.json"
+          gh release download "$tag" --pattern 'Relay-*' --dir "$RUNNER_TEMP/downloads"
+          node scripts/release-assets.mjs verify "$RUNNER_TEMP/downloads"

@@ -1,5 +1,7 @@
+import { shortcuts } from "./shortcuts";
+import { ReviewInbox } from "./ReviewInbox";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Menu, MessageSquare, PanelLeft, Plus, Settings, X } from "lucide-react";
+import { Menu, MessageSquare, PanelLeft, Plus, Settings, X, UsersRound, ArrowUpRight } from "lucide-react";
 import {
   applyAppearance,
   loadAppearance,
@@ -10,12 +12,15 @@ import { AppSidebar, type GroupSummaryMeta } from "./AppSidebar";
 import { formatMessageSnippet } from "./chatUtils";
 import { DirectChat } from "./DirectChat";
 import { GroupChat } from "./GroupChat";
+import { forgetDraft } from "./drafts";
 import { GroupEditor } from "./GroupModal";
 import {
   type AgentConnection,
   type AgentKind,
   type ApiProtocol,
   type DetectedAgent,
+  type Conversation,
+  type ConversationRequest,
   type DirectThread,
   type Group,
   type GroupMemberDraft,
@@ -91,11 +96,10 @@ function NewDirectModal({
   onCreate: (params: {
     agentId: string;
     model?: string;
-    title?: string;
-    systemPrompt?: string;
   }) => Promise<void>;
 }) {
-  const [agentId, setAgentId] = useState(agents[0]?.id ?? "");
+  const [savedAgentId, setAgentId] = useState("");
+  const agentId = savedAgentId || agents[0]?.id || "";
   const selectedAgent = agents.find((a) => a.id === agentId);
   const availableModels =
     selectedAgent?.models && selectedAgent.models.length > 0
@@ -104,8 +108,6 @@ function NewDirectModal({
         ? [selectedAgent.model]
         : [];
   const [model, setModel] = useState(availableModels[0] ?? "");
-  const [title, setTitle] = useState("");
-  const [systemPrompt, setSystemPrompt] = useState("");
 
   useEffect(() => {
     const nextAgent = agents.find((a) => a.id === agentId);
@@ -180,25 +182,6 @@ function NewDirectModal({
         </label>
       )}
 
-      <label>
-        会话标题（可选，默认随首条消息生成）
-        <input
-          value={title}
-          placeholder="例如：代码重构咨询"
-          onChange={(e) => setTitle(e.target.value)}
-        />
-      </label>
-
-      <label>
-        系统提示词（可选）
-        <textarea
-          rows={2}
-          value={systemPrompt}
-          placeholder="例如：请用中文简洁回答，代码示例使用 TypeScript。"
-          onChange={(e) => setSystemPrompt(e.target.value)}
-        />
-      </label>
-
       <div className="actions">
         <button onClick={onCancel}>取消</button>
         <button
@@ -208,8 +191,6 @@ function NewDirectModal({
             void onCreate({
               agentId,
               model: model.trim() || undefined,
-              title: title.trim() || undefined,
-              systemPrompt: systemPrompt.trim() || undefined,
             })
           }
         >
@@ -226,11 +207,15 @@ export function App() {
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
   const [detected, setDetected] = useState<DetectedAgent[]>([]);
   const [roles, setRoles] = useState<RoleSpec[]>([]);
+  const [archived,setArchived] = useState<Conversation[]>([]);
+  const [cleared,setCleared] = useState<Record<string,number>>({});
   const [groups, setGroups] = useState<Group[]>([]);
   const [directThreads, setDirectThreads] = useState<DirectThread[]>([]);
   const [groupSummaries, setGroupSummaries] = useState<
     Record<string, GroupSummaryMeta>
   >({});
+  const navigated = useRef(false);
+  const welcomeHeading = useRef<HTMLHeadingElement>(null);
   const [activeGroup, setActiveGroup] = useState<Group>();
   const [activeDirect, setActiveDirect] = useState<DirectThread>();
   const [busy, setBusy] = useState(false);
@@ -274,6 +259,8 @@ export function App() {
   const [toast, notify] = useState("");
   const [query, search] = useState("");
   const [modal, open] = useState("");
+  const [settingsOpen, showSettings] = useState(false);
+  const [entry, setEntry] = useState<"detect" | "api" | undefined>();
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("agents");
   const [drawer, slide] = useState("");
   const searchBox = useRef<HTMLInputElement>(null);
@@ -348,6 +335,36 @@ export function App() {
     }
   };
 
+  const loadArchive = async () => {
+    const result = await window.relay.archivedConversations();
+    setArchived(result.items);
+  };
+  function conversationChanged({kind,id,action}:ConversationRequest) {
+    if (action === "delete") forgetDraft(`${kind}:${id}`);
+    if (action === "clear") setCleared(prev=>({...prev,[id]:(prev[id]??0)+1}));
+    if (action === "delete" || action === "archive") {
+      if (kind === "group") {
+        setActiveGroup(prev=>prev?.id===id ? undefined : prev);
+        setGroups(prev=>prev.filter(g=>g.id!==id));
+      } else {
+        setActiveDirect(prev=>prev?.id===id ? undefined : prev);
+        setDirectThreads(prev=>prev.filter(dm=>dm.id!==id));
+      }
+    }
+    void attempt(async ()=>{
+      if (kind === "group") {
+        const next = await loadGroups();
+        setActiveGroup(prev=>prev?.id===id ? next.find(g=>g.id===id) : prev);
+      } else {
+        const next = await loadDirectThreads();
+        setActiveDirect(prev=>prev?.id===id ? next.find(dm=>dm.id===id) : prev);
+      }
+      await loadArchive();
+      notify({rename:"已重命名",delete:"已删除会话",archive:"已归档，可在左栏恢复",restore:"已恢复到列表",
+        clear:"已清空历史",instructions:"已更新会话指令"}[action]);
+    });
+  }
+
   const groupsRef = useRef<Group[]>(groups);
   useEffect(() => {
     groupsRef.current = groups;
@@ -398,7 +415,14 @@ export function App() {
     }
   }
 
+  function home() {
+    pickGroup();
+    search("");
+    requestAnimationFrame(() => welcomeHeading.current?.focus());
+  }
+
   function pickGroup(group?: Group) {
+    navigated.current = true;
     setActiveGroup(group);
     setActiveDirect(undefined);
     slide("");
@@ -406,19 +430,22 @@ export function App() {
   }
 
   function pickDirect(thread?: DirectThread) {
+    navigated.current = true;
     setActiveDirect(thread);
     setActiveGroup(undefined);
     slide("");
     open("");
   }
 
-  function openSettings(tab: SettingsTab = "agents") {
+  function openSettings(tab: SettingsTab = "agents", start?: "detect" | "api") {
+    setEntry(start);
+    notify("");
     setSettingsTab(tab);
     if (tab === "agents") {
       void loadAgents();
       void loadPresets();
     }
-    open("settings");
+    showSettings(true);
     slide("");
   }
 
@@ -428,16 +455,19 @@ export function App() {
       connect(st.runtime || (st.python ? `python-${st.python}` : ""));
       await loadAgents();
       await loadPresets();
+      await loadArchive();
       await loadRoles();
       const [loadedGroups, loadedDirects] = await Promise.all([
         loadGroups(),
         loadDirectThreads(),
       ]);
-      if (loadedGroups[0]) setActiveGroup(loadedGroups[0]);
-      else if (loadedDirects[0]) setActiveDirect(loadedDirects[0]);
+      if (!navigated.current) {
+        if (loadedGroups[0]) setActiveGroup(loadedGroups[0]);
+        else if (loadedDirects[0]) setActiveDirect(loadedDirects[0]);
+      }
       for (const g of loadedGroups) {
         try {
-          const state = await window.relay.chatState(g.id);
+          const state = await window.relay.chatState(g.id,{limit:1,preview:true});
           handleMessagesChange(g.id, state.messages);
         } catch {
           /* ignore per-group preview errors */
@@ -445,8 +475,14 @@ export function App() {
       }
     });
     const key = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || document.querySelector("dialog[open]")) return;
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === shortcuts.home.key) {
+        e.preventDefault();
+        home();
+        return;
+      }
       if (e.key === "Escape") slide("");
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === shortcuts.search.key) {
         e.preventDefault();
         setSidebarHidden(false);
         try {
@@ -457,7 +493,7 @@ export function App() {
         slide("left");
         requestAnimationFrame(() => searchBox.current?.focus());
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === shortcuts.sidebar.key) {
         const target = e.target as HTMLElement | null;
         const isEditable =
           target &&
@@ -488,6 +524,7 @@ export function App() {
     >
       <div className="veil" onClick={() => slide("")} />
 
+      <ReviewInbox />
       <AppSidebar
         groups={groups}
         filteredGroups={filteredGroups}
@@ -502,6 +539,8 @@ export function App() {
         userProfile={userProfile}
         onPickGroup={(g) => pickGroup(g)}
         onPickDirect={(dm) => pickDirect(dm)}
+        archived={archived}
+        onConversationChanged={conversationChanged}
         onPinGroup={(g, pinned) => {
           void (async () => {
             try {
@@ -533,29 +572,23 @@ export function App() {
         onToggleSidebar={toggleSidebar}
         onOpenSettings={() => openSettings("agents")}
         onCloseMobile={() => slide("")}
+        onHome={home}
         searchBoxRef={searchBox}
       />
 
       <div className="center">
         {activeDirect ? (
-          <DirectChat
+          <DirectChat key={activeDirect.id+":"+(cleared[activeDirect.id]??0)}
             thread={activeDirect}
             sidebarHidden={sidebarHidden}
             userProfile={userProfile}
             onToggleSidebar={toggleSidebar}
             onOpenNav={() => slide("left")}
             onThreadUpdated={handleDirectUpdated}
-            onDeleted={() => {
-              void attempt(async () => {
-                const remaining = await loadDirectThreads();
-                if (remaining[0]) pickDirect(remaining[0]);
-                else pickGroup(groups[0]);
-              });
-            }}
             onNotify={notify}
           />
         ) : activeGroup ? (
-          <GroupChat
+          <GroupChat key={activeGroup.id}
             group={activeGroup}
             busy={busy}
             sidebarHidden={sidebarHidden}
@@ -564,7 +597,6 @@ export function App() {
             onOpenNav={() => slide("left")}
             onEdit={() => open("group-edit")}
             onManageAgents={() => openSettings("agents")}
-            onDelete={() => open("group-remove")}
             onNotify={notify}
             onMessagesChange={handleMessagesChange}
           />
@@ -593,21 +625,25 @@ export function App() {
             </div>
             <div className="welcome-card">
               <div className="welcome-icon">
-                <MessageSquare size={26} />
+                <UsersRound size={28} />
               </div>
-              <span className="eyebrow">AI COLLABORATION</span>
-              <h2>创建你的第一个协作群聊</h2>
-              <p className="welcome-desc">
-                接入本机 Codex、Antigravity 或 DeepSeek / OpenAI / Anthropic /
-                自定义中转 API，开启独立私聊或群聊协作。
-              </p>
+              <h2 tabIndex={-1} ref={welcomeHeading}>今天想和谁协作？</h2>
+              {!agents.length ? <>
+                <p className="welcome-desc">连接第一个 Agent，然后发起私聊或创建协作群。</p>
+                <div className="welcome-actions">
+                  <button className="primary" disabled={busy} onClick={() => openSettings("agents", "detect")}>
+                    检测本机 Agent
+                  </button>
+                  <button disabled={busy} onClick={() => openSettings("agents", "api")}>添加 API</button>
+                </div>
+              </> : <p className="welcome-desc">在群聊里分工和审查代码，或与一个 Agent 单独对话。</p>}
               <div className="welcome-actions">
                 <button
-                  className="primary"
+                  className={agents.length ? "primary" : ""}
                   disabled={busy}
                   onClick={() => open("group-create")}
                 >
-                  <Plus size={16} />
+                  <Plus size={17} />
                   新建群聊
                 </button>
                 <button
@@ -622,7 +658,7 @@ export function App() {
                   onClick={() => openSettings("agents")}
                 >
                   <Settings size={15} />
-                  打开设置
+                  管理连接 <ArrowUpRight size={13} />
                   {availableAgentsCount > 0 ? ` (${availableAgentsCount})` : ""}
                 </button>
               </div>
@@ -631,7 +667,7 @@ export function App() {
         )}
       </div>
 
-      {modal === "settings" && (
+      {settingsOpen && (
         <SettingsModal
           activeTab={settingsTab}
           onTabChange={(tab) => {
@@ -641,7 +677,10 @@ export function App() {
               void loadPresets();
             }
           }}
-          onClose={() => open("")}
+          entry={entry}
+          feedback={toast}
+          groups={groups}
+          onClose={() => { showSettings(false); notify(""); }}
           runtime={runtime}
           agents={agents}
           detected={detected}
@@ -678,7 +717,7 @@ export function App() {
               );
             })
           }
-          onSaveAgent={(params: {
+          onSaveAgent={async (params: {
             name: string;
             kind: AgentKind;
             endpoint: string;
@@ -686,15 +725,18 @@ export function App() {
             protocol?: ApiProtocol;
             models?: string[];
             apiKey?: string;
-          }) =>
-            attempt(async () => {
+          }) => {
+            let saved = false;
+            await attempt(async () => {
               await window.relay.saveAgent(params);
+              saved = true;
               await loadAgents();
               await loadGroups();
               await loadDirectThreads();
               notify("已保存 Agent 连接");
-            })
-          }
+            });
+            return saved;
+          }}
           onFetchModels={(params) => window.relay.fetchModels(params)}
           onTestAgent={(id) =>
             attempt(async () => {
@@ -732,19 +774,25 @@ export function App() {
               notify("已恢复默认系统提示词");
             })
           }
-          onCreateCustomRole={(params: {
+          onCreateCustomRole={async (params: {
+            id?: string;
             name: string;
             description: string;
             accessMode: RoleAccessMode;
             promptText: string;
             structuredVerdict: boolean;
-          }) =>
-            attempt(async () => {
-              await window.relay.createCustomRole(params);
+          }) => {
+            let saved = false;
+            await attempt(async () => {
+              if (params.id) await window.relay.updateCustomRole({ ...params, id: params.id });
+              else await window.relay.createCustomRole(params);
+              saved = true;
               await loadRoles();
-              notify("已创建自定义角色");
-            })
-          }
+              await loadGroups();
+              notify(params.id ? "已更新自定义角色" : "已创建自定义角色");
+            });
+            return saved;
+          }}
           onRemoveCustomRole={(id) =>
             attempt(async () => {
               await window.relay.removeCustomRole(id);
@@ -757,7 +805,6 @@ export function App() {
 
       {(modal === "group-create" ||
         modal === "group-edit" ||
-        modal === "group-remove" ||
         modal === "direct-create") && (
         <Modal
           wide={modal === "group-create" || modal === "group-edit"}
@@ -765,7 +812,6 @@ export function App() {
             {
               "group-create": "创建协作群聊",
               "group-edit": "编辑群聊与成员",
-              "group-remove": "删除协作群聊",
               "direct-create": "新建独立私聊",
             }[modal] || ""
           }
@@ -785,7 +831,7 @@ export function App() {
                 })
               }
             />
-          ) : modal === "group-create" || modal === "group-edit" ? (
+          ) : (
             <GroupEditor
               initial={modal === "group-edit" ? activeGroup : undefined}
               agents={agents}
@@ -818,36 +864,12 @@ export function App() {
                 })
               }
             />
-          ) : (
-            <>
-              <p>
-                将删除群聊「{activeGroup?.name}
-                」及其成员绑定，已绑定的项目目录和 Agent 连接不受影响。
-              </p>
-              <div className="actions">
-                <button onClick={() => open("")}>取消</button>
-                <button
-                  className="primary"
-                  disabled={busy}
-                  onClick={() =>
-                    void attempt(async () => {
-                      if (!activeGroup) return;
-                      await window.relay.removeGroup(activeGroup.id);
-                      const remaining = await loadGroups();
-                      pickGroup(remaining[0]);
-                      notify("已删除群聊");
-                    })
-                  }
-                >
-                  确认删除
-                </button>
-              </div>
-            </>
           )}
+          {toast && !settingsOpen && <div className="toast" role="status">{toast}</div>}
         </Modal>
       )}
 
-      {toast && (
+      {toast && !settingsOpen && !modal && (
         <div className="toast" role="status">
           {toast}
         </div>

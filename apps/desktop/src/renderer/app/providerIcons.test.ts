@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { PROVIDER_PRESETS } from "../../relayd/providerPresets";
 import { resolveProviderBrand } from "./providerIcons";
 
 describe("resolveProviderBrand", () => {
@@ -15,8 +16,14 @@ describe("resolveProviderBrand", () => {
     expect(resolveProviderBrand("http://127.0.0.1:11434/v1", "Local")).toBe("ollama");
   });
 
+  it("labels compatible endpoints consistently without changing persisted IDs", () => {
+    expect(PROVIDER_PRESETS.find(item => item.id === "custom")).toMatchObject({
+      label: "自定义 API", protocol: "openai_chat", requiresKey: true,
+    });
+  });
+
   it("avoids false positives on custom relay paths containing provider words", () => {
-    expect(resolveProviderBrand("https://relay.example.com/openai-compat/v1", "自建中转")).toBeNull();
-    expect(resolveProviderBrand("https://relay.example.com/v1", "自建中转")).toBeNull();
+    expect(resolveProviderBrand("https://relay.example.com/openai-compat/v1", "自建服务")).toBeNull();
+    expect(resolveProviderBrand("https://relay.example.com/v1", "自建服务")).toBeNull();
   });
 });

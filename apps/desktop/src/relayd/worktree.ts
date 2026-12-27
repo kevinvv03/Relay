@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export interface RunWorktree {
@@ -85,34 +85,13 @@ export function diffRunWorktree(wt: RunWorktree): string {
 
 export function removeRunWorktree(wt: RunWorktree, deleteBranch = true): void {
   if (existsSync(wt.worktreePath)) {
-    try {
-      execFileSync("git", ["worktree", "remove", "--force", wt.worktreePath], {
-        cwd: wt.repoRoot,
-        stdio: ["ignore", "pipe", "pipe"],
-        timeout: 10_000,
-      });
-    } catch {
-      rmSync(wt.worktreePath, { recursive: true, force: true });
-      try {
-        execFileSync("git", ["worktree", "prune"], {
-          cwd: wt.repoRoot,
-          stdio: ["ignore", "pipe", "pipe"],
-          timeout: 5_000,
-        });
-      } catch {
-        /* best effort prune */
-      }
-    }
+    execFileSync("git", ["worktree", "remove", wt.worktreePath], {
+      cwd: wt.repoRoot, stdio: "pipe", timeout: 10_000,
+    });
   }
   if (deleteBranch) {
-    try {
-      execFileSync("git", ["branch", "-D", wt.branchName], {
-        cwd: wt.repoRoot,
-        stdio: ["ignore", "pipe", "pipe"],
-        timeout: 5_000,
-      });
-    } catch {
-      /* branch may already be merged or removed */
-    }
+    execFileSync("git", ["branch", "-d", wt.branchName], {
+      cwd: wt.repoRoot, stdio: "pipe", timeout: 5_000,
+    });
   }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   Copy,
@@ -38,6 +38,12 @@ export function RemoteControlPanel({
   const [allowRemoteWrite, setAllowRemoteWrite] = useState(false);
   const [busy, setBusy] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
+  const [client,setClient] = useState<"app"|"browser">("app");
+  const [network,setNetwork] = useState("");
+  const [pairError, setPairError] = useState("");
+  const pairDialog = useRef<HTMLDialogElement>(null);
+  const temporary = useRef(false);
+  const mounted = useRef(false);
   const [copiedUri, setCopiedUri] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -68,13 +74,49 @@ export function RemoteControlPanel({
   }, [status?.enabled, qrOpen, refresh]);
 
   useEffect(() => {
-    if (!qrOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setQrOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    if (qrOpen) pairDialog.current?.showModal();
   }, [qrOpen]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (temporary.current) {
+        temporary.current = false;
+        void window.relay.remoteStop().catch(() => undefined);
+      }
+    };
+  }, []);
+
+  const closePair = async (keep = false) => {
+    if (busy) return;
+    setPairError("");
+    if (!temporary.current && !keep && status?.pendingPair?.client==="browser") {
+      setBusy(true);
+      try {
+        setStatus(await window.relay.remoteCancelPairCode(status.pendingPair.code));
+      } catch {
+        setPairError("未能取消本次配对，请重试或关闭连接。");
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    if (temporary.current && !keep) {
+      setBusy(true);
+      try {
+        setStatus(await window.relay.remoteStop());
+      } catch (error) {
+        setPairError("连接未关闭，请重试。" + String(error));
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    temporary.current = false;
+    pairDialog.current?.close();
+    setQrOpen(false);
+  };
 
   const startBridge = async (
     mode: "cloud" | "lan",
@@ -166,42 +208,63 @@ export function RemoteControlPanel({
     }
   };
 
-  const openPairModal = async () => {
+  const openPairModal = async (target:"app"|"browser"="app") => {
     if (busy || !status) return;
     setBusy(true);
+    setPairError("");
     try {
-      let current = status;
+      setClient(target);
+      setNetwork("");
+      let current = await window.relay.remoteStatus();
+      if (!mounted.current) return;
+      setStatus(current);
       if (!current.enabled) {
-        current = await startBridge(connMode, allowRemoteWrite);
+        temporary.current = true;
+        const mode = target==="browser" ? "lan" : connMode;
+        setConnMode(mode);
+        current = await startBridge(mode, allowRemoteWrite);
+        if (!temporary.current) return;
       }
       if (!current.tunnel) {
-        await window.relay.remoteCreatePairCode();
+        await window.relay.remoteCreatePairCode(target);
         await refresh();
         setNowMs(Date.now());
       }
       setQrOpen(true);
     } catch (e) {
+      if (temporary.current) {
+        try {
+          setStatus(await window.relay.remoteStop());
+          temporary.current = false;
+        } catch {
+          setQrOpen(true);
+        }
+      }
       onNotify?.(String(e).replace(/^.*Error: /, ""));
     } finally {
       setBusy(false);
     }
   };
 
-  const regenerateQr = async () => {
+  const regenerateQr = async (target=client) => {
     if (busy || !status) return;
     setBusy(true);
+    setPairError("");
+    setClient(target);
     try {
-      if (connMode === "cloud") {
+      if (status.tunnel) {
         await window.relay.remoteStop();
-        await startBridge("cloud", allowRemoteWrite);
+        if (!mounted.current) return;
+        await startBridge("cloud", allowRemoteWrite, status.tunnel?.relayUrl || relayUrl);
       } else {
-        await window.relay.remoteCreatePairCode();
+        await window.relay.remoteCreatePairCode(target);
         await refresh();
         setNowMs(Date.now());
       }
-      onNotify?.("已刷新配对二维码");
+      setNowMs(Date.now());
     } catch (e) {
-      onNotify?.(String(e).replace(/^.*Error: /, ""));
+      await refresh();
+      setPairError("无法刷新配对，请检查中继地址并重试。" + String(e).replace(/^.*Error: /, ""));
     } finally {
       setBusy(false);
     }
@@ -235,8 +298,24 @@ export function RemoteControlPanel({
   const pairRemainingSec = status?.pendingPair
     ? Math.max(0, Math.floor((Date.parse(status.pendingPair.expiresAt) - nowMs) / 1000))
     : 0;
-  const qrValue = status?.tunnel?.pairUri || status?.pendingPair?.qrPayload || "";
   const tunnelStatus = status?.tunnel?.status;
+  const localOnly = /^(?:wss?|https?):\/\/(?:localhost|127\.[\d.]+|\[::1\])(?::|\/|$)/i.test(status?.tunnel?.relayUrl || relayUrl);
+  const browser = client==="browser";
+  const canBrowser = Boolean(status?.tunnel ? status.tunnel.browserUrl : status?.browserAvailable);
+  const paired = !status?.tunnel && status?.devices.some(d=>d.id===status.pairedId);
+  const pending = status?.pendingPair;
+  const ip = status?.lanIps.includes(network) ? network : status?.lanIp;
+  const lanUrl = ip ? "http://"+ip+":"+status?.port : "";
+  const lanQr = !pending || pending.client!==client || !lanUrl ? "" :
+    browser ? lanUrl+"/connect#relay-lan="+pending.code : JSON.stringify({url:lanUrl,code:pending.code});
+  const qrValue = !status?.enabled || busy ? "" : status.tunnel
+    ? tunnelStatus === "connected" && !localOnly ? (browser ? status.tunnel.browserUrl || "" : status.tunnel.pairUri) : ""
+    : pairRemainingSec > 0 ? lanQr : "";
+  const connectionHint = localOnly && connMode === "cloud"
+    ? "回环地址仅本机可用，请更换中继地址。"
+    : tunnelStatus === "connecting" ? "正在连接中继…"
+    : connMode === "cloud" ? "中继未连接，请检查地址和网络后重试。"
+    : !ip ? "未检测到可访问的局域网地址，请连接 Wi-Fi 后重新开启。" : "配对码已失效，请重试。";
 
   return (
     <div className="remote-panel">
@@ -260,17 +339,28 @@ export function RemoteControlPanel({
               disabled={busy || !status}
               onClick={() => void openPairModal()}
             >
-              添加
+              {status?.enabled ? "添加设备" : "开启连接并配对"}
             </button>
           </div>
         </div>
 
+        <div className="remote-row remote-browser">
+          <div className="remote-row-copy">
+            <b>用手机浏览器连接</b>
+            <small>{status?.tunnel
+              ? canBrowser ? "用系统相机扫码，通过受信任的 HTTPS 网页连接。" : "此版本未配置受信任的 HTTPS 网页。可切换至局域网，或使用应用扫码。"
+              : canBrowser ? "无需安装应用。开启后使用未加密的局域网，仅限同一可信 Wi-Fi。" : "请使用附带网页客户端的桌面安装包。"}</small>
+          </div>
+          <button type="button" className="remote-btn-soft" disabled={busy || !canBrowser}
+            onClick={()=>void openPairModal("browser")}>浏览器扫码</button>
+        </div>
+        {!status?.enabled && <small>配对时临时开启连接，取消或关闭配对窗口后自动关闭。可选择保持连接。</small>}
         <div className="remote-row">
           <div className="remote-row-copy">
             <b>允许连接</b>
             {status?.enabled && status.tunnel && (
-              <small className="remote-inline-status">
-                <Lock size={11} />
+              <small className={tunnelStatus === "connected" ? "remote-inline-status" : ""}>
+                {tunnelStatus === "connected" && <Lock size={11} />}
                 {tunnelStatus === "connected"
                   ? "端到端加密已连接"
                   : tunnelStatus === "connecting"
@@ -391,12 +481,13 @@ export function RemoteControlPanel({
       </section>
 
       {qrOpen && (
-        <div
+        <dialog
+          ref={pairDialog}
           className="remote-qr-overlay"
-          role="dialog"
+          onCancel={e => { e.preventDefault(); void closePair(); }}
           aria-modal="true"
           aria-label="扫码连接这台 Mac"
-          onClick={() => setQrOpen(false)}
+          onClick={() => void closePair()}
         >
           <div
             className="remote-qr-card"
@@ -406,21 +497,39 @@ export function RemoteControlPanel({
               type="button"
               className="remote-qr-close icon-btn-subtle"
               aria-label="关闭扫码弹窗"
-              onClick={() => setQrOpen(false)}
+              disabled={busy}
+              onClick={() => void closePair()}
             >
               <X size={16} />
             </button>
-            <h4>在手机上扫码连接这台 Mac</h4>
-            <small className="remote-qr-sub">
-              {status?.tunnel
-                ? "端到端加密 · 全球可用"
-                : "局域网直连 · 仅限可信 Wi-Fi"}
+            <h4>{paired ? "设备已连接" : "扫码连接这台 Mac"}</h4>
+            {!paired && <div className="theme-segmented" role="radiogroup" aria-label="扫码方式">
+              {(["browser","app"] as const).map(target=>
+                <button key={target} type="button" role="radio" aria-checked={client===target}
+                  className={client===target ? "active" : ""}
+                  disabled={busy || (target==="browser" && !canBrowser)}
+                  onClick={()=>{
+                    if (target===client) return;
+                    if (status?.tunnel) setClient(target);
+                    else void regenerateQr(target);
+                  }}>{target==="browser" ? "浏览器扫码" : "应用扫码"}</button>)}
+            </div>}
+            <small className="remote-qr-sub" role="status">
+              {paired ? "可在设备列表中随时撤销访问。" : !qrValue ? connectionHint : browser
+                ? status?.tunnel ? "用系统相机扫码，在受信任的网页中确认加密连接。"
+                  : "用系统相机扫码，在浏览器中打开。仅限可信 Wi-Fi，网页授权最长 8 小时。"
+                : status?.tunnel ? "用 Relay 应用扫码，建立加密连接。"  : "用 Relay 应用扫码。Android 请切换到「浏览器扫码」。"}
             </small>
+            {!paired && !status?.tunnel && status && status.lanIps.length>1 &&
+              <select aria-label="手机可访问的本机地址" value={ip} onChange={e=>setNetwork(e.target.value)}>
+                {status.lanIps.map(value=><option key={value}>{value}</option>)}
+              </select>}
+            {pairError && <small role="alert">{pairError}</small>}
             <div className="remote-qr-frame">
-              {qrValue ? (
+              {paired ? <Check size={68} color="#008459" aria-label="已配对" /> : qrValue ? (
                 <QrCodeSvg value={qrValue} size={196} />
               ) : (
-                <div className="remote-qr-loading">正在生成二维码…</div>
+                <div className="remote-qr-loading">{busy ? "正在刷新…" : "暂不可配对"}</div>
               )}
             </div>
             {!status?.tunnel && status?.pendingPair && pairRemainingSec > 0 && (
@@ -428,7 +537,7 @@ export function RemoteControlPanel({
                 配对码 <strong>{status.pendingPair.code}</strong> · {pairRemainingSec}s
               </div>
             )}
-            <div className="remote-qr-actions">
+            {!paired && <div className="remote-qr-actions">
               <button
                 type="button"
                 className="icon-btn-subtle"
@@ -441,17 +550,25 @@ export function RemoteControlPanel({
               </button>
               <button
                 type="button"
-                className="icon-btn-subtle"
-                aria-label="刷新二维码"
-                title="刷新二维码"
+                className={qrValue ? "icon-btn-subtle" : "remote-btn-soft"}
+                aria-label={qrValue ? "刷新二维码" : "重试连接"}
+                title={qrValue ? "刷新二维码" : "重试连接"}
                 disabled={busy}
                 onClick={() => void regenerateQr()}
               >
                 <RefreshCw size={15} />
+                {!qrValue && "重试"}
               </button>
-            </div>
+            </div>}
+            {!paired && !temporary.current && browser && !status?.tunnel &&
+              <button disabled={busy} onClick={()=>void closePair()}>取消本次配对</button>}
+            {paired && !temporary.current && <button className="primary" onClick={()=>void closePair(true)}>完成</button>}
+            {temporary.current && <div className="actions">
+              <button disabled={busy} onClick={() => void closePair()}>取消并关闭连接</button>
+              <button className="primary" disabled={!qrValue && !paired} onClick={() => void closePair(true)}>保持连接</button>
+            </div>}
           </div>
-        </div>
+        </dialog>
       )}
     </div>
   );

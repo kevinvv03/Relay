@@ -71,3 +71,9 @@ describe("AgentScope-inspired TeamPipeline helpers", () => {
     expect(synthesis.length).toBeLessThan(2000);
   });
 });
+
+it("distinguishes a deliberately empty plan from invalid dispatch", () => {
+  expect(parseLeaderPlan('{"summary":"done","delegations":[]}', MEMBERS).delegations).toEqual([]);
+  expect(() => parseLeaderPlan("no plan", MEMBERS)).toThrow();
+  expect(() => parseLeaderPlan('{"summary":"go","delegations":[{"memberId":"unknown","task":"test"}]}', MEMBERS)).toThrow();
+});

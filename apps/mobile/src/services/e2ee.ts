@@ -1,3 +1,4 @@
+import { getRandomValues } from "expo-crypto";
 import { gcm } from "@noble/ciphers/aes";
 
 export interface E2eeEnvelope {
@@ -72,12 +73,8 @@ function decodeBase64Url(input: string): Uint8Array {
 
 function getRandomBytes(length: number): Uint8Array {
   const out = new Uint8Array(length);
-  const cryptoObj = globalThis.crypto;
-  if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {
-    cryptoObj.getRandomValues(out);
-    return out;
-  }
-  throw new Error("当前运行环境缺少安全随机数生成器 (crypto.getRandomValues)");
+  getRandomValues(out);
+  return out;
 }
 
 function decodeKey(keyB64Url: string): Uint8Array {

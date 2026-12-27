@@ -40,10 +40,11 @@ class MobileTunnelManager {
 
   private ensureSocket(tunnel: TunnelConfig): Promise<WebSocket> {
     const key = `${tunnel.relayUrl}|${tunnel.roomId}`;
-    if (this.ws && this.activeKey === key && this.ws.readyState === WebSocket.OPEN) {
+    const sameRoom = this.activeKey === key && this.activeRoomKey === tunnel.roomKey;
+    if (this.ws && sameRoom && this.ws.readyState === WebSocket.OPEN) {
       return Promise.resolve(this.ws);
     }
-    if (this.openPromise && this.activeKey === key) {
+    if (this.openPromise && sameRoom) {
       return this.openPromise;
     }
     this.disconnect();
@@ -53,11 +54,11 @@ class MobileTunnelManager {
     this.replayGuard = new ReplayGuard();
 
     const url = toClientWsUrl(tunnel.relayUrl, tunnel.roomId);
+    const ws = new WebSocket(url, ["relay-v1"]);
+    this.ws = ws;
     const promise = new Promise<WebSocket>((resolve, reject) => {
-      const ws = new WebSocket(url, ["relay-v1"]);
-      this.ws = ws;
       const connectTimer = setTimeout(() => {
-        this.openPromise = null;
+        if (this.ws === ws) this.openPromise = null;
         try {
           ws.close();
         } catch {
@@ -68,23 +69,27 @@ class MobileTunnelManager {
 
       ws.onopen = () => {
         clearTimeout(connectTimer);
+        if (this.ws !== ws) return reject(new Error("连接已切换"));
         this.openPromise = null;
         resolve(ws);
       };
       ws.onmessage = (event) => {
+        if (this.ws !== ws) return;
         const raw = typeof event.data === "string" ? event.data : "";
         if (!raw || raw.length > MAX_INCOMING_FRAME_BYTES) return;
         this.handleMessage(raw);
       };
       ws.onerror = () => {
         clearTimeout(connectTimer);
-        this.openPromise = null;
+        if (this.ws === ws) this.openPromise = null;
         reject(new Error("无法连接到云中继服务"));
       };
       ws.onclose = () => {
         clearTimeout(connectTimer);
+        reject(new Error("加密连接已断开，请重试"));
+        if (this.ws !== ws) return;
         this.openPromise = null;
-        if (this.ws === ws) this.ws = null;
+        this.ws = null;
         this.failAll(new Error("加密连接已断开，请重试"));
       };
     });
@@ -147,7 +152,13 @@ class MobileTunnelManager {
     params: Record<string, unknown> = {},
   ): Promise<T> {
     const ws = await this.ensureSocket(tunnel);
+    if (ws !== this.ws || ws.readyState !== WebSocket.OPEN) throw new Error("加密连接已断开，请重试");
     const id = `m_${Date.now()}_${this.reqSeq++}`;
+    const env = encryptEnvelopeV2(tunnel.roomKey, JSON.stringify({ id, method, params }), {
+      roomId: tunnel.roomId,
+      dir: "c2h",
+      seq: this.outSeq++,
+    });
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -158,16 +169,13 @@ class MobileTunnelManager {
         reject,
         timer,
       });
-      const env = encryptEnvelopeV2(
-        tunnel.roomKey,
-        JSON.stringify({ id, method, params }),
-        {
-          roomId: tunnel.roomId,
-          dir: "c2h",
-          seq: this.outSeq++,
-        },
-      );
-      ws.send(JSON.stringify(env));
+      try {
+        ws.send(JSON.stringify(env));
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error);
+      }
     });
   }
 }

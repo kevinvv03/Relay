@@ -2,9 +2,10 @@
   "expo": {
     "name": "Relay",
     "slug": "relay-mobile",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
+    "icon": "./assets/relay-icon.png",
+    "userInterfaceStyle": "automatic",
     "scheme": "relay",
     "plugins": [
       [
@@ -18,6 +19,7 @@
       "backgroundColor": "#FFFFFF"
     },
     "ios": {
+      "buildNumber": "4.4.0",
       "bundleIdentifier": "com.kevinvv03.relay.mobile",
       "supportsTablet": true,
       "infoPlist": {
@@ -25,9 +27,11 @@
       }
     },
     "android": {
+      "versionCode": 40400,
       "package": "com.kevinvv03.relay.mobile",
       "adaptiveIcon": {
-        "backgroundColor": "#7057F5"
+        "foregroundImage": "./assets/relay-icon.png",
+        "backgroundColor": "#FFFFFF"
       },
       "usesCleartextTraffic": false
     },

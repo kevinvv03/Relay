@@ -40,7 +40,7 @@ export function AttachmentCard({
           {artifact.title}
         </span>
         <span className="attachment-sub">
-          {artifact.version} · {formatBytes(artifact.sizeBytes)}
+          {artifact.kind === "diff" ? "补丁 " : ""}{artifact.version} · {formatBytes(artifact.sizeBytes)} · {artifact.authorName}
         </span>
       </div>
       <button

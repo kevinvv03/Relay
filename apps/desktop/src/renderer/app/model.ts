@@ -54,6 +54,7 @@ export type AgentKind =
   | "deepseek_cli"
   | "openai_compat";
 export type AgentStatus =
+  | "detected"
   | "available"
   | "needs_login"
   | "unavailable"
@@ -62,6 +63,8 @@ export type AgentStatus =
 export type AgentRole = string;
 export type PromptMode = "default" | "append" | "override";
 export interface RemoteBridgeStatus {
+  browserAvailable?: boolean;
+  pairedId?: string;
   enabled: boolean;
   host: string;
   port: number;
@@ -70,6 +73,7 @@ export interface RemoteBridgeStatus {
   lanIps: string[];
   url: string;
   pendingPair: {
+    client?: "app" | "browser";
     code: string;
     expiresAt: string;
     attemptsLeft: number;
@@ -79,6 +83,7 @@ export interface RemoteBridgeStatus {
     status: "disconnected" | "connecting" | "connected";
     relayUrl: string;
     pairUri: string;
+    browserUrl?: string;
   } | null;
   defaultRelayUrl?: string;
   devices: Array<{ id: string; name: string; createdAt: string; lastSeenAt: string }>;
@@ -100,6 +105,7 @@ export const agentKindLabels: Record<AgentKind, string> = {
 
 export const agentStatusLabels: Record<AgentStatus, string> = {
   available: "可用",
+  detected: "已检测到",
   needs_login: "需登录",
   unavailable: "不可用",
   unverified: "未验证",
@@ -151,6 +157,8 @@ export type AgentDiagnostics = {
   daemonStatus?: string;
   daemonVersion?: string;
   handshakeOk?: boolean;
+  directConnected?: boolean;
+  lsAddressPresent?: boolean;
   canStartDaemon?: boolean;
 };
 
@@ -199,6 +207,11 @@ export type AgentConnection = {
   createdAt: string;
   iconDataUrl?: string;
 };
+
+export type Conversation = {kind:"group" | "direct"; id:string; title:string; archivedAt?:string};
+export type ConversationAction = "rename" | "archive" | "restore" | "delete" | "clear" | "instructions";
+export type ConversationRequest = Pick<Conversation,"kind"|"id"> & {action:ConversationAction};
+export type ConversationPreview = {version:string; title:string; eligible:string[]; excluded:string[]; instructions?:string};
 
 export type DirectThread = {
   id: string;
@@ -272,6 +285,7 @@ export type GroupMember = {
 export type ChatMode = "chat" | "repair_review" | "review_once" | "team";
 
 export type GroupMessage = {
+  cursor?: number;
   id: string;
   groupId: string;
   senderKind: "user" | "agent" | "system";
@@ -283,6 +297,8 @@ export type GroupMessage = {
   runId: string;
   mode: ChatMode;
   verdict: "" | "approved" | "changes_required" | "needs_info";
+  deliveryRound?: number;
+  patchId?: string;
   diffText: string;
   error: string;
   images?: string[];
@@ -291,6 +307,14 @@ export type GroupMessage = {
 };
 
 export type GroupRun = {
+  approvedSections?: string[];
+  partial?: boolean;
+  takeover?: boolean;
+  version?: string;
+  workspace?: string;
+  canExtend?: boolean;
+  test?: {status:"passed"|"waived"|"failed"|"error"|"not_run";detail:string};
+  blocking?: string[];
   id: string;
   groupId: string;
   controlEpoch: number;
@@ -326,6 +350,10 @@ export type Group = {
 declare global {
   interface Window {
     relay: {
+      nextReview(): Promise<{item:null|{id:string;workspace:string;requirement:string;state:string;report:string}}>;
+      reviewScope(id:string):Promise<{sections:string[]}>;
+      approveReview(id:string,sections:number[]):Promise<unknown>;
+      closeReview(id:string):Promise<unknown>;
       status(): Promise<{ runtime?: string; python?: string; mode?: string; transport?: string }>;
       getLogs(limit?: number): Promise<{ path: string; entries: Array<{ ts: string; level: string; event: string; data?: Record<string, unknown> }> }>;
       openLogsDir(): Promise<{ path: string; ok: boolean; error: string }>;
@@ -366,6 +394,7 @@ declare global {
           diagnostics: AgentDiagnostics;
         };
       }>;
+      prepareAntigravity(workspacePath: string, checkOnly?: boolean): Promise<{ ready: boolean; name?: string; detail: string }>;
       bindAntigravitySession(
         conversationId: string,
         workspacePath: string,
@@ -417,15 +446,23 @@ declare global {
       }): Promise<{ group: Group }>;
       pinGroup(id: string, pinned: boolean): Promise<{ group: Group }>;
       removeGroup(id: string): Promise<{ removed: boolean; id: string }>;
-      chatState(groupId: string): Promise<{
+      chatState(groupId: string, page?:{limit?:number;after?:number;before?:number;refresh?:string[];preview?:boolean}): Promise<{
+        hasOlder?:boolean;
         group: Group;
         messages: GroupMessage[];
         activeRun: GroupRun | null;
+        pendingWriter?: {runId: string; root: string; settling: boolean; antigravity?: "unknown" | "conflict" | "reply" | "pending"} | null;
       }>;
       chatSend(params: {
+        sections?: number[];
+        version?: string;
+        commandId?: string;
+        body?: string;
         groupId: string;
         content: string;
         mode: ChatMode;
+        desktopThread?: string;
+        desktopMember?: string;
         images?: string[];
       }): Promise<{
         message: GroupMessage;
@@ -433,9 +470,15 @@ declare global {
         targets: string[];
       }>;
       chatStop(runId: string): Promise<{ run: GroupRun }>;
+      chatReconcile(groupId: string, runId: string): Promise<{ok: boolean}>;
       chatPause(runId: string): Promise<{ run: GroupRun }>;
       chatResume(runId: string): Promise<{ run: GroupRun }>;
-      chatAccept(runId: string): Promise<{ run: GroupRun }>;
+      chatPreview(groupId: string): Promise<{diff:string;digest:string;sections:string[]}>;
+      chatReviewControl(params: {runId:string;action:string;epoch:number;version?:string;sections?:number[];status?:string;detail?:string}): Promise<{run:GroupRun}>;
+      chatAccept(runId: string, version?: string): Promise<{ run: GroupRun }>;
+      archivedConversations(): Promise<{items:Conversation[]}>;
+      conversationPreview(params:ConversationRequest): Promise<ConversationPreview>;
+      changeConversation(params:ConversationRequest & {version:string; value?:string; sync?:boolean}): Promise<{ok:true}>;
       listDirectThreads(): Promise<{ threads: DirectThread[] }>;
       createDirectThread(params: {
         agentId: string;
@@ -475,13 +518,14 @@ declare global {
         port?: number;
       }): Promise<RemoteBridgeStatus>;
       remoteStop(): Promise<RemoteBridgeStatus>;
-      remoteCreatePairCode(): Promise<{
+      remoteCreatePairCode(client?:"app"|"browser"): Promise<{
         code: string;
         expiresAt: string;
         attemptsLeft: number;
         url: string;
         qrPayload: string;
       }>;
+      remoteCancelPairCode(code: string): Promise<RemoteBridgeStatus>;
       remoteRevokeDevice(id: string): Promise<{ revoked: boolean; id: string }>;
     };
   }

@@ -16,6 +16,8 @@ export const REMOTE_RPC_ALLOWLIST = new Set([
   "chat.pause",
   "chat.resume",
   "chat.accept",
+  "chat.preview",
+  "chat.reviewControl",
 ]);
 
 export const ALLOWED_REMOTE_MODES = new Set([
@@ -65,6 +67,16 @@ export function validateRemoteChatSendMode(
   return { ok: true, mode };
 }
 
+export function remoteParams(raw:Data, method:string, write:boolean):Data {
+  const params = stripInternalParams(raw);
+  if (method.startsWith("chat.")) params._remoteWrite = write;
+  return params;
+}
+
+function publicText(value:unknown) {
+  return typeof value === "string" ? value.replace(/(?:\/Users\/|\/home\/|\/private\/|[A-Z]:\\)[^\s]+/g,"[本机路径]") : value;
+}
+
 export function sanitizeRemoteGroup(group: Data): Data {
   const members = Array.isArray(group.members)
     ? group.members.map((raw) => {
@@ -102,9 +114,11 @@ export function sanitizeRemoteChatState(state: Data, limit: number): Data {
       memberId: m.memberId,
       memberName: m.memberName,
       role: m.role,
-      content: m.content,
+      content: publicText(m.content),
+      cursor: m.cursor,
+      verdict:m.verdict,
       status: m.status,
-      error: m.error,
+      error: publicText(m.error),
       createdAt: m.createdAt,
     };
   });
@@ -114,11 +128,20 @@ export function sanitizeRemoteChatState(state: Data, limit: number): Data {
         state: state.activeRun.state,
         round: state.activeRun.round,
         maxRounds: state.activeRun.maxRounds,
-        requirement: state.activeRun.requirement,
+        requirement: publicText(state.activeRun.requirement),
+        mode: state.activeRun.mode,
+        latestVerdict: state.activeRun.latestVerdict,
+        version:state.activeRun.version,
+        controlEpoch:state.activeRun.controlEpoch,
+        takeover:state.activeRun.takeover,
+        testStatus:isPlainObject(state.activeRun.test) ? state.activeRun.test.status : undefined,
+        blockingCount:Array.isArray(state.activeRun.blocking) ? state.activeRun.blocking.length : 0,
+        steps:Array.isArray(state.activeRun.steps) ? state.activeRun.steps.filter(isPlainObject).map(
+          s => ({kind:s.kind,status:s.status,memberName:s.memberName})) : [],
         activeMemberId: state.activeRun.activeMemberId,
       }
     : null;
-  return { messages: sliced, activeRun };
+  return { messages: sliced, activeRun, hasOlder:state.hasOlder };
 }
 
 export function sanitizeRemoteResponse(
@@ -141,7 +164,13 @@ export function sanitizeRemoteResponse(
   if (method === "chat.state") {
     const rawLimit = typeof params.limit === "number" ? params.limit : DEFAULT_CHAT_LIMIT;
     const limit = Math.max(1, Math.min(200, Math.floor(rawLimit)));
-    return sanitizeRemoteChatState(result, limit);
+    return {...sanitizeRemoteChatState(result, limit + (Array.isArray(params.refresh) ? Math.min(10,params.refresh.length) : 0)),allowRemoteWrite:securityMeta.allowRemoteWrite};
+  }
+  if (method === "chat.preview") {
+    return {digest:result.digest, size:String(result.diff ?? "").length};
+  }
+  if (method.startsWith("chat.")) {
+    return {run:isPlainObject(result.run) ? {id:result.run.id,state:result.run.state} : null};
   }
   if (method === "system.status") {
     return {

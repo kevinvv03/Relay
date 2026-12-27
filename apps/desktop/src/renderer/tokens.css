@@ -19,8 +19,8 @@
   /* Palette: Text */
   --text-primary: #18181b;
   --text-secondary: #52525b;
-  --text-tertiary: #71717a;
-  --text-muted: #90909d;
+  --text-tertiary: #646471;
+  --text-muted: #636370;
   --text-on-accent: #ffffff;
 
   /* Palette: Borders & Dividers */
@@ -105,7 +105,7 @@
   --text-primary: #f1f1f5;
   --text-secondary: #c5c5d2;
   --text-tertiary: #9a9aa8;
-  --text-muted: #787886;
+  --text-muted: #adb2c5;
   --text-on-accent: #ffffff;
 
   --line: #2a2a35;
@@ -152,7 +152,7 @@
     --text-primary: #f1f1f5;
     --text-secondary: #c5c5d2;
     --text-tertiary: #9a9aa8;
-    --text-muted: #787886;
+    --text-muted: #adb2c5;
 
     --line: #2a2a35;
     --line-strong: #383847;

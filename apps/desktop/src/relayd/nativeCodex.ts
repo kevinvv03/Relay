@@ -1,7 +1,9 @@
+import { RELAY_VERSION } from "./version.js";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  realpathSync,
   lstatSync,
   readFileSync,
   statSync,
@@ -12,7 +14,7 @@ import { createConnection, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { Data } from "./db.js";
-import { logInfo, logWarn } from "./logger.js";
+import { logInfo } from "./logger.js";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -233,7 +235,7 @@ export function extractLastAssistantText(thread: Data): string {
   return "";
 }
 
-class CodexWsClient {
+export class CodexWsClient {
   private socket!: Socket;
   private buffer = Buffer.alloc(0);
   private seq = 0;
@@ -257,7 +259,7 @@ class CodexWsClient {
     client.hello = await client.rpc(
       "initialize",
       {
-        clientInfo: { name: "relay_desktop", title: "Relay Desktop", version: "0.1.0" },
+        clientInfo: { name: "relay_desktop", title: "Relay Desktop", version: RELAY_VERSION },
         capabilities: { experimentalApi: true },
       },
       timeoutMs,
@@ -539,6 +541,10 @@ export async function runCodexDesktopTurn(opts: {
   readOnly: boolean;
   ephemeral: boolean;
   threadTitle: string;
+  outputSchema?: Data;
+  model?: string;
+  images?: string[];
+  systemPrompt?: string;
   signal: AbortSignal;
   threadId?: string;
   onThreadCreated?: (threadId: string) => void;
@@ -546,12 +552,15 @@ export async function runCodexDesktopTurn(opts: {
   timeoutMs?: number;
   idleTimeoutMs?: number;
   maxTimeoutMs?: number;
-}): Promise<{ ok: boolean; reply: string; error: string; threadId: string }> {
+}): Promise<{ ok: boolean; reply: string; error: string; threadId: string; unconfirmed?: boolean }> {
   const idleTimeoutMs = opts.idleTimeoutMs ?? opts.timeoutMs ?? 180_000;
   const maxTimeoutMs = opts.maxTimeoutMs ?? Math.max(idleTimeoutMs * 10, 1_800_000);
   let client: CodexWsClient | null = null;
   let threadId = "";
   let turnId = "";
+  let unconfirmed = false;
+  let confirmEnd!: () => void;
+  const end = new Promise<void>(resolve => { confirmEnd = resolve; });
   let resetIdleTimer = () => {};
   try {
     let replyText = "";
@@ -562,10 +571,19 @@ export async function runCodexDesktopTurn(opts: {
       resolveDone = r;
     });
 
-    client = await CodexWsClient.connect(opts.socketPath, 15000, (ev) => {
-      // Any server notification proves the turn is still making progress.
-      resetIdleTimer();
+    const pending: Data[] = [];
+    let starting = false;
+    let itemId = "";
+    const handle = (ev: Data) => {
       const params = (ev.params ?? {}) as Data;
+      if (!starting || params.threadId !== threadId) return;
+      if (!turnId) {
+        pending.push(ev);
+        return;
+      }
+      const eventTurn = params.turnId ?? (params.turn as Data | undefined)?.id;
+      if (eventTurn !== turnId) return;
+      resetIdleTimer();
       if (
         ev.method === "item/started" &&
         (!params.threadId || params.threadId === threadId) &&
@@ -596,6 +614,10 @@ export async function runCodexDesktopTurn(opts: {
       ) {
         const delta = typeof params.delta === "string" ? params.delta : "";
         if (delta) {
+          if (params.itemId !== itemId) {
+            itemId = String(params.itemId ?? "");
+            streamedText = "";
+          }
           streamedText += delta;
           opts.onDelta?.(streamedText);
         }
@@ -613,48 +635,46 @@ export async function runCodexDesktopTurn(opts: {
       }
       if (ev.method === "turn/completed" && params.threadId === threadId) {
         const turn = (params.turn ?? {}) as Data;
-        if (!turnId || turn.id === turnId) {
+        if (turn.id === turnId) {
+          unconfirmed = false;
+          confirmEnd();
           const text = textFromItems(turn.items);
           if (text) replyText = text;
           else if (!replyText && streamedText) replyText = streamedText;
-          resolveDone(String(turn.status ?? "completed"));
+          resolveDone(String(turn.status ?? "unknown"));
         }
       }
-    });
+    };
+    if (opts.signal.aborted) throw new Error("任务已取消");
+    client = await CodexWsClient.connect(opts.socketPath, 15000, handle);
 
     const cwd =
       opts.workspacePath && existsSync(opts.workspacePath)
         ? opts.workspacePath
         : process.cwd();
     const existingThreadId = !opts.ephemeral ? String(opts.threadId ?? "").trim() : "";
-    let resumed = false;
+    const settings = {
+      cwd,
+      sandbox: opts.readOnly ? "read-only" : "workspace-write",
+      approvalPolicy: "never",
+      ...(opts.model ? { model: opts.model } : {}),
+      ...(opts.systemPrompt ? { developerInstructions: opts.systemPrompt } : {}),
+    };
     if (existingThreadId) {
-      try {
-        const res = await client.rpc("thread/resume", {
-          threadId: existingThreadId,
-        });
-        const resumedThread = res.thread as Data | undefined;
-        threadId = String(resumedThread?.id || existingThreadId);
-        resumed = Boolean(threadId);
-        if (resumed) {
-          logInfo("codex.thread.resumed", { threadId });
-        }
-      } catch (err) {
-        logWarn("codex.thread.resume_failed", {
-          threadId: existingThreadId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        resumed = false;
-        threadId = "";
-      }
-    }
-    if (!resumed) {
-      const started = await client.rpc("thread/start", {
-        cwd,
-        ephemeral: opts.ephemeral,
-        sandbox: opts.readOnly ? "read-only" : "workspace-write",
-        approvalPolicy: "never",
+      const res = await client.rpc("thread/resume", {
+        ...settings, threadId: existingThreadId, excludeTurns: true,
       });
+      const restored = res.thread as Data | undefined;
+      if (restored?.id !== existingThreadId) throw new Error("会话标识不一致");
+      const actual = res.cwd ?? restored.cwd;
+      if (actual && realpathSync(String(actual)) !== realpathSync(cwd))
+        throw new Error("会话目录不一致，请重新绑定");
+      const sandbox = res.sandbox as Data | undefined;
+      if (opts.readOnly && sandbox?.type && sandbox.type !== "readOnly")
+        throw new Error("无法确认只读会话");
+      threadId = existingThreadId;
+    } else {
+      const started = await client.rpc("thread/start", { ...settings, ephemeral: opts.ephemeral });
       const thread = started.thread as Data | undefined;
       if (!thread?.id) {
         return { ok: false, reply: "", error: "未返回有效 threadId", threadId: "" };
@@ -680,13 +700,19 @@ export async function runCodexDesktopTurn(opts: {
       }
     }
 
+    if (opts.signal.aborted) throw new Error("任务已取消");
+    starting = true;
+    unconfirmed = true;
     const turnRes = await client.rpc("turn/start", {
       threadId,
-      input: [{ type: "text", text: opts.prompt }],
+      ...(opts.outputSchema ? {outputSchema:opts.outputSchema} : {}),
+      input: [{ type: "text", text: opts.prompt }, ...(opts.images ?? []).map(url => ({type:"image",url}))],
     });
     const turn = turnRes.turn as Data | undefined;
     turnId = String(turn?.id ?? "");
 
+    if (!turnId) throw new Error("缺少 Codex 执行轮次");
+    for (const ev of pending.splice(0)) handle(ev);
     const onAbort = () => {
       if (client && turnId) {
         void client
@@ -697,6 +723,7 @@ export async function runCodexDesktopTurn(opts: {
     };
     opts.signal.addEventListener("abort", onAbort, { once: true });
 
+    if (opts.signal.aborted) onAbort();
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     resetIdleTimer = () => {
       if (idleTimer) clearTimeout(idleTimer);
@@ -709,15 +736,26 @@ export async function runCodexDesktopTurn(opts: {
       finalStatus = await donePromise;
     } finally {
       if (idleTimer) clearTimeout(idleTimer);
+      resetIdleTimer = () => {};
       clearTimeout(maxTimer);
       opts.signal.removeEventListener("abort", onAbort);
     }
 
+    if (finalStatus.endsWith("_timeout")) {
+      await client.rpc("turn/interrupt", {threadId, turnId}, 5000).catch(() => undefined);
+    }
+    // An interrupt response acknowledges the request, not the end of the turn.
+    if (unconfirmed && !opts.readOnly) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([end, new Promise<void>(resolve => { timer = setTimeout(resolve, 5000); })]);
+      if (timer) clearTimeout(timer);
+    }
     if (finalStatus === "aborted" || opts.signal.aborted) {
-      return { ok: false, reply: "", error: "任务已被用户终止", threadId };
+      return { ok: false, reply: "", error: "任务已被用户终止", threadId, unconfirmed };
     }
     if (finalStatus === "idle_timeout") {
       return {
+        unconfirmed,
         ok: false,
         reply: "",
         error: `Codex 原生执行空闲超时（连续 ${Math.round(idleTimeoutMs / 1000)} 秒无响应）`,
@@ -726,13 +764,14 @@ export async function runCodexDesktopTurn(opts: {
     }
     if (finalStatus === "max_timeout") {
       return {
+        unconfirmed,
         ok: false,
         reply: "",
         error: `Codex 原生执行超过总时长上限（${Math.round(maxTimeoutMs / 60000)} 分钟）`,
         threadId,
       };
     }
-    if (finalStatus === "failed" || finalStatus === "interrupted") {
+    if (finalStatus !== "completed") {
       return { ok: false, reply: "", error: `轮次状态：${finalStatus}`, threadId };
     }
 
@@ -741,7 +780,8 @@ export async function runCodexDesktopTurn(opts: {
         threadId,
         includeTurns: true,
       });
-      replyText = extractLastAssistantText((readRes.thread ?? {}) as Data);
+      const turns = (readRes.thread as Data)?.turns;
+      if (Array.isArray(turns)) replyText = textFromItems(turns.find(t => t.id === turnId)?.items);
     }
     if (!replyText) {
       return { ok: false, reply: "", error: "未读取到文本回复", threadId };
@@ -752,6 +792,7 @@ export async function runCodexDesktopTurn(opts: {
       ok: false,
       reply: "",
       error: `Codex 原生调用失败：${err instanceof Error ? err.message : String(err)}`,
+      unconfirmed,
       threadId,
     };
   } finally {

@@ -1,3 +1,5 @@
+import { SendButton } from "./SendButton";
+import { useDraft } from "./drafts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -5,22 +7,18 @@ import {
   Check,
   ChevronDown,
   Copy,
-  Eraser,
   ImagePlus,
   Menu,
   PanelLeft,
   RefreshCw,
-  Send,
-  SlidersHorizontal,
   Square,
-  Trash2,
   X,
 } from "lucide-react";
+import { useDismiss } from "./useDismiss";
 import { formatTime } from "./chatUtils";
 import {
   extractImageFilesFromClipboard,
   processImageFile,
-  type ImageAttachment,
 } from "./imageAttachments";
 import { MarkdownView } from "./MarkdownView";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
@@ -57,7 +55,6 @@ export function DirectChat({
   onToggleSidebar,
   onOpenNav,
   onThreadUpdated,
-  onDeleted,
   onNotify,
 }: {
   thread: DirectThread;
@@ -66,23 +63,21 @@ export function DirectChat({
   onToggleSidebar?: () => void;
   onOpenNav?: () => void;
   onThreadUpdated: (next: DirectThread) => void;
-  onDeleted: () => void;
   onNotify: (msg: string) => void;
 }) {
   const [messages, setMessages] = useState<DirectMessage[]>([]);
   const [streaming, setStreaming] = useState(false);
-  const [input, setInput] = useState("");
+  const { draft, snapshot } = useDraft(`direct:${thread.id}`);
+  const { input, images } = snapshot;
+  const setInput = draft.setter("input");
+  const setImages = draft.setter("images");
   const [sending, setSending] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
-  const [sysPrompt, setSysPrompt] = useState(thread.systemPrompt);
-  const [contextLimit, setContextLimit] = useState(thread.contextLimit);
-  const [titleDraft, setTitleDraft] = useState(thread.title);
   const [copiedId, setCopiedId] = useState("");
   const [showJumpBottom, setShowJumpBottom] = useState(false);
-  const [images, setImages] = useState<ImageAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState("");
 
+  useDismiss(Boolean(lightboxUrl), () => setLightboxUrl(""));
   const feedRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -117,10 +112,6 @@ export function DirectChat({
   useEffect(() => {
     setMessages([]);
     setStreaming(false);
-    setShowSettings(false);
-    setSysPrompt(thread.systemPrompt);
-    setContextLimit(thread.contextLimit);
-    setTitleDraft(thread.title);
     nearBottomRef.current = true;
     void refresh();
   }, [thread.id, refresh]);
@@ -167,8 +158,7 @@ export function DirectChat({
         content,
         images: currentImages.map((img) => img.dataUrl),
       });
-      setInput("");
-      setImages([]);
+      draft.sent(snapshot);
       nearBottomRef.current = true;
       setStreaming(true);
       await refresh();
@@ -207,44 +197,6 @@ export function DirectChat({
       });
       onThreadUpdated(res.thread);
       onNotify(`已切换模型为 ${nextModel}`);
-    } catch (e) {
-      onNotify(String(e).replace(/^.*Error: /, ""));
-    }
-  };
-
-  const handleSaveSettings = async () => {
-    try {
-      const res = await window.relay.updateDirectThread({
-        id: thread.id,
-        title: titleDraft.trim() || thread.title,
-        systemPrompt: sysPrompt,
-        contextLimit,
-      });
-      onThreadUpdated(res.thread);
-      setShowSettings(false);
-      onNotify("会话设置已保存");
-    } catch (e) {
-      onNotify(String(e).replace(/^.*Error: /, ""));
-    }
-  };
-
-  const handleClear = async () => {
-    try {
-      await window.relay.clearDirectThread(thread.id);
-      setMessages([]);
-      setStreaming(false);
-      setShowSettings(false);
-      onNotify("已清空会话历史");
-    } catch (e) {
-      onNotify(String(e).replace(/^.*Error: /, ""));
-    }
-  };
-
-  const handleDelete = async () => {
-    try {
-      await window.relay.removeDirectThread(thread.id);
-      onDeleted();
-      onNotify("已删除私聊会话");
     } catch (e) {
       onNotify(String(e).replace(/^.*Error: /, ""));
     }
@@ -292,88 +244,14 @@ export function DirectChat({
               presence={mapAgentStatusToPresence(thread.agentStatus, streaming)}
               showPresence
             />
-            <div className="gc-head-title-group">
+            <div className="gc-head-title-group dm-title">
               <h2 className="gc-title" title={thread.title}>
                 {thread.title}
               </h2>
               <span className="gc-member-count">{thread.agentName}</span>
             </div>
           </div>
-
-          <div className="gc-head-right no-drag">
-            <button
-              type="button"
-              className={`icon-btn-subtle ${showSettings ? "active" : ""}`.trim()}
-              title="会话参数"
-              aria-label="会话参数"
-              onClick={() => setShowSettings((v) => !v)}
-            >
-              <SlidersHorizontal size={17} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn-subtle"
-              title="删除私聊"
-              aria-label="删除私聊"
-              onClick={() => void handleDelete()}
-            >
-              <Trash2 size={16} />
-            </button>
-          </div>
         </header>
-
-        {showSettings && (
-          <div className="dm-settings-bar">
-            <div className="dm-settings-grid">
-              <label>
-                会话标题
-                <input
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                />
-              </label>
-              <label>
-                上下文轮数
-                <input
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={contextLimit}
-                  onChange={(e) =>
-                    setContextLimit(Math.max(1, Math.min(100, Number(e.target.value) || 20)))
-                  }
-                />
-              </label>
-            </div>
-            <label>
-              系统提示词（可选）
-              <textarea
-                rows={2}
-                placeholder="例如：你是一位资深后端工程师，回答简洁直接。"
-                value={sysPrompt}
-                onChange={(e) => setSysPrompt(e.target.value)}
-              />
-            </label>
-            <div className="dm-settings-actions">
-              <button type="button" onClick={() => void handleClear()}>
-                <Eraser size={13} />
-                清空历史
-              </button>
-              <div className="actions">
-                <button type="button" onClick={() => setShowSettings(false)}>
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => void handleSaveSettings()}
-                >
-                  保存
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
         <div className="chat-canvas-wrap">
           <div
@@ -398,10 +276,8 @@ export function DirectChat({
                   presence={mapAgentStatusToPresence(thread.agentStatus)}
                   showPresence
                 />
-                <p>
-                  开始与 {thread.agentName}
-                  {thread.model ? `（${thread.model}）` : ""} 对话
-                </p>
+                <h3>{thread.agentName || "私聊"}</h3>
+                <p>{thread.model ? thread.model + " · " : ""}输入问题，开始独立对话</p>
               </div>
             ) : (
               messages.map((msg, idx) => {
@@ -647,9 +523,6 @@ export function DirectChat({
                       />
                     </>
                   )}
-                  <span className="dm-hint-pill">
-                    保留 {thread.contextLimit} 轮
-                  </span>
                 </div>
                 <div className="composer-tools-right">
                   {streaming && (
@@ -663,15 +536,11 @@ export function DirectChat({
                       <Square size={13} />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="send-btn"
-                    aria-label="发送消息"
-                    disabled={(!input.trim() && images.length === 0) || sending || streaming}
-                    onClick={() => void handleSend()}
-                  >
-                    <Send size={15} />
-                  </button>
+                  <SendButton
+                    reason={streaming ? "等待回复结束" : sending ? "正在发送" :
+                      !input.trim() && !images.length ? "请输入消息或添加图片" : ""}
+                    onSend={() => void handleSend()}
+                  />
                 </div>
               </div>
             </div>

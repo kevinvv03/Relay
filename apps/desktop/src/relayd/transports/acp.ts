@@ -1,3 +1,4 @@
+import { RELAY_VERSION } from "../version.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { JsonRpcStreamClient } from "./jsonrpc.js";
 
@@ -249,7 +250,7 @@ export async function probeAcpEndpoint(
         "initialize",
         {
           protocolVersion: 1,
-          clientInfo: { name: "relay", version: "0.1.0" },
+          clientInfo: { name: "relay", version: RELAY_VERSION },
           clientCapabilities: {},
         },
         timeoutMs,
@@ -304,6 +305,7 @@ export async function runAcpSession(
   let accumulated = "";
   let stderrTail = "";
   let timedOutReason = "";
+  let prompting = false;
   let capabilities: AcpCapabilities = { loadSession: false };
   let agentInfo: AcpAgentInfo | undefined;
   const unknownUpdates = new Set<string>();
@@ -373,7 +375,7 @@ export async function runAcpSession(
       proc.stdin,
       (method, params) => {
         resetIdleTimer();
-        if (method !== "session/update") return;
+        if (method !== "session/update" || !prompting || (params.sessionId && params.sessionId !== activeSessionId)) return;
         const update = params.update as
           | { sessionUpdate?: string; content?: { type?: string; text?: string } }
           | undefined;
@@ -423,7 +425,7 @@ export async function runAcpSession(
           "initialize",
           {
             protocolVersion: 1,
-            clientInfo: { name: "relay", version: "0.1.0" },
+            clientInfo: { name: "relay", version: RELAY_VERSION },
             clientCapabilities: {},
           },
           15_000,
@@ -469,14 +471,20 @@ export async function runAcpSession(
         };
       }
 
-      await rpc.request(
+      prompting = true;
+      const completion = await rpc.request(
         "session/prompt",
         {
           sessionId: activeSessionId,
           prompt: [{ type: "text", text: opts.prompt }],
         },
         maxMs,
-      );
+      ) as {stopReason?:string};
+      prompting = false;
+      if (!opts.signal.aborted && completion?.stopReason !== "end_turn") {
+        return {ok:false,reply:accumulated.trim(),error:"ACP 未完成："+(completion?.stopReason ?? "未知"),
+          sessionId:activeSessionId, capabilities, agentInfo, unknownUpdateTypes:Array.from(unknownUpdates)};
+      }
 
       if (opts.signal.aborted) {
         return {

@@ -21,6 +21,9 @@ check-contracts: dependencies
 	node --test --test-reporter=dot tests/contract/protocol.test.mts
 
 check: check-contracts
+	node scripts/release-assets.mjs version
+	node --test tests/release-assets.test.mjs
+	node --test apps/mobile/tests/pairingScan.test.mjs
 	.venv/bin/ruff check tests scripts
 	.venv/bin/ruff format --check tests scripts
 	.venv/bin/mypy tests scripts
@@ -28,8 +31,13 @@ check: check-contracts
 	npm_config_offline=true pnpm --dir apps/desktop run build
 	npm_config_offline=true pnpm --dir apps/desktop run test
 
-.PHONY: package-macos
-package-macos: dependencies
+.PHONY: mobile-web package-macos
+mobile-web:
+	@test -x apps/mobile/node_modules/.bin/expo || npm --prefix apps/mobile install --no-package-lock --no-audit --no-fund
+	cd apps/mobile && CI=1 EXPO_NO_DOTENV=1 EXPO_NO_TELEMETRY=1 npm run export:web -- --output-dir build/desktop-web
+
+package-macos: dependencies mobile-web
+	node scripts/release-assets.mjs version
 	@test -d apps/desktop/node_modules/electron/dist/Electron.app || node apps/desktop/node_modules/electron/install.js
 	pnpm --dir apps/desktop run build
 	.venv/bin/python packaging/macos/build.py
@@ -41,7 +49,21 @@ verify-release:
 test-desktop: verify-release
 	node apps/desktop/tests/smoke.mjs
 	node apps/desktop/tests/workbench.mjs
+	@set -e; for suite in apps/desktop/tests/desktop-*.mjs; do node "$$suite"; done
 
 archive-macos: test-desktop
-	ditto -c -k --keepParent build/Relay.app build/Relay-0.3.0-arm64.zip
-	cd build && shasum -a 256 Relay-0.3.0-arm64.zip > Relay-0.3.0-arm64.zip.sha256
+	version=$$(node scripts/release-assets.mjs version) && \
+		base="Relay-$$version-arm64" && cd build && \
+		ditto -c -k --keepParent Relay.app "$$base.zip" && \
+		shasum -a 256 "$$base.zip" > "$$base.zip.sha256"
+
+.PHONY: dmg-macos verify-assets
+dmg-macos: test-desktop
+	version=$$(node scripts/release-assets.mjs version) && \
+		base="Relay-$$version-arm64" && cd build && \
+		hdiutil create -volname Relay -srcfolder Relay.app -format UDZO "$$base.dmg" && \
+		shasum -a 256 "$$base.dmg" > "$$base.dmg.sha256"
+
+# Extract the matching Android workflow artifact into build/ before release.
+verify-assets:
+	node scripts/release-assets.mjs verify build

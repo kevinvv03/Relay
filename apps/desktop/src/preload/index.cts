@@ -25,9 +25,11 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "agent.save", params),
   removeAgent: (id: string) =>
     ipcRenderer.invoke("relay", "agent.remove", { id }),
-  testAgent: (id: string) => ipcRenderer.invoke("relay", "agent.test", { id }),
+  testAgent: (id: string) => ipcRenderer.invoke("relay", "agent.test", { id, verifyResponse: true }),
   startCodexDaemon: () =>
     ipcRenderer.invoke("relay", "agent.startCodexDaemon", {}),
+  prepareAntigravity: (workspacePath: string, checkOnly = false) =>
+    ipcRenderer.invoke("relay", "agent.prepareAntigravity", { workspacePath, checkOnly }),
   bindAntigravitySession: (conversationId: string, workspacePath: string) =>
     ipcRenderer.invoke("relay", "agent.bindAntigravitySession", {
       conversationId,
@@ -53,18 +55,29 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "group.pin", { id, pinned }),
   removeGroup: (id: string) =>
     ipcRenderer.invoke("relay", "group.remove", { id }),
-  chatState: (groupId: string) =>
-    ipcRenderer.invoke("relay", "chat.state", { groupId }),
+  nextReview: () => ipcRenderer.invoke("relay","review.next",{}),
+  reviewScope: (id:string) => ipcRenderer.invoke("relay","review.scope",{id}),
+  approveReview: (id:string,sections:number[]) => ipcRenderer.invoke("relay","review.approve",{id,sections}),
+  closeReview: (id:string) => ipcRenderer.invoke("relay","review.close",{id}),
+  chatState: (groupId: string, page: object = {}) =>
+    ipcRenderer.invoke("relay", "chat.state", { ...page, groupId }),
   chatSend: (params: unknown) =>
     ipcRenderer.invoke("relay", "chat.send", params),
   chatStop: (runId: string) =>
     ipcRenderer.invoke("relay", "chat.stop", { runId }),
+  chatReconcile: (groupId: string, runId: string) =>
+    ipcRenderer.invoke("relay", "chat.reconcile", { groupId, runId }),
   chatPause: (runId: string) =>
     ipcRenderer.invoke("relay", "chat.pause", { runId }),
   chatResume: (runId: string) =>
     ipcRenderer.invoke("relay", "chat.resume", { runId }),
-  chatAccept: (runId: string) =>
-    ipcRenderer.invoke("relay", "chat.accept", { runId }),
+  chatAccept: (runId: string, version?: string) =>
+    ipcRenderer.invoke("relay", "chat.accept", { runId, version }),
+  chatPreview: (groupId: string) => ipcRenderer.invoke("relay", "chat.preview", {groupId}),
+  chatReviewControl: (params: unknown) => ipcRenderer.invoke("relay","chat.reviewControl",params),
+  archivedConversations: () => ipcRenderer.invoke("relay", "conversation.archived", {}),
+  conversationPreview: (params: object) => ipcRenderer.invoke("relay", "conversation.preview", params),
+  changeConversation: (params: object) => ipcRenderer.invoke("relay", "conversation.change", params),
   listDirectThreads: () => ipcRenderer.invoke("relay", "direct.list", {}),
   createDirectThread: (params: unknown) =>
     ipcRenderer.invoke("relay", "direct.create", params),
@@ -88,8 +101,10 @@ contextBridge.exposeInMainWorld("relay", {
   remoteStart: (params: unknown) =>
     ipcRenderer.invoke("relay", "remote.start", params),
   remoteStop: () => ipcRenderer.invoke("relay", "remote.stop", {}),
-  remoteCreatePairCode: () =>
-    ipcRenderer.invoke("relay", "remote.createPairCode", {}),
+  remoteCreatePairCode: (client:"app"|"browser"="app") =>
+    ipcRenderer.invoke("relay", "remote.createPairCode", {client}),
+  remoteCancelPairCode: (code:string) =>
+    ipcRenderer.invoke("relay", "remote.cancelPairCode", {code}),
   remoteRevokeDevice: (id: string) =>
     ipcRenderer.invoke("relay", "remote.revokeDevice", { id }),
 });
