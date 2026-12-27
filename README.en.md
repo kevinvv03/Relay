@@ -77,6 +77,8 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 
 Click Relay in the sidebar or press **⌘⇧H** to return home. Use **⌘K** to search. Right-click a group or direct chat to rename, pin, archive or delete it. Archives can be restored. Changes apply to Relay alone by default. You can opt in to syncing supported actions for an idle Codex desktop thread created and used exclusively by Relay. The direct chat menu also contains conversation instructions. History stays local and each request includes as much history as its budget allows.
 
+**Duplicate a group (development build).** Right-click a desktop group or open its top-right menu and select **复制群聊** (Duplicate group). You can change the name, notes, project folder and members before creating it. The new group reuses roles, Agent connections and group prompts. It starts with no messages, group memory or linked app sessions. Keeping the same folder means both groups work on the same files.
+
 ## Collaboration and context
 
 These desktop features are in development. The v0.4.0 installers predate this workflow.

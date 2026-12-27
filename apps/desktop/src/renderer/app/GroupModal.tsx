@@ -1,3 +1,4 @@
+import type { GroupCopy } from "./groupCopy";
 import { defaultTeamLeader } from "../../relayd/mentions";
 import { buildExecutionPrompt, memberPromptText, teamStages } from "../../relayd/rolePrompt";
 import { useEffect, useState } from "react";
@@ -22,6 +23,7 @@ const sessionPromptModeLabels: Record<GroupPromptMode, string> = {
 
 export function GroupEditor({
   initial,
+  copy,
   agents,
   roles,
   busy,
@@ -32,6 +34,7 @@ export function GroupEditor({
   onCancel,
 }: {
   initial?: Group;
+  copy?: GroupCopy;
   agents: AgentConnection[];
   roles?: RoleSpec[];
   busy: boolean;
@@ -52,14 +55,15 @@ export function GroupEditor({
 
   const defaultAgentId =
     agents.find((a) => a.status === "available")?.id || agents[0]?.id || "";
-  const [name, setName] = useState(initial?.name || "");
+  const seed = copy ?? initial;
+  const [name, setName] = useState(seed?.name || "");
   const [workspacePath, setWorkspacePath] = useState(
-    initial?.workspacePath || "",
+    seed?.workspacePath || "",
   );
-  const [description, setDescription] = useState(initial?.description || "");
+  const [description, setDescription] = useState(seed?.description || "");
   const [openPromptIdx, setOpenPromptIdx] = useState<number | null>(null);
   const [members, setMembers] = useState<GroupMemberDraft[]>(() =>
-    initial?.members.length
+    copy?.members ?? (initial?.members.length
       ? initial.members.map((m) => ({
           id: m.id,
           displayName: m.displayName,
@@ -84,14 +88,14 @@ export function GroupEditor({
             promptMode: "",
             promptText: "",
           },
-        ],
+        ]),
   );
   const defaultLeader = members.length > 1 ? defaultTeamLeader(members) : undefined;
   const leaderRole = builtinRoles.find(r => r.id === "leader");
   useEffect(() => {
-    if (defaultAgentId) setMembers(prev => prev.map(m =>
+    if (defaultAgentId && !copy) setMembers(prev => prev.map(m =>
       m.agentId ? m : { ...m, agentId: defaultAgentId }));
-  }, [defaultAgentId]);
+  }, [defaultAgentId, copy]);
   const [error, setError] = useState("");
 
   const updateMember = (idx: number, patch: Partial<GroupMemberDraft>) => {
@@ -142,7 +146,7 @@ export function GroupEditor({
         return;
       }
       seen.add(display.toLowerCase());
-      if (!m.agentId) {
+      if (!m.agentId || (copy && !agents.some(agent => agent.id === m.agentId))) {
         setError(`「${display}」未绑定 Agent`);
         return;
       }
@@ -241,7 +245,8 @@ export function GroupEditor({
         </div>
       </div>
 
-      {defaultLeader?.displayName.trim() && (
+      {copy && <small className="empty-hint">不复制聊天记录和群记忆。</small>}
+      {!copy && defaultLeader?.displayName.trim() && (
         <small className="empty-hint">
           团队分工默认由 @{defaultLeader.displayName.trim()} 负责。首位 Leader 优先，也可在消息中先 @ 其他成员临时负责。
         </small>
@@ -313,7 +318,7 @@ export function GroupEditor({
                 </select>
                 <select
                   aria-label={`成员 ${idx + 1} Agent`}
-                  value={m.agentId}
+                  value={copy && !agents.some(agent => agent.id === m.agentId) ? "" : m.agentId}
                   onChange={(e) =>
                     updateMember(idx, { agentId: e.target.value })
                   }
@@ -396,7 +401,7 @@ export function GroupEditor({
                     <summary>临时负责时附加的全局 Leader 规则 · 只读</summary>
                     <pre>{leaderRole.effectivePrompt}</pre>
                   </details>}
-                  {agents.find((a) => a.id === m.agentId)?.kind ===
+                  {!copy && agents.find((a) => a.id === m.agentId)?.kind ===
                     "antigravity_desktop" && (
                     <details>
                       <summary>高级设置 · 使用已有的 Antigravity 会话</summary>

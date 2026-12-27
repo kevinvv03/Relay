@@ -114,6 +114,7 @@ export function AppSidebar({
   onPinGroup,
   onPinDirect,
   onCreateGroup,
+  onDuplicateGroup,
   onCreateDirect,
   onToggleSidebar,
   onOpenSettings,
@@ -139,6 +140,7 @@ export function AppSidebar({
   onPinGroup?: (group: Group, pinned: boolean) => void;
   onPinDirect?: (thread: DirectThread, pinned: boolean) => void;
   onCreateGroup: () => void;
+  onDuplicateGroup: (id: string) => void;
   onCreateDirect?: () => void;
   onToggleSidebar?: () => void;
   onOpenSettings: () => void;
@@ -242,6 +244,7 @@ export function AppSidebar({
             return (
               <ConversationRow key={g.id} item={{kind:"group",id:g.id,title:g.name}}
                 selected={isSelected} pinned={isPinned} busy={busy} choose={choose}
+                duplicate={()=>onDuplicateGroup(g.id)}
                 pin={onPinGroup && (()=>onPinGroup(g,!isPinned))}>
                 <button
                   type="button"

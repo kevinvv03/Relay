@@ -83,6 +83,7 @@ export function GroupChat({
   onToggleSidebar,
   onOpenNav,
   onEdit,
+  onDuplicate,
   onManageAgents,
   onNotify,
   onMessagesChange,
@@ -94,6 +95,7 @@ export function GroupChat({
   onToggleSidebar?: () => void;
   onOpenNav?: () => void;
   onEdit: () => void;
+  onDuplicate?: () => void;
   onManageAgents: () => void;
   onNotify: (msg: string) => void;
   onMessagesChange?: (groupId: string, messages: GroupMessage[]) => void;
@@ -591,6 +593,12 @@ export function GroupChat({
                     <Pencil size={14} />
                     编辑成员与群设置
                   </button>
+                  {onDuplicate && (
+                    <button type="button" onClick={() => { setShowMenu(false); onDuplicate(); }}>
+                      <Copy size={14} />
+                      复制群聊
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
