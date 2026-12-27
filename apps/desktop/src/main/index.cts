@@ -54,6 +54,9 @@ const allowed = new Set([
   "chat.accept",
   "chat.preview",
   "chat.reviewControl",
+  "conversation.preview",
+  "conversation.change",
+  "conversation.archived",
   "direct.list",
   "direct.create",
   "direct.update",
@@ -357,6 +360,9 @@ function connect() {
       // Explicit host response checks include startup and up to 60 s of inference.
       const checkingReply = method === "agent.test" && raw.verifyResponse === true;
       return callBackend(method, raw, checkingReply ? 80_000 : 30_000);
+    }
+    if (method.startsWith("conversation.")) {
+      return callBackend(method, {...(params as object), _reviewKey:reviewKey}, 120000);
     }
     if (method === "direct.send" || method === "direct.regenerate") {
       const raw =

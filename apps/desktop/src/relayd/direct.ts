@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { assertIdle, assertOpen, forgetOwner, recordCreatedThread } from "./conversationStore.js";
 import { iconForKind } from "./agents.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { logError, logInfo } from "./logger.js";
@@ -24,6 +25,7 @@ interface DirectThreadRow {
   model: string;
   system_prompt: string;
   context_limit: number;
+  auto_title: number;
   pinned?: number;
   last_message_at: string;
   created_at: string;
@@ -134,10 +136,11 @@ function rowToMessage(r: DirectMessageRow): Data {
 }
 
 function queryThread(dataDir: string, id: string): DirectThreadRow | undefined {
+  assertOpen(dataDir, "direct", id);
   return withDb(dataDir, (db) =>
     db
       .prepare(
-        `SELECT t.id, t.title, t.agent_id, t.model, t.system_prompt, t.context_limit, t.pinned,
+        `SELECT t.id, t.title, t.agent_id, t.model, t.system_prompt, t.context_limit, t.auto_title, t.pinned,
                 t.last_message_at, t.created_at, t.updated_at,
                 a.name AS agent_name, a.kind AS agent_kind, a.endpoint AS agent_endpoint,
                 a.model AS agent_model, a.protocol AS agent_protocol,
@@ -154,13 +157,14 @@ export function listDirectThreads(dataDir: string): Data[] {
   return withDb(dataDir, (db) => {
     const rows = db
       .prepare(
-        `SELECT t.id, t.title, t.agent_id, t.model, t.system_prompt, t.context_limit, t.pinned,
+        `SELECT t.id, t.title, t.agent_id, t.model, t.system_prompt, t.context_limit, t.auto_title, t.pinned,
                 t.last_message_at, t.created_at, t.updated_at,
                 a.name AS agent_name, a.kind AS agent_kind, a.endpoint AS agent_endpoint,
                 a.model AS agent_model, a.protocol AS agent_protocol,
                 a.models_json AS agent_models_json, a.status AS agent_status
          FROM direct_threads t
          LEFT JOIN agent_connections a ON a.id = t.agent_id
+         WHERE NOT EXISTS (SELECT 1 FROM conversation_archives WHERE kind='direct' AND owner=t.id)
          ORDER BY t.pinned DESC, COALESCE(NULLIF(t.last_message_at, ''), t.created_at) DESC`,
       )
       .all() as unknown as DirectThreadRow[];
@@ -200,9 +204,9 @@ export function createDirectThread(dataDir: string, params: Data): Data {
   withDb(dataDir, (db) => {
     db.prepare(
       `INSERT INTO direct_threads
-       (id, title, agent_id, model, system_prompt, context_limit, last_message_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)`,
-    ).run(id, title, agentId, model, systemPrompt, contextLimit, now, now);
+       (id, title, agent_id, model, system_prompt, context_limit, auto_title, last_message_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+    ).run(id, title, agentId, model, systemPrompt, contextLimit, String(params.title ?? '').trim() ? 0 : 1, now, now);
   });
 
   const saved = queryThread(dataDir, id);
@@ -230,24 +234,27 @@ export function updateDirectThread(dataDir: string, params: Data): Data {
       : existing.context_limit;
 
   withTx(dataDir, (db) => {
-    if (model !== existing.model || systemPrompt !== existing.system_prompt || contextLimit !== existing.context_limit) {
+    if (model !== existing.model || systemPrompt !== existing.system_prompt) {
       if (activeDirectControllers.has(id)) throw new Error("请等待当前回复完成");
+      forgetOwner(db, "direct", id);
       db.prepare("DELETE FROM direct_bindings WHERE id=?").run(id);
     }
     db.prepare(
       `UPDATE direct_threads
-       SET title = ?, model = ?, system_prompt = ?, context_limit = ?, updated_at = ?
+       SET title = ?, model = ?, system_prompt = ?, context_limit = ?, updated_at = ?, auto_title = ?
        WHERE id = ?`,
-    ).run(title, model, systemPrompt, contextLimit, nowIso(), id);
+    ).run(title, model, systemPrompt, contextLimit, nowIso(),
+      typeof params.title === "string" && params.title.trim() ? 0 : existing.auto_title, id);
   });
   return rowToThread(queryThread(dataDir, id)!);
 }
 
 export function removeDirectThread(dataDir: string, params: Data): Data {
   const id = validText(params.id, 128).trim();
-  activeDirectControllers.get(id)?.abort();
-  activeDirectControllers.delete(id);
+  assertOpen(dataDir,"direct",id);
   withTx(dataDir, (db) => {
+    assertIdle(db, {kind:"direct",id});
+    forgetOwner(db, "direct", id);
     db.prepare("DELETE FROM direct_bindings WHERE id=?").run(id);
     db.prepare("DELETE FROM direct_messages WHERE thread_id = ?").run(id);
     db.prepare("DELETE FROM direct_threads WHERE id = ?").run(id);
@@ -257,9 +264,10 @@ export function removeDirectThread(dataDir: string, params: Data): Data {
 
 export function clearDirectThread(dataDir: string, params: Data): Data {
   const id = validText(params.id, 128).trim();
-  activeDirectControllers.get(id)?.abort();
-  activeDirectControllers.delete(id);
+  assertOpen(dataDir,"direct",id);
   withTx(dataDir, (db) => {
+    assertIdle(db, {kind:"direct",id});
+    forgetOwner(db, "direct", id);
     db.prepare("DELETE FROM direct_bindings WHERE id=?").run(id);
     db.prepare("DELETE FROM direct_messages WHERE thread_id = ?").run(id);
     db.prepare("UPDATE direct_threads SET last_message_at = '', updated_at = ? WHERE id = ?").run(
@@ -347,6 +355,41 @@ function updateAssistantMessage(
   });
 }
 
+// Storage is complete. For a request, always keep the current message and
+// instructions, then include the newest whole successful exchanges that fit.
+// Byte budgets bound request size, without assuming a provider's tokenizer.
+export function directContext(
+  dataDir:string, threadId:string, assistantId:string, instructions:string,
+): ChatTurnMessage[] {
+  const system = instructions.trim();
+  const recent: ChatTurnMessage[] = [];
+  let bytes = Buffer.byteLength(system);
+  let media = 0;
+  withDb(dataDir, db=>{
+    const rows = db.prepare(`SELECT role, content, images_json, status FROM direct_messages
+      WHERE thread_id=? AND id!=? ORDER BY created_at DESC, rowid DESC`).iterate(threadId,assistantId);
+    let reply: ChatTurnMessage | undefined;
+    for (const row of rows) {
+      const content = String(row.content);
+      if (row.role === "assistant") {
+        reply = row.status === "succeeded" && content ? {role:"assistant",content} : undefined;
+        continue;
+      }
+      if (row.role !== "user" || row.status !== "sent" || (!reply && recent.length)) continue;
+      const images = parseImagesJson(String(row.images_json));
+      if (!content && !images.length) { reply = undefined; continue; }
+      bytes += Buffer.byteLength(content) + Buffer.byteLength(reply?.content ?? "") + 128;
+      media += images.reduce((sum,img)=>sum+img.length,0);
+      if (recent.length && (bytes > 96 * 1024 || media > 16 * 1024 * 1024)) break;
+      if (reply) recent.push(reply);
+      recent.push({role:"user",content,...(images.length ? {images} : {})});
+      reply = undefined;
+    }
+  });
+  if (system) recent.push({role:"system",content:system});
+  return recent.reverse();
+}
+
 function startAssistantGeneration(
   dataDir: string,
   thread: DirectThreadRow,
@@ -371,31 +414,7 @@ function startAssistantGeneration(
     ).run(now, now, threadId);
   });
 
-  const historyRows = withDb(dataDir, (db) =>
-    db
-      .prepare(
-        `SELECT role, content, images_json FROM direct_messages
-         WHERE thread_id = ? AND id != ? AND status IN ('sent', 'succeeded') AND (content != '' OR images_json != '[]')
-         ORDER BY created_at DESC LIMIT ?`,
-      )
-      .all(threadId, assistantId, Math.max(2, thread.context_limit * 2)),
-  ) as Array<{ role: string; content: string; images_json?: string }>;
-  historyRows.reverse();
-
-  const messages: ChatTurnMessage[] = [];
-  if (thread.system_prompt.trim()) {
-    messages.push({ role: "system", content: thread.system_prompt.trim() });
-  }
-  for (const row of historyRows) {
-    if (row.role === "user" || row.role === "assistant") {
-      const imgs = parseImagesJson(row.images_json);
-      messages.push({
-        role: row.role,
-        content: row.content,
-        ...(imgs.length > 0 ? { images: imgs } : {}),
-      });
-    }
-  }
+  const messages = directContext(dataDir, threadId, assistantId, thread.system_prompt);
 
   const controller = new AbortController();
   activeDirectControllers.set(threadId, controller);
@@ -457,9 +476,13 @@ function startAssistantGeneration(
           signal: controller.signal,
           onDelta: (t) => flushDelta(t, ""),
         });
-        if (res.ok && res.threadId && !controller.signal.aborted)
-          withDb(dataDir,db=>db.prepare("INSERT OR REPLACE INTO direct_bindings VALUES (?,?,?)")
-            .run(threadId,res.threadId,endpoint));
+        if (res.ok && res.threadId && !controller.signal.aborted) {
+          const session = res.threadId;
+          withTx(dataDir, db=>{
+            db.prepare("INSERT OR REPLACE INTO direct_bindings VALUES (?,?,?)").run(threadId,session,endpoint);
+            if (!bound) recordCreatedThread(db, {kind:"direct",id:threadId}, "", thread.agent_id,endpoint,cwd,session);
+          });
+        }
         ok = res.ok;
         reply = res.reply;
         error = res.error;
@@ -626,10 +649,10 @@ export function sendDirectMessage(dataDir: string, params: Data): Data {
        (id, thread_id, role, content, reasoning, status, error, model_used, images_json, created_at, updated_at)
        VALUES (?, ?, 'user', ?, '', 'sent', '', '', ?, ?, ?)`,
     ).run(userMsgId, threadId, content, JSON.stringify(images), now, now);
-    if (isFirstMessage && thread.title.includes(" · ")) {
+    if (isFirstMessage && thread.auto_title) {
       const autoTitle = (content || "图片对话").replace(/\s+/g, " ").trim().slice(0, 28);
       if (autoTitle) {
-        db.prepare("UPDATE direct_threads SET title = ?, updated_at = ? WHERE id = ?").run(
+        db.prepare("UPDATE direct_threads SET title = ?, auto_title = 0, updated_at = ? WHERE id = ?").run(
           autoTitle,
           now,
           threadId,
@@ -688,6 +711,7 @@ export function directDispatch(
   if (method === "direct.update") return { thread: updateDirectThread(dataDir, params) };
   if (method === "direct.pin") {
     const id = validText(params.id, 128).trim();
+    assertOpen(dataDir,"direct",id);
     if (typeof params.pinned !== "boolean") {
       throw new Error("pinned 参数必须为布尔值");
     }

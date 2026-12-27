@@ -74,10 +74,11 @@ try {
     assert.equal(overflow, false, `horizontal overflow at width ${width}`);
   }
 
-  // Delete group via compact header more menu and verify welcome screen returns
-  await page.getByRole("button", { name: "更多操作" }).click();
-  await page.getByRole("button", { name: "删除群聊" }).click();
-  await see("删除协作群聊");
+  // The compact drawer exposes the same actions as a pointer context menu.
+  await page.getByRole("button", { name: "打开菜单" }).first().click();
+  await page.getByRole("button", { name: "会话操作 UI E2E 群聊" }).click();
+  await page.getByRole("menuitem", { name: "删除" }).click();
+  await see("删除群聊");
   await page.getByRole("button", { name: "确认删除" }).click();
   await see("今天想和谁协作？");
 

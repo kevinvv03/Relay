@@ -182,8 +182,9 @@ try {
     await page.locator(selector).waitFor({state:"hidden"});
     assert.ok(await button(name).evaluate(el => el === document.activeElement), name);
   }
-  await button("更多操作").click();
-  await button("删除群聊").click();
+  await page.locator(".conv-item").filter({hasText:"Keep this team"}).hover();
+  await button("会话操作 Keep this team").click();
+  await page.getByRole("menuitem", {name:"删除"}).click();
   await button("确认删除").waitFor();
   assert.ok(await button("确认删除").evaluate(el => document.activeElement !== el && el.classList.contains("confirm-danger")));
   await escape();

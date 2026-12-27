@@ -17,7 +17,6 @@ import {
   Search,
   Settings2,
   Square,
-  Trash2,
   X,
 } from "lucide-react";
 import { MODE_OPTIONS } from "./CollaborationModeSelector";
@@ -80,7 +79,6 @@ export function GroupChat({
   onOpenNav,
   onEdit,
   onManageAgents,
-  onDelete,
   onNotify,
   onMessagesChange,
 }: {
@@ -92,7 +90,6 @@ export function GroupChat({
   onOpenNav?: () => void;
   onEdit: () => void;
   onManageAgents: () => void;
-  onDelete: () => void;
   onNotify: (msg: string) => void;
   onMessagesChange?: (groupId: string, messages: GroupMessage[]) => void;
 }) {
@@ -568,17 +565,6 @@ export function GroupChat({
                   >
                     <Settings2 size={14} />
                     Agent 连接
-                  </button>
-                  <button
-                    type="button"
-                    className="danger"
-                    onClick={() => {
-                      setShowMenu(false);
-                      onDelete();
-                    }}
-                  >
-                    <Trash2 size={14} />
-                    删除群聊
                   </button>
                 </div>
               )}

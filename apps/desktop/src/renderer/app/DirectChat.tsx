@@ -1,5 +1,5 @@
 import { SendButton } from "./SendButton";
-import { useDraft, forgetDraft } from "./drafts";
+import { useDraft } from "./drafts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -7,14 +7,11 @@ import {
   Check,
   ChevronDown,
   Copy,
-  Eraser,
   ImagePlus,
   Menu,
   PanelLeft,
   RefreshCw,
-  SlidersHorizontal,
   Square,
-  MoreHorizontal,
   X,
 } from "lucide-react";
 import { useDismiss } from "./useDismiss";
@@ -58,7 +55,6 @@ export function DirectChat({
   onToggleSidebar,
   onOpenNav,
   onThreadUpdated,
-  onDeleted,
   onNotify,
 }: {
   thread: DirectThread;
@@ -67,7 +63,6 @@ export function DirectChat({
   onToggleSidebar?: () => void;
   onOpenNav?: () => void;
   onThreadUpdated: (next: DirectThread) => void;
-  onDeleted: () => void;
   onNotify: (msg: string) => void;
 }) {
   const [messages, setMessages] = useState<DirectMessage[]>([]);
@@ -77,18 +72,6 @@ export function DirectChat({
   const setInput = draft.setter("input");
   const setImages = draft.setter("images");
   const [sending, setSending] = useState(false);
-  const [more, setMore] = useState(false);
-  const confirmation = useRef<HTMLDialogElement>(null);
-  const [action, setAction] = useState<"clear" | "delete">("clear");
-  const confirm = (next: "clear" | "delete") => {
-    setMore(false);
-    setAction(next);
-    confirmation.current?.showModal();
-  };
-  const [showSettings, setShowSettings] = useState(false);
-  const [sysPrompt, setSysPrompt] = useState(thread.systemPrompt);
-  const [contextLimit, setContextLimit] = useState(String(thread.contextLimit));
-  const [titleDraft, setTitleDraft] = useState(thread.title);
   const [copiedId, setCopiedId] = useState("");
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -129,10 +112,6 @@ export function DirectChat({
   useEffect(() => {
     setMessages([]);
     setStreaming(false);
-    setShowSettings(false);
-    setSysPrompt(thread.systemPrompt);
-    setContextLimit(String(thread.contextLimit));
-    setTitleDraft(thread.title);
     nearBottomRef.current = true;
     void refresh();
   }, [thread.id, refresh]);
@@ -223,47 +202,6 @@ export function DirectChat({
     }
   };
 
-  const validLimit = Number.isInteger(Number(contextLimit)) && Number(contextLimit) >= 1 && Number(contextLimit) <= 100;
-  const handleSaveSettings = async () => {
-    if (!validLimit) return;
-    try {
-      const res = await window.relay.updateDirectThread({
-        id: thread.id,
-        title: titleDraft.trim() || thread.title,
-        systemPrompt: sysPrompt,
-        contextLimit: Number(contextLimit),
-      });
-      onThreadUpdated(res.thread);
-      setShowSettings(false);
-      onNotify("会话设置已保存");
-    } catch (e) {
-      onNotify(String(e).replace(/^.*Error: /, ""));
-    }
-  };
-
-  const handleClear = async () => {
-    try {
-      await window.relay.clearDirectThread(thread.id);
-      setMessages([]);
-      setStreaming(false);
-      setShowSettings(false);
-      onNotify("已清空会话历史");
-    } catch (e) {
-      onNotify(String(e).replace(/^.*Error: /, ""));
-    }
-  };
-
-  const handleDelete = async () => {
-    try {
-      await window.relay.removeDirectThread(thread.id);
-      forgetDraft(`direct:${thread.id}`);
-      onDeleted();
-      onNotify("已删除私聊会话");
-    } catch (e) {
-      onNotify(String(e).replace(/^.*Error: /, ""));
-    }
-  };
-
   const modelOptions =
     thread.agentModels.length > 0
       ? thread.agentModels
@@ -313,106 +251,7 @@ export function DirectChat({
               <span className="gc-member-count">{thread.agentName}</span>
             </div>
           </div>
-
-          <div className="gc-head-right no-drag">
-            <button
-              type="button"
-              className={`icon-btn-subtle ${showSettings ? "active" : ""}`.trim()}
-              title="会话参数"
-              aria-label="会话参数"
-              onClick={() => {
-                setSysPrompt(thread.systemPrompt);
-                setContextLimit(String(thread.contextLimit));
-                setTitleDraft(thread.title);
-                setShowSettings(!showSettings);
-              }}
-            >
-              <SlidersHorizontal size={17} />
-            </button>
-            <div className="gc-menu-anchor" onBlur={e => {
-              if (!e.currentTarget.contains(e.relatedTarget)) setMore(false);
-            }} onKeyDown={e => {
-              if (e.key === "Escape") {
-                setMore(false);
-                e.currentTarget.querySelector("button")?.focus();
-              }
-            }}>
-              <button type="button" className="icon-btn-subtle" title="更多操作"
-                aria-label="更多操作" aria-expanded={more} onClick={() => setMore(!more)}>
-                <MoreHorizontal size={17} />
-              </button>
-              {more && <div className="gc-popover menu">
-                <button type="button" onClick={() => confirm("delete")}>删除私聊</button>
-              </div>}
-            </div>
-          </div>
         </header>
-        <dialog ref={confirmation} aria-labelledby="direct-confirm-title">
-          <form method="dialog">
-            <h3 id="direct-confirm-title">{action === "clear" ? "清空历史" : "删除私聊"}「{thread.title}」？</h3>
-            <p>{action === "clear" ? "此会话的全部消息将被清空，保留会话设置。" : "将同时删除此会话和全部消息。"}操作无法撤销。</p>
-            <div className="actions">
-              <button autoFocus>取消</button>
-              <button className="dm-destructive" onClick={() => void (action === "clear" ? handleClear() : handleDelete())}>
-                {action === "clear" ? "确认清空" : "确认删除"}
-              </button>
-            </div>
-          </form>
-        </dialog>
-
-        {showSettings && (
-          <div className="dm-settings-bar">
-            <div className="dm-settings-grid">
-              <label>
-                会话标题
-                <input
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                />
-              </label>
-              <label>
-                上下文轮数
-                <input
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={contextLimit}
-                  aria-invalid={!validLimit}
-                  onChange={(e) => setContextLimit(e.target.value)}
-                />
-                {!validLimit && <small role="alert">请输入 1 至 100 的整数</small>}
-              </label>
-            </div>
-            <label>
-              系统提示词（可选）
-              <textarea
-                rows={2}
-                placeholder="例如：你是一位资深后端工程师，回答简洁直接。"
-                value={sysPrompt}
-                onChange={(e) => setSysPrompt(e.target.value)}
-              />
-            </label>
-            <div className="dm-settings-actions">
-              <button type="button" onClick={() => confirm("clear")}>
-                <Eraser size={13} />
-                清空历史
-              </button>
-              <div className="actions">
-                <button type="button" onClick={() => setShowSettings(false)}>
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={!validLimit}
-                  onClick={() => void handleSaveSettings()}
-                >
-                  保存
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
         <div className="chat-canvas-wrap">
           <div
@@ -684,9 +523,6 @@ export function DirectChat({
                       />
                     </>
                   )}
-                  <span className="dm-hint-pill">
-                    保留 {thread.contextLimit} 轮
-                  </span>
                 </div>
                 <div className="composer-tools-right">
                   {streaming && (
