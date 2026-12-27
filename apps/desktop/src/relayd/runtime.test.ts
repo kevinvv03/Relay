@@ -380,7 +380,10 @@ it("batches independent read-only tasks and resumes at synthesis", async () => {
     const content = call === 1 ? JSON.stringify({
       summary: "check",
       delegations: ["A","B"].map(task => ({memberId:"m2",task})),
-    }) : "ok";
+    }) : JSON.stringify(call === 4 ? {
+      decision:"approve", summary:"Reviewed", revisions:[],
+      checks:[{task:1, evidence:"A checked"},{task:2, evidence:"B checked"}],
+    } : {claimed:true, result:"ok"});
     setTimeout(() => {
       pending--;
       res.writeHead(200, { "Content-Type":"application/json" });

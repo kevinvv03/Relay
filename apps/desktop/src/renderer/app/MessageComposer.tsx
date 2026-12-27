@@ -203,7 +203,7 @@ export function MessageComposer({
       if (pickLeader) textareaRef.current?.setSelectionRange(prefix.length, prefix.length);
     });
   };
-  const orphan = Boolean(presentation?.error) || input.trim() === "@" || Boolean(team &&
+  const orphan = Boolean(presentation ? presentation.error : team?.error) || input.trim() === "@" || Boolean(team &&
     (input.trim() === "/讨论" || input.trim() === "/分工" || (team.discussion && !team.targets.length)));
   const hasContent = !orphan && Boolean(input.trim() || attachments.length > 0 || images.length > 0);
 
@@ -341,7 +341,7 @@ export function MessageComposer({
                 : team.discussion ? team.targets.length
                 ? "逐一发言 · " + team.targets.map(m => "@" + m.displayName).join("、")
                 : "未找到受邀成员，请检查 @ 名称"
-                : "负责人分工并汇总"}</span>
+                : team.error || ("@" + team.targets[0].displayName + " 分工并逐项复核，最多返修两次")}</span>
               <button type="button" onMouseDown={e => e.preventDefault()}
                 onClick={() => switchCommand(team.discussion || presentation ? "/分工" : "/讨论")}>
                 {team.discussion || presentation ? "改为分工" : "逐一发言"}

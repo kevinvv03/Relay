@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { presentationRequest } from "../mentions.js";
-import { applyTurn, nextTurn, type PresentationState } from "./presentation.js";
+import { applyTurn, nextTurn, type TeamWork, startTeam } from "./teamWork.js";
 
 const lead = {id: "1", displayName: "Lead", role: "general"};
 const writer = {id: "2", displayName: "Writer", role: "general"};
 const team = [writer, lead];
 const plan = { summary: "Plan", delegations: [{memberId: writer.id, task: "Opening"}] };
 const draft = {claimed: true, pages: [{title: "Title", points: ["One"]}]};
-const approve = {decision: "approve", summary: "OK", title: "Approved", revisions: []};
+const checks = [{task:1, evidence:"Opening verified"}];
+const approve = {checks, decision: "approve", summary: "OK", title: "Approved", revisions: []};
 const note = {task: 1, feedback: "Revise"};
-const revise = {decision: "revise", summary: "Fix", revisions: [note]};
-const initial = (): PresentationState => ({step: 0, round: 1, pending: [], drafts: {}});
-const apply = (s: PresentationState, response: unknown) => applyTurn(s, JSON.stringify(response), [writer], 3);
+const revise = {checks, decision: "revise", summary: "Fix", revisions: [note]};
+const initial = () => startTeam(true);
+const apply = (s: TeamWork, response: unknown) => applyTurn(s, JSON.stringify(response), [writer], 3);
 
 describe("presentation routing", () => {
   it("requires an exact leader immediately after the command and an authored brief", () => {

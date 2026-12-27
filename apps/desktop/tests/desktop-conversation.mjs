@@ -97,7 +97,13 @@ try {
   await group.fill("你们谈谈对这个方案的看法");
   await see("逐一发言 · @Dev、@Review");
   await button("改为分工").click();
-  await see("负责人分工并汇总");
+  await see("@Dev 分工并逐项复核，最多返修两次");
+  await group.fill("/分工 @Removed 请 @Review 起草");
+  await see("未找到负责人，请检查首个 @ 名称");
+  assert.ok(await button("发送消息").isDisabled());
+  await group.fill("/分工 @Review 你们谈谈对这个方案的看法");
+  await see("@Review 分工并逐项复核，最多返修两次");
+  await group.fill("/分工 你们谈谈对这个方案的看法");
   await button("逐一发言").click();
   await see("逐一发言 · @Dev、@Review");
   await group.fill("/讨论 @Review 风险是什么");

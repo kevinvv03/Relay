@@ -1,6 +1,7 @@
 import { parseMentions, presentationRequest, teamDelivery } from "./mentions.js";
 export { parseMentions };
-import { applyTurn, nextTurn, type PresentationState } from "./pipelines/presentation.js";
+import { applyTurn, nextTurn, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
+import { beforeWriting, checkFileScope, planFiles, verifiedFiles, writtenFiles } from "./pipelines/teamFiles.js";
 import { deliverCodexMessage } from "./codexQueue.js";
 import { availableRoot, releaseWriter, reserveWriter } from "./workspaceWriters.js";
 import { createRunWorktree } from "./worktree.js";
@@ -40,15 +41,7 @@ import {
   serializeArtifacts,
   type PipelineArtifact,
 } from "./pipelines/artifacts.js";
-import {
-  MAX_TEAM_DELEGATIONS,
-  buildLeaderPlanPrompt,
-  buildLeaderSynthesisPrompt,
-  buildMemberSubtaskPrompt,
-  parseLeaderPlan,
-  type TeamMemberDescriptor,
-  type TeamMemberResult,
-} from "./pipelines/team.js";
+import { MAX_TEAM_DELEGATIONS, type TeamMemberDescriptor } from "./pipelines/team.js";
 
 const DEFAULT_ROUNDS = 1 + 2; // Initial delivery plus two automatic retries.
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -1484,11 +1477,10 @@ interface Checkpoint {
   delivered?: { diff: string; artifacts: PipelineArtifact[] };
   feedback?: string[];
   findings?: Finding[];
-  plan?: ReturnType<typeof parseLeaderPlan>;
-  results?: TeamMemberResult[];
+  team?: TeamWork;
+  deliveryMessageId?: string;
   completed?: number;
   discussion?: boolean;
-  presentation?: PresentationState;
   missingReplies?: number;
 }
 
@@ -1661,6 +1653,118 @@ async function verifyBlockers(
     });
   }
   return null;
+}
+
+async function runTeam(opts: PipelineOptions, members: Data[], requirement: string) {
+  const {dataDir, runId, groupId, point, workspacePath, ctx, mode, images, secrets} = opts;
+  const state = point.team;
+  if (!state) throw Error("旧团队任务没有逐项复核记录，请核对后重新发起");
+  const roster: TeamMemberDescriptor[] = members.map(member => ({
+    id:String(member.id), displayName:String(member.displayName), role:String(member.role),
+    roleName:String(member.roleName ?? member.role),
+    writable:!state.slides && !point.remoteReadOnly && Boolean(workspacePath) &&
+      memberRoleSpec(dataDir, member).accessMode === "workspace_write",
+  }));
+  const leader = roster.find(m => m.id === opts.targets[0]?.id);
+  if (!leader) throw Error("请重新指定负责人");
+  const specialists = roster.filter(m => m !== leader);
+  const limit = Number(getRun(dataDir, runId)?.maxRounds);
+  const parallel = (index: number) => {
+    const task = state.pending[index]?.task;
+    const assignment = state.plan?.delegations[task - 1];
+    if (!assignment || assignment.files.length || state.slides) return false;
+    const member = members.find(m => m.id === assignment.memberId);
+    return member && ["openai_compat","codex_desktop"].includes(String(member.agentKind));
+  };
+
+  while (!ctx.paused && !ctx.controller.signal.aborted && !state.approved) {
+    const files = verifiedFiles(workspacePath, teamFiles(state));
+    let count = 1;
+    while (count < 3 && parallel(0) && parallel(count)) count++;
+    const turns = Array.from({length:count}, (_,i) => nextTurn(state, requirement, leader, specialists, files, i));
+    const maxSteps = state.plan ? state.step + state.pending.length + 1 : MAX_TEAM_DELEGATIONS + 2;
+    const outcomes = await Promise.allSettled(turns.map(async turn => {
+      const member = members.find(m => m.id === turn.memberId);
+      if (!member) throw Error("原成员已移除");
+      const role = memberRoleSpec(dataDir, member);
+      const job = turn.task ? state.plan?.delegations[turn.task - 1] : undefined;
+      const paths = job?.files ?? [];
+      const readOnly = !paths.length;
+      if (!readOnly && (state.slides || point.remoteReadOnly || !workspacePath || role.accessMode !== "workspace_write"))
+        throw Error("当前成员无文件写入权限");
+      const before = beforeWriting(workspacePath, paths);
+      const previous = turn.task ? state.drafts[turn.task] : undefined;
+      const expected = previous?.files ?? state.baseline;
+      if (before.some(file => !expected?.some(f => f.path === file.path && f.digest === file.digest)))
+        throw Error("计划中的文件已经变化，请核对后重新发起");
+      const actor = {memberId:turn.memberId, memberName:String(member.displayName), role:String(member.role)};
+      const stepIndex = ++state.step;
+      const startedAtMs = Date.now();
+      const {msg, stepId} = withTx(dataDir, () => {
+        updateRun(dataDir, runId, {round:state.round, currentStep:stepIndex, maxSteps, activeMemberId:turn.memberId});
+        const msg = insertMessage(dataDir, {
+          groupId, runId, mode, ...actor, senderKind:"agent", status:"running", content:turn.title + "…",
+        });
+        const stepId = startRunStep(dataDir, {
+          groupId, runId, stepIndex, ...actor, kind:turn.kind, title:turn.title,
+          inputSummary:state.pending.find(p => p.task === turn.task)?.feedback || job?.task || requirement,
+        });
+        return {msg, stepId};
+      });
+      const beforeSnap = snapshotWorkspaceChanges(workspacePath);
+      if (!readOnly) checkFileScope(workspacePath, beforeSnap);
+      const instruction = state.slides ? "本轮只读制作演示文稿。不要操作文件或工具。" :
+        readOnly ? "本轮只读，禁止写入。" : "只允许修改本任务清单内的文件。";
+      const result = await executeMember({
+        dataDir, runId, ctx, member, workspacePath, images, secrets, readOnly, ephemeral:true,
+        systemPrompt:role.effectivePrompt + "\n" + instruction + "仅输出任务指定的单个 JSON 对象。",
+        prompt:turn.prompt,
+      });
+      if (ctx.controller.signal.aborted) return;
+      if (!result.ok) throw Error(result.error || "团队任务执行失败");
+      assertBinding(dataDir, getGroup(dataDir, {id:groupId}), point);
+      if (beforeSnap) {
+        const after = snapshotWorkspaceChanges(workspacePath);
+        if (!after) throw Error("工作区变化无法核验，请检查文件");
+        for (const path of paths) { beforeSnap.delete(path); after.delete(path); }
+        if (findUnexpectedChanges(beforeSnap, after).length)
+          throw Error(readOnly ? "只读期间工作区变化" : "存在分工清单之外的工作区变化");
+      }
+      const outputs = writtenFiles(workspacePath, before, Boolean(previous));
+      const content = applyTurn(state, result.reply, specialists, limit, turn.task, outputs);
+      if (turn.kind === "team_plan") {
+        const paths = state.plan!.delegations.flatMap(item => item.files);
+        state.baseline = planFiles(workspacePath, paths, state.brief ?? "", beforeSnap);
+        delete state.brief;
+      }
+      verifiedFiles(workspacePath, teamFiles(state));
+      const artifacts: PipelineArtifact[] = (turn.kind === "team_synthesize" ? teamFiles(state) : outputs)
+        .map(file => ({kind:"file", label:file.path, path:file.path, sizeBytes:file.sizeBytes}));
+      if (state.approved) point.deliveryMessageId = String(msg.id);
+      point.round = state.round;
+      withTx(dataDir, () => {
+        persistCheckpoint(dataDir, runId, point);
+        updateMessage(dataDir, String(msg.id), {
+          content:state.approved ? "已完成复核，等待交付。" : content, status:"succeeded",
+        });
+        finishRunStep(dataDir, stepId, {status:"succeeded", outputSummary:content, artifacts, startedAtMs});
+      });
+    }));
+    for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason;
+  }
+  if (state.approved && point.deliveryMessageId && !ctx.paused && !ctx.controller.signal.aborted) {
+    const {content, presentation} = state.approved;
+    const messageId = point.deliveryMessageId;
+    const files = teamFiles(state);
+    verifiedFiles(workspacePath, files);
+    withTx(dataDir, () => {
+      updateMessage(dataDir, messageId, {content, presentationJson:JSON.stringify(presentation)});
+      updateRun(dataDir, runId, {
+        state:"awaiting_accept", activeMemberId:"",
+        artifactsJson:serializeArtifacts(files.map(f => ({kind:"file", label:f.path, path:f.path, sizeBytes:f.sizeBytes}))),
+      });
+    });
+  }
 }
 
 async function runPipeline(opts: PipelineOptions): Promise<void> {
@@ -1872,398 +1976,7 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
     }
 
     if (mode === "team") {
-      const leader =
-        opts.targets[0] ??
-        members.find((m) => m.role === "architect") ??
-        members.find((m) => m.role === "general") ??
-        members[0];
-      const leaderRoleSpec = memberRoleSpec(dataDir, leader);
-      const roster: TeamMemberDescriptor[] = members.map((m) => ({
-        id: String(m.id),
-        displayName: String(m.displayName ?? "成员"),
-        role: String(m.role ?? "general"),
-        roleName: String(m.roleName ?? m.role ?? "通用成员"),
-      }));
-
-      if (point.presentation) {
-        const state = point.presentation;
-        const specialists = roster.filter(m => m.id !== leader.id);
-        const owner = roster.find(m => m.id === leader.id);
-        if (!owner) throw Error("请重新指定 PPT 负责人");
-        const limit = Number(getRun(dataDir, runId)?.maxRounds);
-        while (!ctx.paused && !ctx.controller.signal.aborted && !state.approved) {
-          const turn = nextTurn(state, requirement, owner, specialists);
-          const member = members.find(m => m.id === turn.memberId);
-          if (!member) throw Error("原成员已移除");
-          const actor = {
-            memberId: turn.memberId, memberName: String(member.displayName), role: String(member.role),
-          };
-          const stepIndex = state.step + 1;
-          const startedAtMs = Date.now();
-          const { msg, stepId } = withTx(dataDir, () => {
-            updateRun(dataDir, runId, {
-              round: state.round, currentStep: stepIndex,
-              maxSteps: state.plan ? state.step + state.pending.length + 1 : MAX_TEAM_DELEGATIONS + 2,
-              activeMemberId: turn.memberId,
-            });
-            const msg = insertMessage(dataDir, {
-              groupId, runId, mode, ...actor, senderKind: "agent", status: "running", content: turn.title + "…",
-            });
-            const stepId = startRunStep(dataDir, {
-              groupId, runId, stepIndex, ...actor, kind: turn.kind, title: turn.title,
-              inputSummary: state.pending[0]?.feedback || state.plan?.delegations[state.pending[0]?.task - 1]?.task || requirement,
-            });
-            return {msg, stepId};
-          });
-          const role = memberRoleSpec(dataDir, member);
-          const result = await executeMember({
-            dataDir, runId, ctx, member, workspacePath, images, secrets, readOnly: true, ephemeral: true,
-            systemPrompt: role.effectivePrompt + "\n本轮只读制作演示文稿。不要操作文件或工具，只输出指定的 JSON。",
-            prompt: turn.prompt,
-          });
-          if (ctx.controller.signal.aborted) return;
-          if (!result.ok) throw Error(result.error || "PPT 任务执行失败");
-          assertBinding(dataDir, getGroup(dataDir, {id: groupId}), point);
-          const content = applyTurn(state, result.reply, specialists, limit);
-          state.step = stepIndex;
-          point.round = state.round;
-          withTx(dataDir, () => {
-            checkpoint();
-            updateMessage(dataDir, String(msg.id), {
-              content, status: "succeeded", presentationJson: JSON.stringify(state.approved),
-            });
-            finishRunStep(dataDir, stepId, {status: "succeeded", outputSummary: content, startedAtMs});
-          });
-        }
-        if (state.approved && !ctx.paused && !ctx.controller.signal.aborted)
-          updateRun(dataDir, runId, { state: "awaiting_accept", activeMemberId: "" });
-        return;
-      }
-
-      if (!point.plan) {
-        updateRun(dataDir, runId, {
-          round: 1,
-          currentStep: 1,
-          maxSteps: MAX_TEAM_DELEGATIONS + 2,
-          activeMemberId: String(leader.id),
-        });
-        const planMsg = insertMessage(dataDir, {
-          groupId,
-          senderKind: "agent",
-          memberId: String(leader.id),
-          memberName: String(leader.displayName),
-          role: String(leader.role),
-          content: "正在拆解任务并规划团队分工…",
-          status: "running",
-          runId,
-          mode,
-        });
-        const planStepStarted = Date.now();
-        const planStepId = startRunStep(dataDir, {
-          runId,
-          groupId,
-          stepIndex: 1,
-          kind: "team_plan",
-          memberId: String(leader.id),
-          memberName: String(leader.displayName),
-          role: String(leader.role),
-          title: "Leader 拆解任务",
-          inputSummary: requirement,
-        });
-        const planFlusher = makeDeltaFlusher(dataDir, String(planMsg.id));
-        const planRes = await executeMember({
-          dataDir,
-          runId,
-          ctx,
-          member: leader,
-          workspacePath,
-          prompt: buildLeaderPlanPrompt({
-            requirement,
-            leaderId: String(leader.id),
-            members: roster,
-            maxDelegations: MAX_TEAM_DELEGATIONS,
-          }),
-          systemPrompt: leaderRoleSpec.effectivePrompt,
-          readOnly: true,
-          images,
-          ephemeral: true,
-          secrets,
-          onDelta: planFlusher.onDelta,
-        });
-        planFlusher.flush();
-        if (!planRes.ok) {
-          const cancelled = ctx.controller.signal.aborted;
-          finishRunStep(dataDir, planStepId, {
-            status: cancelled ? "cancelled" : "failed",
-            error: planRes.error,
-            startedAtMs: planStepStarted,
-          });
-          updateMessage(dataDir, String(planMsg.id), {
-            content: cancelled ? "已终止" : "任务拆解失败",
-            status: cancelled ? "cancelled" : "failed",
-            error: planRes.error,
-          });
-          updateRun(dataDir, runId, {
-            state: cancelled ? "stopped" : "failed",
-            activeMemberId: "",
-          });
-          return;
-        }
-        const plan = parseLeaderPlan(planRes.reply, roster, MAX_TEAM_DELEGATIONS);
-        point.plan = plan;
-        checkpoint();
-        updateMessage(dataDir, String(planMsg.id), {
-          content: planRes.reply,
-          status: "succeeded",
-        });
-        finishRunStep(dataDir, planStepId, {
-          status: "succeeded",
-          outputSummary: plan.summary || planRes.reply,
-          startedAtMs: planStepStarted,
-        });
-
-        if (plan.delegations.length === 0) {
-          updateRun(dataDir, runId, {
-            state: "awaiting_accept",
-            activeMemberId: "",
-          });
-          return;
-        }
-
-        insertMessage(dataDir, {
-          groupId,
-          senderKind: "system",
-          content: `团队协作派单：@${String(leader.displayName)} 已拆解 ${plan.delegations.length} 个子任务，将按权限分批执行并汇总结果`,
-          runId,
-          mode,
-        });
-
-      }
-      const plan = point.plan;
-      const results = point.results ??= [];
-      const executeTask = async (index: number) => {
-        const item = plan.delegations[index];
-        const member = members.find(m => m.id === item.memberId);
-        if (!member) throw new Error("原成员已移除");
-        const stepIndex = index + 2;
-        const roleSpec = memberRoleSpec(dataDir, member);
-        const readOnly = point.remoteReadOnly || roleSpec.accessMode !== "workspace_write";
-        updateRun(dataDir, runId, {
-          currentStep: stepIndex,
-          activeMemberId: String(member.id),
-        });
-        const subMsg = insertMessage(dataDir, {
-          groupId,
-          senderKind: "agent",
-          memberId: String(member.id),
-          memberName: String(member.displayName),
-          role: String(member.role),
-          content: `正在执行子任务：${item.task.slice(0, 80)}…`,
-          status: "running",
-          runId,
-          mode,
-        });
-        const subStepStarted = Date.now();
-        const subStepId = startRunStep(dataDir, {
-          runId,
-          groupId,
-          stepIndex,
-          kind: "team_delegate",
-          memberId: String(member.id),
-          memberName: String(member.displayName),
-          role: String(member.role),
-          title: `子任务：${item.task.slice(0, 40)}`,
-          inputSummary: item.task,
-        });
-        const subFlusher = makeDeltaFlusher(dataDir, String(subMsg.id));
-        const beforeSnap = readOnly ? snapshotWorkspaceChanges(workspacePath) : null;
-        const subRes = await executeMember({
-          dataDir,
-          runId,
-          ctx,
-          member,
-          workspacePath,
-          prompt: buildMemberSubtaskPrompt({
-            requirement,
-            task: item.task,
-            leaderName: String(leader.displayName),
-          }),
-          systemPrompt: buildExecutionPrompt(roleSpec),
-          readOnly,
-          ephemeral: true,
-          images,
-          secrets,
-          onDelta: subFlusher.onDelta,
-        });
-        subFlusher.flush();
-        const violations = readOnly
-          ? findUnexpectedChanges(beforeSnap, snapshotWorkspaceChanges(workspacePath))
-          : [];
-        if (violations.length > 0) {
-          subRes.ok = false;
-          subRes.error = "只读期间工作区变化";
-          logWarn(
-            "agent.readonly_violation",
-            {
-              runId,
-              memberId: member.id,
-              role: member.role,
-              mode: "team",
-              files: violations.slice(0, 20),
-            },
-            dataDir,
-          );
-        }
-        const subDiff = readOnly ? "" : captureWorkspaceDiff(workspacePath);
-        const subArtifacts = collectWorkspaceArtifacts({
-          workspacePath,
-          diffText: subDiff,
-          replyText: subRes.reply,
-        });
-        if (subRes.ok) {
-          const warning =
-            violations.length > 0
-              ? `只读越界告警：检测到工作区文件变更（${violations.slice(0, 5).join("、")}）。`
-              : "";
-          updateMessage(dataDir, String(subMsg.id), {
-            content: subRes.reply,
-            status: "succeeded",
-            diffText: subDiff,
-            ...(warning ? { error: warning } : {}),
-          });
-          finishRunStep(dataDir, subStepId, {
-            status: "succeeded",
-            outputSummary: subRes.reply,
-            artifacts: subArtifacts,
-            startedAtMs: subStepStarted,
-          });
-          results[index] = {
-            memberId: String(member.id),
-            memberName: String(member.displayName),
-            role: String(member.role),
-            task: item.task,
-            status: "succeeded",
-            reply: subRes.reply,
-            artifacts: subArtifacts,
-          };
-        } else {
-          const cancelled = ctx.controller.signal.aborted;
-          updateMessage(dataDir, String(subMsg.id), {
-            content: cancelled ? "已终止" : "子任务失败",
-            status: cancelled ? "cancelled" : "failed",
-            error: subRes.error,
-          });
-          finishRunStep(dataDir, subStepId, {
-            status: cancelled ? "cancelled" : "failed",
-            error: subRes.error,
-            startedAtMs: subStepStarted,
-          });
-          results[index] = {
-            memberId: String(member.id),
-            memberName: String(member.displayName),
-            role: String(member.role),
-            task: item.task,
-            status: cancelled ? "cancelled" : "failed",
-            reply: subRes.reply,
-            error: subRes.error,
-            artifacts: subArtifacts,
-          };
-        }
-        checkpoint();
-      };
-
-      const canBatch = (index: number) => {
-        const member = members.find(m => m.id === plan.delegations[index]?.memberId);
-        return member && memberRoleSpec(dataDir, member).accessMode !== "workspace_write"
-          && ["openai_compat", "codex_desktop"].includes(String(loadAgentForMember(dataDir, String(member.agentId)).kind));
-      };
-      for (let i = 0; i < plan.delegations.length;) {
-        if (ctx.controller.signal.aborted || ctx.paused) return;
-        if (results[i]) { i++; continue; }
-        const batch = [i++];
-        while (batch.length < 3 && canBatch(batch[0]) && canBatch(i) && !results[i]) batch.push(i++);
-        const settled = await Promise.allSettled(batch.map(executeTask));
-        for (const item of settled) if (item.status === "rejected") throw item.reason;
-      }
-      if (ctx.controller.signal.aborted || ctx.paused) return;
-      const allArtifacts = results.flatMap(r => r.artifacts.filter(a => a.kind !== "summary"));
-      const stepIndex = plan.delegations.length + 2;
-      updateRun(dataDir, runId, {
-        currentStep: stepIndex,
-        activeMemberId: String(leader.id),
-        artifactsJson: serializeArtifacts(allArtifacts),
-      });
-      const synthMsg = insertMessage(dataDir, {
-        groupId,
-        senderKind: "agent",
-        memberId: String(leader.id),
-        memberName: String(leader.displayName),
-        role: String(leader.role),
-        content: "正在汇总各成员交付结果…",
-        status: "running",
-        runId,
-        mode,
-      });
-      const synthStepStarted = Date.now();
-      const synthStepId = startRunStep(dataDir, {
-        runId,
-        groupId,
-        stepIndex,
-        kind: "team_synthesize",
-        memberId: String(leader.id),
-        memberName: String(leader.displayName),
-        role: String(leader.role),
-        title: "Leader 汇总交付",
-        inputSummary: `results=${results.length}`,
-      });
-      const synthFlusher = makeDeltaFlusher(dataDir, String(synthMsg.id));
-      const synthRes = await executeMember({
-        dataDir,
-        runId,
-        ctx,
-        member: leader,
-        workspacePath,
-        prompt: buildLeaderSynthesisPrompt({ requirement, results }),
-        systemPrompt: leaderRoleSpec.effectivePrompt,
-        readOnly: true,
-        images,
-        ephemeral: true,
-        secrets,
-        onDelta: synthFlusher.onDelta,
-      });
-      synthFlusher.flush();
-      if (!synthRes.ok) {
-        const cancelled = ctx.controller.signal.aborted;
-        finishRunStep(dataDir, synthStepId, {
-          status: cancelled ? "cancelled" : "failed",
-          error: synthRes.error,
-          startedAtMs: synthStepStarted,
-        });
-        updateMessage(dataDir, String(synthMsg.id), {
-          content: cancelled ? "已终止" : "汇总失败",
-          status: cancelled ? "cancelled" : "failed",
-          error: synthRes.error,
-        });
-        updateRun(dataDir, runId, {
-          state: cancelled ? "stopped" : "failed",
-          activeMemberId: "",
-        });
-        return;
-      }
-      updateMessage(dataDir, String(synthMsg.id), {
-        content: synthRes.reply,
-        status: "succeeded",
-      });
-      finishRunStep(dataDir, synthStepId, {
-        status: "succeeded",
-        outputSummary: synthRes.reply,
-        artifacts: allArtifacts,
-        startedAtMs: synthStepStarted,
-      });
-      updateRun(dataDir, runId, {
-        state: "awaiting_accept",
-        activeMemberId: "",
-      });
+      await runTeam(opts, members, requirement);
       return;
     }
 
@@ -2795,6 +2508,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   const delivery = mode === "team" ? teamDelivery(body, members) : null;
   const presentation = mode === "team" ? presentationRequest(body, members) : null;
   if (presentation?.error) throw Error(presentation.error);
+  if (delivery?.error && !presentation) throw Error(delivery.error);
   const discussion = delivery?.discussion === true;
   let targets = delivery?.targets ?? parseMentions(body, members);
   if (presentation?.leader) targets = [presentation.leader];
@@ -2826,17 +2540,12 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   }
 
   if (
-    (mode === "repair_review" || mode === "review_once" || mode === "team") &&
+    (mode === "repair_review" || mode === "review_once") &&
     targets.length === 0
   ) {
     if (mode === "review_once") {
       const rev = members.find((m) => isReviewerMember(m));
       targets = [rev ?? members[0]];
-    } else if (mode === "team") {
-      const lead =
-        members.find((m) => m.role === "architect") ??
-        members.find((m) => m.role === "general");
-      targets = [lead ?? members[0]];
     } else {
       const dev = members.find((m) => m.role === "developer");
       targets = [dev ?? members[0]];
@@ -2877,13 +2586,13 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
         current_step, max_steps, active_member_id, latest_diff, latest_verdict, artifacts_json,
         created_at, updated_at)
        VALUES (?, ?, 1, 'running', ?, ?, ?, 0, ?, 0, ?, '', '', '', '[]', ?, ?)`,
-    ).run(runId, groupId, mode, pipelineKind, effectiveRequirement, mode === "repair_review" || presentation ? DEFAULT_ROUNDS : 1, maxSteps, now, now);
+    ).run(runId, groupId, mode, pipelineKind, effectiveRequirement, mode === "repair_review" || (mode === "team" && !discussion) ? DEFAULT_ROUNDS : 1, maxSteps, now, now);
   });
 
   const point: Checkpoint = {
     binding: binding(dataDir, group), pendingEpoch: 1,
     desktopThread, discussion,
-    presentation: presentation ? {round: 1, step: 0, drafts: {}, pending: []} : undefined,
+    team: mode === "team" && !discussion ? startTeam(Boolean(presentation), body) : undefined,
     confirmOnRestart: Boolean(desktopThread) || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
       withDb(dataDir, db => Boolean(db.prepare(`SELECT 1 FROM group_members m
         JOIN agent_connections a ON a.id=m.agent_id WHERE m.group_id=? AND a.has_secret=1`).get(groupId))),
@@ -3072,8 +2781,10 @@ function acceptVersion(dataDir: string, params: Data): Data {
     if (run.mode === "repair_review" && (!point.test || !["passed","waived"].includes(point.test.status) ||
       point.test.digest !== point.version.digest)) throw new Error("请提供本版测试通过记录或明确免测原因");
   }
-  if (point.presentation && !point.presentation.approved) throw Error("PPT 尚未通过负责人复核");
-  if (point.results?.some(r => r.status !== "succeeded")) throw new Error("团队仍有失败任务");
+  if (run.mode === "team" && !point.discussion) {
+    if (!point.team?.approved || !point.deliveryMessageId) throw Error("团队任务尚未通过负责人逐项复核");
+    verifiedFiles(String(group.workspacePath ?? ""), teamFiles(point.team));
+  }
   updateRun(dataDir, runId, { state: "accepted", activeMemberId: "" });
   logInfo("chat.accept", { groupId: run.groupId, runId }, dataDir);
   insertMessage(dataDir, {
