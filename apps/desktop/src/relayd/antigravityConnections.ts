@@ -58,6 +58,16 @@ export function selectionFor(dataDir: string, uri: string) {
   return "invalid";
 }
 
+// A fresh conversation has no session owner to check against an earlier
+// turn. Replay only while the same verifiable private grant is selected.
+export function privateHistoryGrant(dataDir: string) {
+  if (process.env.ANTIGRAVITY_LS_ADDRESS?.trim()) return;
+  const id = selectionFor(dataDir, "") ?? basename(sidecarPath(dataDir, ""));
+  if (registration(id)?.uri !== "") return;
+  const key = activation(id).key;
+  if (key) return createHash("sha256").update(key).digest("hex");
+}
+
 function select(dataDir: string, uri: string, id: string) {
   const file = binding(dataDir, uri);
   if (id === "own") {

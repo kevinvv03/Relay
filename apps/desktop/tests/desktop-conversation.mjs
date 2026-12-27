@@ -72,7 +72,7 @@ try {
   await pick("Group Alpha");
   await button("群记忆与交付续作").click();
   await button("撤销").click();
-  await see("已撤销决策并断开早前 API 历史。");
+  await see("已撤销决策并停止传递早前的群对话。其他原生会话不变。");
   await page.getByRole("checkbox", {name:/本次对话或分工/}).check();
   await button("关闭群记忆").click();
   await button("恢复本轮历史和群决策").click();

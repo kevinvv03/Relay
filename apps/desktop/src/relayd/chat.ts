@@ -22,6 +22,7 @@ import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { getGroup, updateMemberSession } from "./groups.js";
 import { logError, logInfo, logWarn, summarizeText } from "./logger.js";
 import { retireWorktree } from "./antigravityAuto.js";
+import { privateHistoryGrant } from "./antigravityConnections.js";
 import { checkAntigravityScope, observeAntigravityTurn, runAntigravityDesktopTurn, setCancelMarker } from "./nativeAntigravity.js";
 import {
   findBinary,
@@ -1143,10 +1144,11 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
   const localChat = !opts.workspacePath && !point.remoteReadOnly &&
     (kind === "zcode_desktop" || kind === "deepseek_desktop") &&
     ["chat", "team"].includes(String(getRun(opts.dataDir, opts.runId)?.mode));
-  // Discussions and delegated text tasks may use a fresh, workspace-free Antigravity conversation.
+  // Only a local text turn may use a fresh, workspace-free Antigravity conversation.
   // Never substitute a project grant or a bound developer conversation.
-  const privateOpinion = localChat || (point.discussion || point.team) && opts.ephemeral && !opts.workspacePath &&
-    kind === "antigravity_desktop" && !point.remoteReadOnly;
+  const privateOpinion = localChat || (kind === "antigravity_desktop" && opts.ephemeral &&
+    !opts.workspacePath && !point.remoteReadOnly && (point.discussion || point.team ||
+      (point.context && getRun(opts.dataDir, opts.runId)?.mode === "chat")));
   if (opts.readOnly && !privateOpinion && !supportsReview(kind)) {
     return {ok:false,reply:"",error:"该连接无法保证只读隔离，请使用 Codex、Claude Code 或 API 连接"};
   }
@@ -1273,7 +1275,9 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
       ? ""
       : String(opts.member.sessionId ?? "").trim();
     const groupId = getRun(opts.dataDir, opts.runId)?.groupId;
-    const fullPrompt = opts.systemPrompt + "\n\n" + opts.prompt;
+    // A custom role can start with a Markdown list. Keep it inside the
+    // message body so the host cannot interpret it as a command option.
+    const fullPrompt = "【成员职责】\n" + opts.systemPrompt + "\n\n" + opts.prompt;
     try {
       const res = await runAntigravityDesktopTurn({
         dataDir: opts.dataDir,
@@ -1689,7 +1693,8 @@ function groupScope(dir: string, group: Data) {
 }
 
 function assertBinding(dir: string, group: Data, point: Checkpoint) {
-  if (group.revision !== point.revision || point.binding !== binding(dir, group, point.team?.profiles ? point.targets[0] : undefined))
+  if ((point.context?.historyGrant && point.context.historyGrant !== privateHistoryGrant(dir)) ||
+      group.revision !== point.revision || point.binding !== binding(dir, group, point.team?.profiles ? point.targets[0] : undefined))
     throw new Error("群组、角色或连接已变化，请重新确认并发起任务");
 }
 
@@ -2088,10 +2093,11 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
             : point.desktopThread ? "" : [buildExecutionPrompt(roleSpec),context.rule].filter(Boolean).join("\n"),
           images,
           readOnly,
-          // A multi-mention message is shared. Never source its handoff from
-          // a bound private host session, or append it to that session.
+          // Shared handoffs and workspace-free read-only Antigravity turns
+          // must never read or update a bound host conversation.
           ephemeral: Boolean(point.remoteReadOnly || point.discussion || point.context?.fresh ||
-            (point.context && opts.targets.length > 1)),
+            (point.context && (opts.targets.length > 1 ||
+              (readOnly && member.agentKind === "antigravity_desktop" && !workspacePath)))),
           secrets,
           onDelta: turn && index === turns.length - 1 ? undefined : flusher.onDelta,
         });
@@ -2859,7 +2865,10 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   const point: Checkpoint = {
     binding: binding(dataDir, group, mode === "team" && !discussion ? String(targets[0].id) : undefined), pendingEpoch: 1,
     desktopThread, discussion, consultation,
-    context: useContext ? withDb(dataDir,db=>prepareContext(db,groupScope(dataDir,group),params,runId,mode,targets.length)) : undefined,
+    context: useContext ? withDb(dataDir,db=>prepareContext(db,groupScope(dataDir,group),params,runId,mode,targets.length,
+      mode === "chat" && targets.length === 1 && targets[0].agentKind === "antigravity_desktop" &&
+        targets[0].roleAccessMode === "read_only" && !group.workspacePath
+        ? privateHistoryGrant(dataDir) ?? null : undefined)) : undefined,
     team: mode === "team" && !discussion ? startTeam(Boolean(presentation), body) : undefined,
     teamCalls:mode === "team" && !discussion ? newTeamCalls(params.teamCallLimit, typeof params._remoteWrite === "boolean") : undefined,
     confirmOnRestart: Boolean(desktopThread) || members.some(m => m.agentKind === "antigravity_desktop") || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||

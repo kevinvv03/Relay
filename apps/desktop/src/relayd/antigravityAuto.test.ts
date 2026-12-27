@@ -21,6 +21,7 @@ import {
   verifyProject,
   waitForPrivate,
 } from "./antigravityAuto.js";
+import { privateHistoryGrant } from "./antigravityConnections.js";
 import { readActivation, setEnabled } from "./antigravityConfig.js";
 import { prepareSidecar, serveSidecar, sidecarPath, workspaceUri } from "./antigravitySidecar.js";
 import { checkAntigravityScope } from "./nativeAntigravity.js";
@@ -161,6 +162,24 @@ describe("Desktop consent for Antigravity", () => {
     disconnectAntigravity(dir);
     expect(readActivation(id("")).state).toBe("enabled");
     expect(readActivation(id(project)).state).toBe("disabled");
+  });
+
+  it("does not carry personal history across private grant changes", async () => {
+    const { dir, config, connect, id } = fixture();
+    expect(privateHistoryGrant(dir)).toBeUndefined();
+    await connect();
+    const initial = privateHistoryGrant(dir);
+    expect(initial).toMatch(/^[a-f0-9]{64}$/);
+    const settings = JSON.parse(readFileSync(config, "utf8"));
+    settings.sidecars[id("")].projectId = "new-project";
+    writeFileSync(config, JSON.stringify(settings));
+    expect(privateHistoryGrant(dir)).toBeTruthy();
+    expect(privateHistoryGrant(dir)).not.toBe(initial);
+    vi.stubEnv("ANTIGRAVITY_LS_ADDRESS", "managed");
+    expect(privateHistoryGrant(dir)).toBeUndefined();
+    vi.stubEnv("ANTIGRAVITY_LS_ADDRESS", "");
+    setEnabled([id("")], false);
+    expect(privateHistoryGrant(dir)).toBeUndefined();
   });
 
   it("fails closed on a revoked private connection and honors abort before a grant", async () => {
