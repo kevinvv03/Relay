@@ -270,7 +270,12 @@ export type AgentInput = {
   }[];
 };
 
+export type LastTurn = {messageId:string; editable:boolean; version:string; fresh:boolean};
+export type RevisionAction = "withdraw" | "edit";
+export type OriginalMessage = {id:string; role:string; content:string; name:string; error:string; imageCount:number};
+
 export type DirectMessage = {
+  revisionAction?:RevisionAction;
   id: string;
   threadId: string;
   role: "user" | "assistant" | "system";
@@ -334,6 +339,7 @@ export type GroupMemoryAction = {action:"list"} | {action:"add" | "pin"; text:st
   {action:"revoke"; id:string; disconnect?:boolean} | {action:"forget"};
 
 export type GroupMessage = {
+  revisionAction?:RevisionAction;
   presentation?: import("../../relayd/pipelines/presentationTypes").Presentation;
   cursor?: number;
   id: string;
@@ -505,6 +511,7 @@ declare global {
       removeGroup(id: string): Promise<{ removed: boolean; id: string }>;
       chatState(groupId: string, page?:{limit?:number;after?:number;before?:number;refresh?:string[];preview?:boolean}): Promise<{
         hasOlder?:boolean;
+        lastTurn?:LastTurn;
         group: Group;
         messages: GroupMessage[];
         activeRun: GroupRun | null;
@@ -537,6 +544,10 @@ declare global {
       chatPreview(groupId: string): Promise<{diff:string;digest:string;sections:string[]}>;
       chatReviewControl(params: {runId:string;action:string;epoch:number;version?:string;sections?:number[];status?:string;detail?:string}): Promise<{run:GroupRun}>;
       chatAccept(runId: string, version?: string): Promise<{ run: GroupRun }>;
+      originalTurn(params:AgentInputRequest):Promise<{messages:OriginalMessage[]}>;
+      reviseTurn(kind:"group"|"direct",params: {
+        groupId?:string; threadId?:string; messageId:string; version:string; action:RevisionAction; content?:string; fresh?:boolean;
+      }):Promise<{removed?:string[]}>;
       archivedConversations(): Promise<{items:Conversation[]}>;
       conversationPreview(params:ConversationRequest): Promise<ConversationPreview>;
       changeConversation(params:ConversationRequest & {version:string; value?:string; sync?:boolean}): Promise<{ok:true}>;
@@ -560,6 +571,7 @@ declare global {
       clearDirectThread(id: string): Promise<{ cleared: boolean; id: string }>;
       directState(threadId: string): Promise<{
         canOpenClaude?: boolean;
+        lastTurn?:LastTurn;
         thread: DirectThread;
         messages: DirectMessage[];
         streaming: boolean;

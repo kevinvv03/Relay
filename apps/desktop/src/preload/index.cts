@@ -81,6 +81,9 @@ contextBridge.exposeInMainWorld("relay", {
   chatReviewControl: (params: unknown) => ipcRenderer.invoke("relay","chat.reviewControl",params),
   openClaude: (params: object) => ipcRenderer.invoke("relay", "conversation.openClaude", params),
   archivedConversations: () => ipcRenderer.invoke("relay", "conversation.archived", {}),
+  originalTurn: (params: object) => ipcRenderer.invoke("relay", "conversation.originalTurn", params),
+  reviseTurn: (kind: "group" | "direct", params: object) =>
+    ipcRenderer.invoke("relay", kind === "group" ? "chat.revise" : "direct.revise", params),
   conversationPreview: (params: object) => ipcRenderer.invoke("relay", "conversation.preview", params),
   changeConversation: (params: object) => ipcRenderer.invoke("relay", "conversation.change", params),
   listDirectThreads: () => ipcRenderer.invoke("relay", "direct.list", {}),

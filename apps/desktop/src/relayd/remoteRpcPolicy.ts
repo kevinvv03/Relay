@@ -155,7 +155,8 @@ export function sanitizeRemoteChatState(state: Data, limit: number): Data {
         activeMemberId: state.activeRun.activeMemberId,
       }
     : null;
-  return { messages: sliced, activeRun, hasOlder:state.hasOlder };
+  return { messages: sliced, activeRun, hasOlder:state.hasOlder,
+    ...(Number.isSafeInteger(state.historyRevision) ? {historyRevision:state.historyRevision} : {}) };
 }
 
 export function sanitizeRemoteResponse(

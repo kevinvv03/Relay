@@ -134,6 +134,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
   const [scope,setScope] = useState<{digest:string;size:number} | null>(null);
   const pending = useRef<{id:string;key:string}|null>(null);
   const cache = useRef<RemoteMessage[]>([]);
+  const historyRevision = useRef(0);
   const [hasOlder,setHasOlder] = useState(false);
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [controlBusy, setControlBusy] = useState(false);
@@ -271,16 +272,18 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
         const current = cache.current;
         const after = older ? undefined : current[current.length-1]?.cursor;
         const st = await fetchRemoteChatState(host, groupId,{
-          after,before:older ? current[0]?.cursor : undefined,
+          after,before:older ? current[0]?.cursor : undefined,historyRevision:historyRevision.current,
           refresh:current.filter(m=>m.status === "running").map(m=>m.id),
         });
         if (seq !== pollSeqRef.current) return;
         setChatError(false);
-        if (!current.length && st.messages.length) scrollToLatest.current = true;
-        const entries = new Map(current.map(m=>[m.id,m]));
+        const reset = st.historyRevision !== undefined && st.historyRevision !== historyRevision.current;
+        historyRevision.current = st.historyRevision ?? 0;
+        if ((reset || !current.length) && st.messages.length) scrollToLatest.current = true;
+        const entries = new Map((reset ? [] : current).map(m=>[m.id,m]));
         for (const m of st.messages) entries.set(m.id,m);
         cache.current = [...entries.values()].sort((a,b)=>(a.cursor ?? 0)-(b.cursor ?? 0));
-        if (!after) setHasOlder(st.hasOlder);
+        if (!after || reset) setHasOlder(st.hasOlder);
         setRemoteMessages(cache.current);
         setCanWrite(Boolean(st.allowRemoteWrite));
         setActiveRun(st.activeRun);
@@ -336,6 +339,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
 
   useEffect(() => {
     cache.current=[];
+    historyRevision.current=0;
     scrollToLatest.current = false;
     atLatest.current = true;
     setChatError(false);
@@ -818,7 +822,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
                     </Pressable> :
                     <Text style={styles.hint}>{activeGroup ? `${activeGroup.members.length} 位成员` : "私聊"}</Text>}
                 </View>
-                {activeDirect ? <DirectHistory key={activeDirect.id} host={host} thread={activeDirect} unpair={handleUnpair}/> : <>
+                {activeDirect ? <DirectHistory key={activeDirect.id+":"+(activeDirect.historyRevision ?? 0)} host={host} thread={activeDirect} unpair={handleUnpair}/> : <>
                 {!compactGroup && runActions}
                 <ScrollView
                   style={styles.feed}

@@ -92,6 +92,10 @@ The [Antigravity desktop connection](integrations/antigravity/README.md) can cre
 
 **Discuss a decision.** In Team mode, try `/会商 @Lee, @Sam One volunteer is available. Should we check tickets or set up signs first?` Everyone answers independently, then responds to the first round. The first person mentioned quotes each member and lists the decision and open questions. Two participants take five turns. For independent opinions alone, use `/讨论`. Both paths leave the project unchanged.
 
+**Correct the last turn.** In a regular desktop group or direct chat, wait until the turn ends and hover over your latest message. Choose **撤回上一轮** to withdraw the turn or **编辑后重发** to edit and send it again. Once confirmed, the request and replies leave subsequent conversation history. Use **查看原记录** for the local original. A replacement follows the edited mentions and current permissions and can invoke tools again.
+
+Withdrawing a turn leaves the host transcript and file changes in place. It cannot undo completed actions. Relay disconnects affected native session bindings to keep the old exchange out of future prompts. You may need to restate earlier context. Reselect attachments and special references after withdrawal. Active turns, unresolved writes and ambiguous ownership prevent revision.
+
 **Produce a deliverable.** Try `/分工 @Lee Ask Alex to total the morning and afternoon attendance of 17 and 26 and choose an event code. Have Sam use Alex’s exact code and total in a one-sentence announcement. Check both before delivery.` In a group without a project, you can connect Lee to Codex Desktop, Alex to Codex CLI and Sam to DeepSeek Harness Desktop.
 
 **Choose a lead in the preview.** Open **设置 → 角色与提示词** to extend, replace or restore the built-in Leader prompt. Assign this role when creating a group. Without a mention, Relay looks for the first Leader, then a designer (方案设计者), then a general member, then the first group member. To switch for one run, try `/分工 @小禾 Coordinate this week’s research`. The first member you mention leads with their own instructions and the global Leader rules. The lead stays read-only.

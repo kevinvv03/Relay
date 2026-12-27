@@ -1,0 +1,48 @@
+.turn-marker {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  margin-block: 8px;
+}
+
+.turn-marker button {
+  padding: 4px 6px;
+  font-size: inherit;
+  background: transparent;
+  border: 0;
+}
+
+.turn-marker button:hover { background: var(--bg-surface-hover); }
+.turn-dialog .modal-body { gap: 12px; overflow-wrap: anywhere; }
+.turn-dialog .modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+}
+.turn-dialog p { color: var(--text-secondary); font-size: var(--text-sm); }
+.turn-dialog [role="alert"] { color: var(--status-danger); }
+.turn-dialog textarea { width: 100%; max-height: 40vh; resize: vertical; }
+
+.turn-dialog blockquote,
+.turn-dialog pre {
+  margin: 0;
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.turn-dialog blockquote {
+  padding: 8px 12px;
+  border-inline-start: 3px solid var(--border-focus);
+  background: var(--bg-surface-subtle);
+  max-height: 20vh;
+  overflow: auto;
+}
