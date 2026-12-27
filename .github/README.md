@@ -5,7 +5,7 @@
 <h1 align="center">Relay</h1>
 
 <p align="center">
-  <strong>让多个 Agent 分头思考、独立审查，在同一份代码上核对结果。</strong>
+  <strong>把不同的 Agent 拉进一个群，分工、讨论、审查，一起交付。</strong>
 </p>
 
 <p align="center">
@@ -22,9 +22,23 @@
   <a href="../CHANGELOG.md">更新记录</a>
 </p>
 
-Relay 是一款本地运行的 AI 协作工作区。把 Codex、Antigravity 或模型 API 加入同一个群聊，给每个成员分配角色和权限。你可以只让大家讨论方案，也可以让开发者在独立 Git 工作树里改代码，再请另一位成员审查。
+Relay 是一个在本机运行的 AI 协作工作区。你可以在群里点名 Codex、Antigravity 或接入模型 API 的成员，为每个人指定角色和权限。任务如何分配、谁提出了异议、改动由谁复核，都能在对话中查看。
 
-![团队协作中，三位成员分别讨论如何防止导出文件时覆盖原件](assets/group-chat.png)
+### 修复一个 Bug，先谈清阻塞点再返修
+
+导出前检查文件是否存在，为什么还是会覆盖原件？小禾发现两个窗口能同时通过检查。林川复现后提出用独占创建，两人约定补上并发测试。林川提交修改，小禾在新的只读会话里复核。
+
+![林川与小禾在群里讨论并发覆盖，确认修复方案后交付补丁并通过复审](assets/group-chat.png)
+
+### 让负责人拆分任务、复核并交付
+
+在群里把主编的角色设为 **Leader**，再切到「团队协作」，输入 `/分工 为社区书架写一份借阅须知，每人限借两本，七天内归还。请核对后交付。` 主编根据群成员的专长和权限分工。小林因排班冲突拒领，主编把原任务改派给小雨。小雨认领后提交初稿，如果漏写了归还期限，主编就请她补齐。复核通过后，你可以在群里确认验收。
+
+需要幻灯片时，选择「制作 PPT」，或输入 `/PPT @主编 请分工做一份读书会招募演示，含封面共三页。报名截止 3 月 10 日，限 20 人。` 主编向研究员和设计师派单。报名页漏了截止日期，主编只退回这一项。复核通过后，在桌面群聊或群文件里预览并保存可编辑的 PPTX。最多退修两轮，仍未通过则停止交付。
+
+![主编分派两页内容，两名成员各自认领，设计师补上截止日期后交付三页演示](assets/team-presentation.png)
+
+两图使用虚构的示例对话。**开发版预览**包括[Leader 分工、改派与 PPT 交付](https://github.com/kevinvv03/Relay/pull/164)、[Claude 接入](https://github.com/kevinvv03/Relay/pull/165)、[ZCode 与 Harness 桌面连接](https://github.com/kevinvv03/Relay/pull/167)和[扫码会话列表](https://github.com/kevinvv03/Relay/pull/163)。下方 v0.4.0 安装包尚未包含这些更新。制作 PPT 请使用支持独立只读任务的连接，例如 Codex、Claude Code 或兼容模型 API。
 
 ## 下载 v0.4.0
 
@@ -52,7 +66,7 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 | 目的 | 模式 | 发送后会发生什么 |
 | --- | --- | --- |
 | 问一位成员 | 对话 | 用 `@成员` 指定回复者。引用和代码块里的点名不会派发任务。 |
-| 请团队给建议 | 团队协作 | 集体征询意见可免 @。用 `/讨论` 明确要求逐一发言，点名可限定范围。用 `/分工` 让负责人拆解任务并汇总。 |
+| 请团队给建议 | 团队协作 | 集体征询意见可免 @。用 `/讨论` 明确要求逐一发言，点名可限定范围。开发版用 `/分工` 交给默认 Leader，或用 `/分工 @成员` 指定本次负责人。 |
 | 检查已有改动 | 仅审查 | 预览并确认当前差异后，只读审查这份快照。 |
 | 开发并独立复核 | 修复与复审 | 在隔离工作树交付，逐项核实阻塞意见，返修后另开只读会话复审。 |
 
@@ -63,11 +77,21 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 
 点击左栏 Relay 或按 **⌘⇧H** 返回首页，按 **⌘K** 搜索。右键群聊或私聊可以重命名、置顶、归档或删除。归档可恢复。默认只更改 Relay，只有 Relay 新建、独占且空闲的受支持 Codex 桌面会话可以勾选同步操作。私聊指令也在列表菜单中，本地保留历史，发送给模型的内容受请求容量限制。
 
-## 审查与验收
+## 协作策略与上下文工程
+
+**选择负责人（开发版）**　在「设置 → 角色与提示词」里可以追加、覆盖或恢复内置 Leader 的提示词。建群时把该角色分配给常任负责人。没有点名时，Relay 依次选择群里第一位 Leader、方案设计者、通用成员，最后选首位成员。想临时换人，用 `/分工 @小禾 请统筹本周调研`。第一个点名的成员负责本轮，保留自己的职责，同时遵循全局 Leader 规则。负责人全程只读。
+
+1. **拆分与分配**　[群聊调度器](../apps/desktop/src/relayd/chat.ts)结合成员的职责、连接可用的工具和实际授权。使用自定义角色或修改过提示词的执行候选人会先根据生效提示词生成简短说明，供群内和负责人查看。请勿在角色提示中放入秘密。负责人把原始要求拆成 1–6 项，逐项指定人选和验收标准。
+2. **认领与改派**　成员先独立判断自己能否胜任，说明理由后再执行。拒领时，负责人保留原任务、所需工具和文件清单，从符合条件且未拒领过该项的成员中改派。没有合适人选就停止交付。能力说明、认领和改派会增加模型调用次数。
+3. **复核与验收**　[团队策略](../apps/desktop/src/relayd/pipelines/team.ts)把完整正文和指定的[交付物](../apps/desktop/src/relayd/pipelines/artifacts.ts)交给负责人逐项复核。需要返修时，只有对应成员收到原稿和反馈，重新认领后再改。最多退修两轮。所有最新成果通过后，负责人汇总交付，等待你验收。
+
+文件任务需要指定项目、可写角色和支持写入的连接。仅接入模型 API 的成员没有本地文件工具。请写清要修改的文件名。每项答复最多 12,000 字符，终稿最多 24,000 字符，可复核的 UTF-8 文本文件合计最多 64,000 字节，验收时会再次核对内容。涉及代码修改和独立审查时用「修复与复审」，每份意见关联具体版本，返修后会重新生成快照。
+
+![团队分工、修复流水线、对话和仅审查如何传递原始要求、结果与版本证据](assets/collaboration-context.svg)
+
+### 审查与验收
 
 已有 Codex 会话时，可以按 [MCP 接入说明](../integrations/codex/SETUP.md) 调用 `request_review`。在桌面核对需求和允许分享的差异片段。批准后才会发起审查，报告返回原会话。中断后用同一请求标识和原文重试。
-
-![修复与复审的交付、阻塞核实、复审和验收流程](assets/collaboration-context.svg)
 
 - **选择基线**　修复任务从 Git `HEAD` 开始，原目录未提交的修改不会带入。只想检查这些修改时，请选「仅审查」。
 - **处理分歧**　开发者逐条给出证据和方案，审查者独立确认或撤回误报。开发者不能自行核销阻塞。证据不足或两轮后仍有分歧会暂停。新任务默认最多自动返修两次。
@@ -75,15 +99,19 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 
 ## 可以连接哪些 Agent
 
-下表列出[兼容性记录](../config/agent-compatibility.json)中的验证范围。其他版本以本机检测和实际连接结果为准。各接入方式的能力见[适配器声明](../apps/desktop/src/relayd/adapters/manifests.ts)。
+按你平时使用的客户端选择入口。在「设置 → Agent 连接」中完成检测，再验证对话。版本号仅用于记录[已测环境](../config/agent-compatibility.json)。实际可用能力取决于宿主提供的接口、[适配器](../apps/desktop/src/relayd/adapters/manifests.ts)和本机授权。
 
-| 连接 | 已有证据与使用条件 |
-| --- | --- |
-| Codex 桌面端 0.180.0 | App Server 握手和真实对话已验证。 |
-| Codex CLI 0.179.0 | 已验证修改、测试、只读审查交接和验收。 |
-| Antigravity 桌面端 2.43.1 | 已验证群聊续聊、私聊、隔离工作树开发和 Codex 独审。新项目或工作树可能需要在 Automations 单独启用，[查看接入步骤](../integrations/antigravity/README.md)。 |
-| ZCode 桌面端 4.1.2 / CLI 0.18.3、DeepSeek Harness 0.3.0-rc.3 | 已检测到工具或核对命令参数。模型、登录和实际对话需要在设备上单独验证。 |
-| Antigravity CLI、ACP、兼容 API | 提供适配器。ACP 通过握手协商能力，API 支持 OpenAI Chat Completions 和 Anthropic Messages。 |
+| 客户端或服务 | 接入方式 | 使用条件 |
+| --- | --- | --- |
+| Codex | 桌面应用、CLI | 桌面端连接 [App Server](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md)，CLI 使用 `codex exec`。支持独立只读审查。 |
+| Claude | Claude Code CLI、Claude 桌面应用（开发版） | 自动执行需要 [Claude Code](https://code.claude.com/docs/en/cli-reference)。桌面连接可将普通会话移交到 [Code 标签页](https://code.claude.com/docs/en/desktop)，旧版按提示用 `/resume`。移交后的操作留在 Claude。 |
+| Antigravity | 桌面应用、CLI | 桌面应用需在 Automations 授权项目或独立工作树，详见[接入说明](../integrations/antigravity/README.md)。 |
+| ZCode | 桌面应用、CLI | 开发版通过应用内置的 [App Server](https://github.com/zai-org/ZCode/blob/main/docs/zcode-protocol.md) 获取当前模型，无需另装 CLI。若应用没有向连接提供可用模型，请检查[模型设置](https://zcode.z.ai/en/docs/configuration)。 |
+| DeepSeek Harness | 桌面应用、CLI | 开发版自动使用应用自带的 [ACP 服务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md)，登录和模型授权由 Harness 管理。独立 CLI 使用 [headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) 配置。 |
+| ACP Agent | 标准输入输出 | 填写启动命令，连接时协商能力。 |
+| 模型 API | OpenAI Chat Completions、Anthropic Messages | 填写服务地址、模型和服务商要求的凭据。 |
+
+桌面入口为 Relay 建立独立对话，保留你在应用中已打开的聊天。检测只检查程序，点击「验证对话」才会请求模型并可能使用额度。应用内的部分订阅模型可能不对外部调用开放。
 
 [桌面连接预设](../apps/desktop/src/renderer/app/AgentsPanel.tsx)包含 DeepSeek、OpenAI、Anthropic、Gemini、Kimi、通义千问、OpenRouter 和本机 Ollama，也可以填写自定义地址。在「角色与提示词」中可新建角色、设置读写权限和指令。私聊支持切换模型、粘贴或拖入图片，图片能否发送取决于连接能力。
 
@@ -98,15 +126,17 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 
 **控制电脑**　在 Mac「设置 → 手机远程控制」选择「局域网 → 浏览器扫码」，用系统相机打开链接。电脑须保持在线。局域网使用明文 HTTP，仅限同一可信 Wi-Fi。邀请五分钟内限用一次，网页授权最长八小时，可随时撤销。Android 在局域网也请使用浏览器扫码。
 
+**开发版扫码**　连接后先显示可搜索的群聊列表。若要只读查看未归档的桌面私聊，在电脑上开启「允许查看桌面私聊」并重新扫码。旧配对不会自动获得权限。授权覆盖现有和以后未归档的私聊，手机端可查看文字，回复和下载附件请回到桌面。
+
 发起「修复与复审」和「团队协作」须在桌面额外允许修改本地代码。跨网络使用[加密连接](../services/cloud-relay/README.md)时须配置可用服务，配对链接不要分享。跨网浏览器扫码还需配置受信任的 HTTPS 网页，本版 Mac 包未内置该地址。
 
 <p align="center">
   <img width="30%" src="assets/mobile-start.png" alt="手机网页首页的两个入口">
   <img width="30%" src="assets/mobile-model.png" alt="独立聊天的模型连接设置">
-  <img width="30%" src="assets/mobile-desktop.png" alt="通过加密配对链接连接电脑">
+  <img width="30%" src="assets/mobile-conversations.png" alt="开发版授权后可搜索群聊及只读私聊">
 </p>
 
-<sub>桌面图来自 v0.4.0 安装版和隔离的示例对话。手机图来自本版 Web 发布包在 Chrome 手机视口中的实际页面。</sub>
+<sub>手机图使用 Chrome 手机视口，前两张来自 v0.4.0 网页版，右图为开发版在授权后的会话列表。</sub>
 
 ## 架构与构建
 

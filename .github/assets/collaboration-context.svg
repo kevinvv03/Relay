@@ -1,48 +1,71 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="525" viewBox="0 0 1160 525" role="img" aria-labelledby="title desc" lang="zh-CN">
-  <title id="title">从需求到验收</title>
-  <desc id="desc">修复任务以 HEAD 为基线。先独审，核实争议后再返修。同一版本的审查和测试记录决定能否验收。</desc>
-  <style>text{font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}</style>
-  <defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#76849f"/></marker></defs>
-  <rect width="1160" height="525" fill="#f7f9fd" rx="22"/>
-  <text x="32" y="49" font-size="28" font-weight="700" fill="#19213b" text-anchor="start">从需求到验收</text>
-  <rect x="32" y="82" width="332" height="132" rx="15" fill="#f1eeff" stroke="#d9d2fd" stroke-width="1.5"/>
-  <text x="51" y="119" font-size="19" font-weight="720" fill="#5b49c6" text-anchor="start">01</text>
-  <text x="93" y="119" font-size="21" font-weight="680" fill="#19213b" text-anchor="start">建立隔离工作树</text>
-  <text x="51" y="159" font-size="17" font-weight="480" fill="#475772" text-anchor="start">从项目 HEAD 创建 Git 工作树</text>
-  <text x="51" y="187" font-size="17" font-weight="480" fill="#475772" text-anchor="start">原目录未提交改动留在原处</text>
-  <rect x="414" y="82" width="332" height="132" rx="15" fill="#eaf4ff" stroke="#c7ddf5" stroke-width="1.5"/>
-  <text x="433" y="119" font-size="19" font-weight="720" fill="#1b5a9a" text-anchor="start">02</text>
-  <text x="475" y="119" font-size="21" font-weight="680" fill="#19213b" text-anchor="start">开发者交付</text>
-  <text x="433" y="159" font-size="17" font-weight="480" fill="#475772" text-anchor="start">按原始要求实现，记录交付快照</text>
-  <text x="433" y="187" font-size="17" font-weight="480" fill="#475772" text-anchor="start">将该版本交给独立审查者</text>
-  <rect x="796" y="82" width="332" height="132" rx="15" fill="#eaf4ff" stroke="#c7ddf5" stroke-width="1.5"/>
-  <text x="815" y="119" font-size="19" font-weight="720" fill="#1b5a9a" text-anchor="start">03</text>
-  <text x="857" y="119" font-size="21" font-weight="680" fill="#19213b" text-anchor="start">独立审查</text>
-  <text x="815" y="159" font-size="17" font-weight="480" fill="#475772" text-anchor="start">新开只读会话，核对差异和要求</text>
-  <text x="815" y="187" font-size="17" font-weight="480" fill="#475772" text-anchor="start">发现阻塞时逐项给出依据</text>
-  <path d="M372 148h33" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
-  <path d="M754 148h33" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
-  <path d="M962 222v53" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
-  <path d="M821 243H580v32" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
-  <text x="976" y="254" font-size="16" font-weight="650" fill="#934917" text-anchor="start">有阻塞</text>
-  <text x="618" y="233" font-size="16" font-weight="650" fill="#047465" text-anchor="start">审查通过</text>
-  <rect x="796" y="285" width="332" height="132" rx="15" fill="#fff3e7" stroke="#ffddbe" stroke-width="1.5"/>
-  <text x="815" y="322" font-size="19" font-weight="720" fill="#934917" text-anchor="start">04</text>
-  <text x="857" y="322" font-size="21" font-weight="680" fill="#19213b" text-anchor="start">逐项核实</text>
-  <text x="815" y="362" font-size="17" font-weight="480" fill="#475772" text-anchor="start">开发者举证，审查者确认或撤回</text>
-  <text x="815" y="390" font-size="17" font-weight="480" fill="#475772" text-anchor="start">达成一致后返修，新版本重新独审</text>
-  <rect x="414" y="285" width="332" height="132" rx="15" fill="#eaf4ff" stroke="#c7ddf5" stroke-width="1.5"/>
-  <text x="433" y="322" font-size="19" font-weight="720" fill="#1b5a9a" text-anchor="start">05</text>
-  <text x="475" y="322" font-size="21" font-weight="680" fill="#19213b" text-anchor="start">核对测试</text>
-  <text x="433" y="362" font-size="17" font-weight="480" fill="#475772" text-anchor="start">同一版本测试通过或说明免测理由</text>
-  <text x="433" y="390" font-size="17" font-weight="480" fill="#475772" text-anchor="start">环境故障或未执行时暂停验收</text>
-  <rect x="32" y="285" width="332" height="132" rx="15" fill="#e6f7f1" stroke="#bce9dd" stroke-width="1.5"/>
-  <text x="51" y="322" font-size="19" font-weight="720" fill="#047465" text-anchor="start">06</text>
-  <text x="93" y="322" font-size="21" font-weight="680" fill="#19213b" text-anchor="start">人工验收</text>
-  <text x="51" y="362" font-size="17" font-weight="480" fill="#475772" text-anchor="start">再次比对版本，变更后须重新核验</text>
-  <text x="51" y="390" font-size="17" font-weight="480" fill="#475772" text-anchor="start">验收后由用户自行集成</text>
-  <path d="M406 351h-33" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
-  <path d="M1136 351h9V68H580v7" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
-  <rect x="32" y="446" width="1096" height="54" rx="15" fill="#ffffff" stroke="#d9e0ec" stroke-width="1.5"/>
-  <text x="580" y="480" font-size="18" font-weight="550" fill="#19213b" text-anchor="middle">两轮核实后仍有分歧会暂停。默认最多自动返修两次，每次交付新版本都要重新审查。</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="856" viewBox="0 0 1080 856" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">协作策略与上下文传递</title>
+  <desc id="desc">原始要求贯穿任务。负责人按专长、工具和权限分工，成员独立认领，拒领后改派。修复流水线基于版本快照，返修前核实阻塞，复审使用新线程。</desc>
+  <style>text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }</style>
+  <defs>
+    <marker id="team" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#553abb"/></marker>
+    <marker id="goal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#006d59"/></marker>
+    <marker id="revise" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#b65725"/></marker>
+  </defs>
+  <rect x="0" y="0" width="1080" height="856" rx="20" fill="#f3f5fa" stroke="none"/>
+  <rect x="0" y="0" width="1080" height="115" rx="20" fill="#18213e" stroke="none"/>
+  <rect x="0" y="78" width="1080" height="37" rx="0" fill="#18213e" stroke="none"/>
+  <text x="34" y="46" font-size="31" fill="#fff" font-weight="700">协作策略与上下文传递</text>
+  <text x="34" y="86" font-size="19" fill="#e1e6f8" font-weight="450">保留原始要求，按角色、权限和任务阶段组装上下文。工具日志留在各自的会话中。</text>
+  <rect x="24" y="135" width="1032" height="264" rx="15" fill="#fff" stroke="#dfe3ee"/>
+  <text x="46" y="174" font-size="24" fill="#553abb" font-weight="680" text-anchor="start">团队策略</text>
+  <text x="1031" y="174" font-size="17" fill="#42516a" font-weight="550" text-anchor="end">使用默认 Leader 或点名本轮负责人</text>
+  <rect x="46" y="197" width="210" height="82" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
+  <text x="151" y="229" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">Leader 分工</text>
+  <text x="151" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">专长、工具与权限</text>
+  <path d="M256 238h42" fill="none" stroke="#553abb" stroke-width="2.5" marker-end="url(#team)"/>
+  <rect x="304" y="197" width="210" height="82" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
+  <text x="409" y="229" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">成员认领</text>
+  <text x="409" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">职责与当前限制</text>
+  <path d="M514 238h42" fill="none" stroke="#553abb" stroke-width="2.5" marker-end="url(#team)"/>
+  <rect x="562" y="197" width="210" height="82" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
+  <text x="667" y="229" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">执行子任务</text>
+  <text x="667" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">原始要求与任务清单</text>
+  <path d="M772 238h42" fill="none" stroke="#553abb" stroke-width="2.5" marker-end="url(#team)"/>
+  <rect x="820" y="197" width="210" height="82" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
+  <text x="925" y="229" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">逐项复核</text>
+  <text x="925" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">最新成果与文件</text>
+  <path d="M409 279v36h-258v-30" fill="none" stroke="#b65725" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#revise)"/>
+  <text x="280" y="306" font-size="16" fill="#a4491e" font-weight="550" text-anchor="middle">说明拒领原因，Leader 改派</text>
+  <path d="M925 279v36h-447v-30" fill="none" stroke="#b65725" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#revise)"/>
+  <text x="701" y="306" font-size="16" fill="#a4491e" font-weight="550" text-anchor="middle">只退回问题项，原成员重新认领</text>
+  <text x="46" y="367" font-size="17" fill="#42516a" font-weight="450" text-anchor="start">拒领后，原任务只交给符合条件且未拒领过该项的成员。返修时附上原稿和反馈。全部复核通过后汇总交付。</text>
+  <rect x="24" y="419" width="1032" height="293" rx="15" fill="#fff" stroke="#dfe3ee"/>
+  <text x="46" y="460" font-size="24" fill="#006d59" font-weight="680">修复流水线</text>
+  <text x="1031" y="460" text-anchor="end" font-size="17" fill="#42516a" font-weight="550">按版本验收  /  开发者不能核销自己的阻塞</text>
+  <rect x="46" y="489" width="210" height="85" rx="12" fill="#ecf8f4" stroke="#b6e1d8"/>
+  <text x="151" y="522" font-size="20" fill="#006d59" font-weight="650" text-anchor="middle">隔离开发</text>
+  <text x="151" y="552" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">HEAD → 工作树</text>
+  <path d="M256 531h42" fill="none" stroke="#006d59" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#goal)"/>
+  <rect x="304" y="489" width="210" height="85" rx="12" fill="#ecf8f4" stroke="#b6e1d8"/>
+  <text x="409" y="522" font-size="20" fill="#006d59" font-weight="650" text-anchor="middle">记录交付</text>
+  <text x="409" y="552" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">版本标识 ＋ 差异</text>
+  <path d="M514 531h42" fill="none" stroke="#006d59" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#goal)"/>
+  <rect x="562" y="489" width="210" height="85" rx="12" fill="#ecf8f4" stroke="#b6e1d8"/>
+  <text x="667" y="522" font-size="20" fill="#006d59" font-weight="650" text-anchor="middle">独立审查</text>
+  <text x="667" y="552" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">新建只读线程</text>
+  <path d="M772 531h42" fill="none" stroke="#006d59" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#goal)"/>
+  <rect x="820" y="489" width="210" height="85" rx="12" fill="#ecf8f4" stroke="#b6e1d8"/>
+  <text x="925" y="522" font-size="20" fill="#006d59" font-weight="650" text-anchor="middle">人工验收</text>
+  <text x="925" y="552" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">同版审查与测试依据</text>
+  <path d="M667 574V631H626" fill="none" stroke="#b65725" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#revise)"/>
+  <rect x="262" y="600" width="358" height="62" rx="12" fill="#fff4ec" stroke="#edd1bb"/>
+  <text x="441" y="626" font-size="19" fill="#9c441c" font-weight="650" text-anchor="middle">双方逐项核实阻塞</text>
+  <text x="441" y="649" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">证据 ＋ 返修方案</text>
+  <path d="M262 631H151V581" fill="none" stroke="#b65725" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#revise)"/>
+  <text x="154" y="659" font-size="17" fill="#9c441c" font-weight="600" text-anchor="middle">达成一致后返修</text>
+  <text x="706" y="618" font-size="18" fill="#006d59" font-weight="620">审查通过后进入验收</text>
+  <text x="706" y="649" font-size="17" fill="#42516a" font-weight="450">分歧未解则暂停，等待人工处理</text>
+  <text x="46" y="691" font-size="17" fill="#42516a" font-weight="450">返修产生新版本，需重新审查。测试通过记录或免测理由须与验收版本一致。</text>
+  <rect x="24" y="732" width="506" height="100" rx="15" fill="#e8effd" stroke="none"/>
+  <rect x="550" y="732" width="506" height="100" rx="15" fill="#e8effd" stroke="none"/>
+  <text x="46" y="769" font-size="21" fill="#2259a3" font-weight="650">对话与讨论</text>
+  <text x="46" y="803" font-size="17" fill="#19223c" font-weight="450">@ 指定成员，或在团队讨论中逐一征询意见。</text>
+  <text x="572" y="769" font-size="21" fill="#2259a3" font-weight="650">仅审查</text>
+  <text x="572" y="803" font-size="17" fill="#19223c" font-weight="450">确认差异范围，只读检查快照，不触发返修。</text>
 </svg>
