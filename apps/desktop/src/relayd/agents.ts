@@ -614,16 +614,17 @@ async function verifyResponse(kind: string, endpoint: string) {
   };
   try {
     const result = kind.startsWith("zcode_")
-      ? await runZcodeTurn({ ...options, readOnly: true })
-      : await runDeepseekTurn(options);
+      ? await runZcodeTurn({ ...options, desktop: kind === "zcode_desktop", noTools: true, readOnly: true })
+      : await runDeepseekTurn({ ...options, desktop: kind === "deepseek_desktop", readOnly: true });
     if (options.signal.aborted)
       return { status: "error", detail: "模型测试超过 60 秒，请稍后重试" };
     if (result.ok && result.reply.trim() === marker)
-      return { status: "available", detail: "已收到模型的测试回复" };
+      return { status: "available", detail: kind.endsWith("_desktop") ? "已收到桌面引擎的测试回复" : "已收到模型的测试回复" };
     if (result.ok && result.reply.trim())
       return { status: "error", detail: "回复内容与测试要求不一致，请重试或检查所选模型" };
     const detail = result.error?.startsWith("ZCode 尚未选择模型") ? zcodeModelHint(endpoint)
-      : result.error?.startsWith("DeepSeek Harness 缺少模型凭据") ? "请在 DeepSeek Harness 中配置模型凭据"
+      : kind === "deepseek_desktop" || kind === "zcode_desktop" ? result.error
+      : result.error?.startsWith("DeepSeek Harness 缺少模型凭据") ? "请为独立终端配置模型凭据"
       : "未收到预期回复，请在应用中检查模型、网络和授权";
     return { status: "error", detail };
   } finally {

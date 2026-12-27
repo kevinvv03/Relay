@@ -678,12 +678,17 @@ export function AgentsPanel({
             </div>
           ) : (
             agents.map((agent) => {
+              const needsSetup = agent.status === "error" && (
+                (agent.kind.startsWith("zcode_") && /模型设置|未选模型|\/model/.test(agent.detail)) ||
+                (agent.kind.startsWith("deepseek_") && /模型凭据|登录或检查模型授权/.test(agent.detail))
+              );
               const displayName = cleanAgentName(agent.name);
               const modelCount = agent.models?.length ?? (agent.model ? 1 : 0);
               const isApi = agent.kind === "openai_compat";
               const isAvailable = agent.status === "available";
               const responseTest = agent.kind.startsWith("claude_") || ["zcode_cli", "zcode_desktop", "deepseek_cli", "deepseek_desktop"].includes(agent.kind);
               const statusText =
+                needsSetup ? "待配置" :
                 agent.status === "detected" ? "已检测到" :
                 agent.status === "available"
                   ? isApi ? "测试通过" : responseTest ? "已响应" : "可用"
@@ -720,7 +725,8 @@ export function AgentsPanel({
                     <div className="detect-info">
                       <b>{displayName}</b>
                       {summary && <small>{summary}</small>}
-                      {(agent.kind === "antigravity_desktop" || responseTest) && <small title={agent.detail}>{agent.detail}</small>}
+                      {(agent.kind === "antigravity_desktop" || responseTest) && !needsSetup &&
+                        <small title={agent.detail}>{agent.detail}</small>}
                     </div>
                   </div>
                   <div className="detect-col-status">
@@ -742,6 +748,19 @@ export function AgentsPanel({
                       <Trash2 size={14} />
                     </button>
                   </div>
+                  {needsSetup && (
+                    <div className="host-setup connection-help">
+                      {agent.kind === "deepseek_desktop"
+                        ? "请在 DeepSeek Harness 中确认登录和模型可用，然后重新验证对话。"
+                        : agent.detail}{" "}
+                      <a target="_blank" rel="noreferrer" href={
+                        agent.kind === "zcode_desktop" ? "https://zcode.z.ai/en/docs/configuration" :
+                        agent.kind === "zcode_cli" ? "https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/docs/usage/03-config.md" :
+                        agent.kind === "deepseek_desktop" ? "https://github.com/deepseek-ai/deepseek-harness" :
+                        "https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md"
+                      }>官方配置说明 ↗</a>
+                    </div>
+                  )}
                 </div>
               );
             })

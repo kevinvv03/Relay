@@ -94,3 +94,26 @@ it("renders configured agent status and never echoes API secrets", () => {
   expect(html).toContain("本机检测");
   expect(html).toContain("/usr/local/bin/codex");
 });
+
+it("keeps setup guidance visible for older host errors without asking for transport configuration", () => {
+  const base = {
+    endpoint: "", model: "", hasSecret: false, status: "error" as const, checkedAt: "", createdAt: "",
+  };
+  const html = renderToStaticMarkup(
+    <AgentsPanel
+      agents={[
+        {...base, id:"a", name:"ZCode", kind:"zcode_desktop", detail:"请打开 ZCode 的模型设置，添加并选择可用模型"},
+        {...base, id:"b", name:"Harness", kind:"deepseek_desktop", detail:"请在 DeepSeek Harness 中配置模型凭据"},
+        {...base, id:"c", name:"DSH", kind:"deepseek_cli", detail:"模型测试超过 60 秒，请稍后重试"},
+      ]}
+      detected={[]} busy={false} onDetect={async () => undefined}
+      onSave={async () => undefined} onTest={async () => undefined}
+      onRemove={async () => undefined}
+    />,
+  );
+  expect(html.match(/待配置/g)).toHaveLength(2);
+  expect(html).toContain("连接失败");
+  expect(html).toContain("确认登录和模型可用");
+  expect(html).not.toMatch(/dsh headless|允许 Harness 使用|type="checkbox"/);
+  expect(html).toContain("https://zcode.z.ai/en/docs/configuration");
+});

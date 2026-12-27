@@ -1075,9 +1075,14 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
 }> {
   const agent = loadAgentForMember(opts.dataDir, String(opts.member.agentId));
   const kind = String(agent.kind);
+  // Bundled desktop engines may answer local chat with tools disabled
+  // or a pinned read-only preset. This grants no independent review role.
+  const localChat = !opts.workspacePath && !point.remoteReadOnly &&
+    (kind === "zcode_desktop" || kind === "deepseek_desktop") &&
+    ["chat", "team"].includes(String(getRun(opts.dataDir, opts.runId)?.mode));
   // A discussion may use a fresh, workspace-free Antigravity conversation.
   // Never substitute a project grant or a bound developer conversation.
-  const privateOpinion = point.discussion && opts.ephemeral && !opts.workspacePath &&
+  const privateOpinion = localChat || point.discussion && opts.ephemeral && !opts.workspacePath &&
     kind === "antigravity_desktop" && !point.remoteReadOnly;
   if (opts.readOnly && !privateOpinion && !isClaude(kind) && !["codex_desktop","codex_cli","openai_compat"].includes(kind)) {
     return {ok:false,reply:"",error:"该连接无法保证只读隔离，请使用 Codex、Claude Code 或 API 连接"};
@@ -1320,58 +1325,35 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
       onDelta: opts.onDelta,
     });
   }
-  if (kind === "zcode_desktop" || kind === "zcode_cli") {
-    const prevSession = opts.ephemeral
-      ? ""
-      : String(opts.member.sessionId ?? "").trim();
-    const runOnce = (sessionId: string) =>
-      runZcodeTurn({
-        endpoint: String(agent.endpoint),
-        workspacePath: opts.workspacePath,
-        prompt: opts.prompt,
-        systemPrompt: opts.systemPrompt,
-        readOnly: opts.readOnly,
-        sessionId: sessionId || undefined,
-        signal: opts.ctx.controller.signal,
-        idleTimeoutMs: DEFAULT_TIMEOUT_MS,
-        maxTimeoutMs: DEFAULT_MAX_TIMEOUT_MS,
-        onSpawn: (proc) => {
-          opts.ctx.proc = proc;
-        },
-        onDelta: opts.onDelta,
-      });
-    const res = await runOnce(prevSession);
-    if (!opts.ephemeral && res.ok && res.sessionId && res.sessionId !== prevSession) {
-      opts.member.sessionId = res.sessionId;
-      updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId, point.revision);
+  if (kind === "zcode_desktop" || kind === "deepseek_desktop" ||
+      kind === "zcode_cli" || kind === "deepseek_cli") {
+    const desktop = kind.endsWith("_desktop");
+    const readOnly = opts.readOnly || (desktop && !opts.workspacePath);
+    // Isolate previous CLI bindings and sessions opened with different access.
+    const prefix = desktop ? (readOnly ? "app-ro:" : "app-rw:") : "";
+    const previous = opts.ephemeral ? "" : String(opts.member.sessionId ?? "").trim();
+    const sessionId = previous.startsWith(prefix) ? previous.slice(prefix.length) : "";
+    let workspacePath = opts.workspacePath;
+    if (desktop && !workspacePath) {
+      const scope = opts.ephemeral ? randomUUID() : String(opts.member.id);
+      workspacePath = join(opts.dataDir, "app-sandbox", createHash("sha256").update(scope).digest("hex"));
+      mkdirSync(workspacePath, { recursive: true });
     }
-    return recordFinish(res);
-  }
-  if (kind === "deepseek_desktop" || kind === "deepseek_cli") {
-    const prevSession = opts.ephemeral
-      ? ""
-      : String(opts.member.sessionId ?? "").trim();
-    const runOnce = (sessionId: string) =>
-      runDeepseekTurn({
-        endpoint: String(agent.endpoint),
-        workspacePath: opts.workspacePath,
-        prompt: opts.prompt,
-        systemPrompt: opts.systemPrompt,
-        sessionId: sessionId || undefined,
-        signal: opts.ctx.controller.signal,
-        idleTimeoutMs: DEFAULT_TIMEOUT_MS,
-        maxTimeoutMs: DEFAULT_MAX_TIMEOUT_MS,
-        onSpawn: (proc) => {
-          opts.ctx.proc = proc;
-        },
-        onDelta: opts.onDelta,
-      });
-    const res = await runOnce(prevSession);
-    if (!opts.ephemeral && res.ok && res.sessionId && res.sessionId !== prevSession) {
-      opts.member.sessionId = res.sessionId;
-      updateMemberSession(opts.dataDir, String(opts.member.id), res.sessionId, point.revision);
+    const turn = {
+      desktop, readOnly, workspacePath, endpoint: String(agent.endpoint),
+      prompt: opts.prompt, systemPrompt: opts.systemPrompt, sessionId: sessionId || undefined,
+      signal: opts.ctx.controller.signal, idleTimeoutMs: DEFAULT_TIMEOUT_MS, maxTimeoutMs: DEFAULT_MAX_TIMEOUT_MS,
+      onSpawn: (proc: ChildProcess | undefined) => { opts.ctx.proc = proc; }, onDelta: opts.onDelta,
+    };
+    const res = kind.startsWith("zcode_")
+      ? await runZcodeTurn({ ...turn, noTools: desktop && readOnly })
+      : await runDeepseekTurn(turn);
+    if (!opts.ephemeral && res.ok && res.sessionId && prefix + res.sessionId !== previous) {
+      const binding = prefix + res.sessionId;
+      opts.member.sessionId = binding;
+      updateMemberSession(opts.dataDir, String(opts.member.id), binding, point.revision);
     }
-    return recordFinish(res);
+    return { ...recordFinish(res), unconfirmed: res.unconfirmed };
   }
   if (kind === "acp_stdio") {
     const parsed = parseAcpCommand(String(agent.endpoint));

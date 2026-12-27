@@ -536,13 +536,14 @@ function startAssistantGeneration(
         reply = res.reply;
         error = res.error;
       } else if (kind === "zcode_desktop" || kind === "zcode_cli") {
-        const directCwd = join(dataDir, "direct-sandbox");
+        const directCwd = join(dataDir, "direct-sandbox", kind === "zcode_desktop" ? threadId : "");
         mkdirSync(directCwd, { recursive: true });
         const conversation = messages
           .filter((m) => m.role === "user" || m.role === "assistant")
           .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content}`)
           .join("\n\n");
         const res = await runZcodeTurn({
+          desktop: kind === "zcode_desktop", noTools: true,
           endpoint: thread.agent_endpoint || (kind === "zcode_desktop" ? "/Applications/ZCode.app" : "zcode"),
           workspacePath: directCwd,
           prompt: conversation || messages.filter((m) => m.role === "user").pop()?.content || "",
@@ -555,13 +556,14 @@ function startAssistantGeneration(
         reply = res.reply;
         error = res.error;
       } else if (kind === "deepseek_desktop" || kind === "deepseek_cli") {
-        const directCwd = join(dataDir, "direct-sandbox");
+        const directCwd = join(dataDir, "direct-sandbox", kind === "deepseek_desktop" ? threadId : "");
         mkdirSync(directCwd, { recursive: true });
         const conversation = messages
           .filter((m) => m.role === "user" || m.role === "assistant")
           .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${m.content}`)
           .join("\n\n");
         const res = await runDeepseekTurn({
+          desktop: kind === "deepseek_desktop", readOnly: true,
           endpoint:
             thread.agent_endpoint ||
             (kind === "deepseek_desktop" ? "/Applications/DeepSeek Harness.app" : "dsh"),

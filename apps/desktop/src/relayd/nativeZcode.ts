@@ -2,6 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { runZcodeAppServer, ZCODE_DESKTOP_MODEL_HINT } from "./zcodeAppServer.js";
 import type { AgentRunResult } from "./adapters/types.js";
 import type { Data } from "./db.js";
 import { findBinary, readPlistVersion } from "./nativeCodex.js";
@@ -73,8 +74,8 @@ function isRegularFile(filePath: string): boolean {
 export function zcodeModelHint(endpoint: string) {
   const desktop = /\.app(?:\/Contents\/Resources\/glm\/zcode\.cjs)?\/?$/.test(endpoint.trim());
   return desktop
-    ? "请打开 ZCode 的模型设置，添加并选择可用模型"
-    : "请在 ZCode 终端使用 /model 选择模型";
+    ? ZCODE_DESKTOP_MODEL_HINT
+    : "CLI 未选模型。请在 ZCode 终端使用 /model 选择模型后重试";
 }
 
 export function extractZcodeSessionId(output: string): string {
@@ -95,7 +96,7 @@ export function findZcodeApp(): { path: string | null; version: string } {
 }
 
 export function resolveZcodeEmbeddedCli(appPath: string | null): string | null {
-  if (!appPath) return null;
+  if (!appPath || !isAbsolute(appPath) || !/\.app\/*$/.test(appPath)) return null;
   const clean = appPath.replace(/\/+$/, "");
   const script = join(clean, "Contents/Resources/glm/zcode.cjs");
   return isRegularFile(script) ? script : null;
@@ -185,56 +186,23 @@ export function probeZcodeCli(endpoint: string): { status: string; detail: strin
 }
 
 export function inspectZcodeDesktop(customEndpoint?: string): Data {
-  const customClean = customEndpoint?.trim().replace(/\/+$/, "") ?? "";
-  const { path: appPath, version: defaultVersion } = findZcodeApp();
-  const targetApp = customClean.endsWith(".app") ? customClean : appPath;
-  const appVersion =
-    targetApp && targetApp === appPath
-      ? defaultVersion
-      : targetApp && existsSync(targetApp)
-        ? readPlistVersion(targetApp)
-        : "";
-  const embeddedCli = resolveZcodeEmbeddedCli(targetApp);
-  const cliProbe = embeddedCli ? probeZcodeCli(embeddedCli) : null;
-
-  const diagnostics: Data = {
-    appInstalled: targetApp !== null && existsSync(targetApp),
-    appPath: targetApp ?? "",
-    appVersion,
-    embeddedCliFound: Boolean(embeddedCli),
-    embeddedCliPath: embeddedCli ?? "",
+  // Never silently replace a malformed user-supplied endpoint with the system app.
+  const endpoint = customEndpoint === undefined
+    ? findZcodeApp().path ?? "/Applications/ZCode.app"
+    : customEndpoint.trim().replace(/\/+$/, "");
+  const installed = isAbsolute(endpoint) && endpoint.endsWith(".app") && existsSync(endpoint);
+  const appVersion = installed ? readPlistVersion(endpoint) : "";
+  const script = installed ? resolveZcodeEmbeddedCli(endpoint) : null;
+  const diagnostics = {
+    appInstalled: installed, appPath: endpoint, appVersion,
+    embeddedCliFound: Boolean(script), embeddedCliPath: script ?? "",
   };
-
-  if (!targetApp || !existsSync(targetApp)) {
-    return {
-      status: "unavailable",
-      endpoint: customClean || "/Applications/ZCode.app",
-      detail: "未检测到 ZCode.app",
-      diagnostics,
-    };
-  }
-  if (!embeddedCli) {
-    return {
-      status: "unavailable",
-      endpoint: targetApp,
-      detail: `检测到 ZCode.app (${appVersion || "未知版本"})，但缺少内置 zcode.cjs`,
-      diagnostics,
-    };
-  }
-  if (cliProbe && cliProbe.status !== "available") {
-    return {
-      status: "unavailable",
-      endpoint: targetApp,
-      detail: `ZCode.app ${appVersion || ""} · ${cliProbe.detail}`.trim(),
-      diagnostics,
-    };
-  }
-  return {
-    status: "available",
-    endpoint: targetApp,
-    detail: `ZCode.app ${appVersion || "未知版本"} · 内置 CLI (${cliProbe?.detail || "已检测到"})`,
-    diagnostics,
-  };
+  const result = (status: string, detail: string) => ({ status, detail, endpoint, diagnostics });
+  if (!installed) return result("unavailable", "请指定本机 ZCode.app 的完整应用路径");
+  if (!script) return result("unavailable", "ZCode.app 缺少内置桌面引擎，请检查应用安装");
+  if (probeZcodeCli(endpoint).status !== "available")
+    return result("unavailable", "无法启动 ZCode 桌面引擎，请检查应用安装和运行环境");
+  return result("available", `ZCode.app ${appVersion} · 已检测到桌面引擎，尚未调用模型`);
 }
 
 export function buildZcodeCommandArgs(opts: {
@@ -257,6 +225,8 @@ export function buildZcodeCommandArgs(opts: {
 }
 
 export function runZcodeTurn(opts: {
+  desktop?: boolean;
+  noTools?: boolean;
   endpoint: string;
   workspacePath?: string;
   prompt: string;
@@ -272,6 +242,21 @@ export function runZcodeTurn(opts: {
 }): Promise<AgentRunResult> {
   if (opts.signal.aborted) {
     return Promise.resolve({ ok: false, reply: "", error: "任务已取消" });
+  }
+  if (opts.desktop) {
+    const endpoint = opts.endpoint.trim().replace(/\/+$/, "");
+    const inv = resolveZcodeEmbeddedCli(endpoint) && resolveZcodeInvocation(endpoint);
+    const cwd = opts.workspacePath;
+    if (!inv || !cwd || !isAbsolute(cwd) || !existsSync(cwd)) {
+      return Promise.resolve({ ok: false, reply: "", error: inv
+        ? "ZCode 桌面引擎需要有效的工作目录" : "未找到可用的 ZCode.app 桌面引擎" });
+    }
+    return runZcodeAppServer({
+      ...opts, cwd, command: inv.command, args: inv.baseArgs,
+      env: buildSanitizedEnv(inv.envExtra), killProcessGroup,
+      idleMs: opts.idleTimeoutMs ?? opts.timeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
+      maxMs: opts.maxTimeoutMs ?? DEFAULT_MAX_TIMEOUT_MS,
+    });
   }
   const inv = resolveZcodeInvocation(opts.endpoint);
   if (!inv) {
