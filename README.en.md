@@ -113,11 +113,14 @@ In a desktop group or direct chat, select **查看输入** next to an Agent repl
 
 ### Group context and follow-up work
 
-Open **群记忆与交付续作** in the desktop group header.
+Open **群记忆** in the desktop group header.
 
 - **Record decisions.** Save up to eight decisions totaling 4 KiB for later chat and delegation under the same group permissions. Discussions and independent reviews exclude these notes.
 - **Select a source.** Choose **引用原件** or **续作 PPT** on an accepted delivery. This attaches the selected text or slides, up to 160 KiB. Check preserved pages in the new deck. Project files are never read automatically by this action.
-- **Control history.** When mentioned alone, API members and read-only Antigravity members in project-free groups with a verifiable private grant can reuse up to six of their own recent text exchanges within 16 KiB. Other native sessions depend on the host. Multiple invitees share this turn’s public replies and authorized references. Skip history and decisions for one request or disconnect group history. Revoking a decision stops prior exchanges from being supplied to these members. It cannot retract material already sent.
+- **One recipient.** Relay assembles personal history for API members and read-only Antigravity members in project-free groups with a verifiable private grant. It reuses only that member’s exchanges in the same group and scope. When a native session resumes, the host manages its own history.
+- **Multiple recipients.** By default, members see the public replies from earlier speakers in the current turn. Enable shared continuity in group memory to include subsequent completed public text turns with the same members and authorization. Personal exchanges stay separate. Turns without a verifiable grant are excluded. Turning sharing off and back on starts a new history.
+- **History budget.** Relay prioritizes recent complete exchanges within 16 KiB, then includes up to 8 KiB of extracts from the beginning and end of older messages. The number of turns depends on size. When text is omitted, the input viewer shows how many turns were included, excerpted or left out. Extracts can miss details. Original records stay intact.
+- **Pinned constraints.** Pin essential wording such as “Quote every amount in euros to two decimal places.” Constraints and reference decisions share a limit of eight entries, 1 KiB each and 4 KiB overall. Pinned text travels outside the history budget in normal chat and delegated teamwork without extending tool permissions. Discussion, consultation and both review modes use the current request independently. Skip memory once or disconnect Relay-managed history. Revoking an entry also disconnects that history. These actions cannot recall content already sent to a host. After you confirm removal of a pinned constraint, affected members start a fresh native session next time. Both copies of the conversation remain intact.
 - **Confirm scope.** Only the new message can invite members or authorize new work. List relative file paths in the current brief when attaching decisions or a previous delivery. The message, quotes and text attachments share an 8,000-byte UTF-8 limit.
 
 ### Seven built-in roles

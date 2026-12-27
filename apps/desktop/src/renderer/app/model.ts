@@ -325,11 +325,13 @@ export type ChatMode = "chat" | "repair_review" | "review_once" | "team";
 export type GroupDelivery = {id:string; label:string; leader:string; createdAt:string};
 export type GroupMemory = {
   scope: string;
-  decisions: {id:string; text:string}[];
+  sharing: boolean;
+  decisions: {id:string; text:string; constraint?:boolean}[];
   deliveries: GroupDelivery[];
 };
-export type GroupMemoryAction = {action:"list"} | {action:"add"; text:string} |
-  {action:"revoke"; id:string} | {action:"forget"};
+export type GroupMemoryAction = {action:"list"} | {action:"add" | "pin"; text:string} |
+  {action:"sharing"; enabled:boolean} |
+  {action:"revoke"; id:string; disconnect?:boolean} | {action:"forget"};
 
 export type GroupMessage = {
   presentation?: import("../../relayd/pipelines/presentationTypes").Presentation;

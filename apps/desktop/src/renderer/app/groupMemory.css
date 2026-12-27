@@ -14,17 +14,29 @@
   gap: 10px;
 }
 
-.group-memory section > button { justify-self: start; }
-.group-memory section + section, .memory-source {
+.group-memory .memory-count { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.group-memory .memory-forget {
+  background: transparent;
+  border: 0;
+  padding: 4px 6px;
+  font-size: inherit;
+  color: var(--text-secondary);
+}
+.group-memory .memory-forget:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
+.group-memory .memory-hint { margin: 4px 0 0 24px; line-height: 1.55; }
+.group-memory form p { margin-top: 4px; }
+.group-memory .row button { flex: none; }
+.group-memory section + section, .memory-source + .memory-source {
   padding-top: 14px;
   border-top: 1px solid var(--line);
 }
 .group-memory p { color: var(--text-secondary); }
 .group-memory [role="alert"] { color: var(--status-danger); }
-.group-memory label { display: flex; gap: 6px; align-items: center; }
-.group-memory input[type="checkbox"] { width: 16px; height: 16px; flex: none; accent-color: var(--accent); }
+.group-memory label { cursor: pointer; display: flex; gap: 8px; align-items: center; }
+.group-memory input[type="checkbox"] { margin: 0; width: 16px; height: 16px; flex: none; accent-color: var(--accent); }
 .group-memory .row span { white-space: pre-wrap; min-width: 0; }
-.group-memory .row input { min-width: 0; }
+.group-memory form textarea { width: 100%; resize: vertical; }
+.group-memory form .row { justify-content: space-between; margin-top: 6px; }
 
 .group-context-options {
   flex: none;
