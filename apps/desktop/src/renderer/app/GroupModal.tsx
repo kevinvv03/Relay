@@ -1,5 +1,5 @@
 import { defaultTeamLeader } from "../../relayd/mentions";
-import { buildExecutionPrompt, resolvePrompt } from "../../relayd/rolePrompt";
+import { buildExecutionPrompt, memberPromptText, teamStages } from "../../relayd/rolePrompt";
 import { useEffect, useState } from "react";
 import { FolderOpen, Plus, Settings2, SlidersHorizontal, Trash2 } from "lucide-react";
 import {
@@ -8,14 +8,15 @@ import {
   type AgentRole,
   type Group,
   type GroupMemberDraft,
-  type PromptMode,
+  type GroupPromptMode,
   type RoleSpec,
 } from "./model";
 
-const sessionPromptModeLabels: Record<"" | PromptMode, string> = {
+const sessionPromptModeLabels: Record<GroupPromptMode, string> = {
   "": "跟随角色",
   default: "使用原始默认",
   append: "追加群规则",
+  inherit_append: "沿用全局并追加",
   override: "本群替换",
 };
 
@@ -146,7 +147,7 @@ export function GroupEditor({
         return;
       }
       if (
-        (m.promptMode === "append" || m.promptMode === "override") &&
+        (m.promptMode && m.promptMode !== "default") &&
         !(m.promptText || "").trim()
       ) {
         setError(`「${display}」的提示词不能为空`);
@@ -163,7 +164,7 @@ export function GroupEditor({
         displayName: m.displayName.trim(),
         promptMode: m.promptMode || "",
         promptText:
-          m.promptMode === "append" || m.promptMode === "override"
+          m.promptMode && m.promptMode !== "default"
             ? (m.promptText || "").trim()
             : "",
       })),
@@ -260,9 +261,7 @@ export function GroupEditor({
         </div>
         {members.map((m, idx) => {
           const role = roles?.find(r => r.id === m.role);
-          const effectivePrompt = role && m.promptMode
-            ? resolvePrompt(role.defaultPrompt || role.effectivePrompt, m.promptMode, m.promptText || "")
-            : role?.effectivePrompt;
+          const effectivePrompt = role && memberPromptText(role, m.promptMode || "", m.promptText || "");
           const hasOverride = Boolean(m.promptMode);
           const isOpen = openPromptIdx === idx;
           return (
@@ -349,7 +348,7 @@ export function GroupEditor({
                 <div className="member-prompt-box">
                   <div className="row">
                     <div className="mode-row">
-                      {(["", "default", "append", "override"] as const).map(
+                      {(["", "inherit_append", "default", "append", "override"] as const).map(
                         (pm) => (
                           <button
                             type="button"
@@ -366,14 +365,13 @@ export function GroupEditor({
                     </div>
                     <span className="pill">仅本群生效</span>
                   </div>
-                  {(m.promptMode === "append" ||
-                    m.promptMode === "override") && (
+                  {m.promptMode && m.promptMode !== "default" && (
                     <textarea
                       rows={3}
                       aria-label={`成员 ${idx + 1} 群聊提示词`}
                       value={m.promptText || ""}
                       placeholder={
-                        m.promptMode === "append"
+                        m.promptMode !== "override"
                           ? "追加的提示词规则…"
                           : "覆盖后的提示词…"
                       }
@@ -384,9 +382,15 @@ export function GroupEditor({
                   )}
                   {role && effectivePrompt && <details>
                     <summary>预览生效提示词 · {m.promptMode === "override" ? "仅本群" :
-                      !m.promptMode ? "包含角色的全局配置" :
+                      !m.promptMode || m.promptMode === "inherit_append" ? "包含角色的全局配置" :
                       role.source === "custom" ? "基于自定义角色" : "基于原始默认，不使用全局修改"}</summary>
                     <pre>{buildExecutionPrompt({ ...role, effectivePrompt })}</pre>
+                  </details>}
+                  {role && <details>
+                    <summary>团队协作各阶段的附加规则</summary>
+                    <p>团队步骤使用本群角色正文和对应阶段规则，输出格式以该步骤为准。分工、认领、改派和复核不操作项目。执行权限由连接、项目授权和任务清单共同限制。</p>
+                    <dl>{teamStages.map(([kind, label, rule]) =>
+                      <div key={kind}><dt>{label}</dt><dd>{rule}</dd></div>)}</dl>
                   </details>}
                   {leaderRole && m.role !== "leader" && <details>
                     <summary>临时负责时附加的全局 Leader 规则 · 只读</summary>

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { withDb } from "./db.js";
-import { configureBuiltinRole, createCustomRole, resetBuiltinRole, resolveRole } from "./roles.js";
+import { memberPromptText, configureBuiltinRole, createCustomRole, resetBuiltinRole, resolveRole } from "./roles.js";
 import { teamDelivery } from "./mentions.js";
 import { dispatch, startUnixServer } from "./server.js";
 
@@ -69,6 +69,16 @@ describe("TS relayd core", () => {
       role: { promptMode: string };
     };
     expect(reset.role.promptMode).toBe("default");
+  });
+
+  it("distinguishes following the global role from extending its original rules", () => {
+    const data = makeTmp();
+    const base = {defaultPrompt:"built-in", effectivePrompt:"global"};
+    expect(memberPromptText(base, "", "unused")).toBe("global");
+    expect(memberPromptText(base, "append", "note")).toBe("built-in\n\n【补充规则与约束】\nnote");
+    expect(memberPromptText(base, "inherit_append", "note")).toBe("global\n\n【补充规则与约束】\nnote");
+    expect(memberPromptText(base, "override", "note")).toBe("note");
+    expect(() => configureBuiltinRole(data, {id:"leader", promptMode:"inherit_append", promptText:"note"})).toThrow();
   });
 
   it("keeps the built-in Leader read-only and independent of existing custom roles", () => {
