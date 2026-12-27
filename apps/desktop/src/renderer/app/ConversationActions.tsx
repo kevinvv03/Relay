@@ -1,5 +1,5 @@
 import {
-  Archive, ArchiveRestore, Eraser, MoreHorizontal, Pencil, Pin, PinOff, SlidersHorizontal, Trash2, X,
+  Archive, ArchiveRestore, Copy, Eraser, MoreHorizontal, Pencil, Pin, PinOff, SlidersHorizontal, Trash2, X,
 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -14,8 +14,8 @@ const icons = {rename:Pencil, archive:Archive, restore:ArchiveRestore, delete:Tr
 type Position = {x:number;y:number};
 type Selection = {item:Conversation;action:ConversationAction};
 
-export function ConversationRow({item, selected, pinned, pin, busy, choose, children}: {
-  item:Conversation; selected?:boolean; pinned?:boolean; pin?:()=>void;
+export function ConversationRow({item, selected, pinned, pin, duplicate, busy, choose, children}: {
+  item:Conversation; selected?:boolean; pinned?:boolean; pin?:()=>void; duplicate?:()=>void;
   busy:boolean; choose:(selection:Selection)=>void; children:ReactNode;
 }) {
   const [position,setPosition] = useState<Position>();
@@ -90,6 +90,9 @@ export function ConversationRow({item, selected, pinned, pin, busy, choose, chil
       }}>
       {pin && <button type="button" role="menuitem" tabIndex={-1} onClick={()=>{close();pin();}}>
         <PinIcon size={15} />{pinned ? "取消置顶" : "置顶"}
+      </button>}
+      {duplicate && <button type="button" role="menuitem" tabIndex={-1} onClick={()=>{close();duplicate();}}>
+        <Copy size={15} />复制群聊
       </button>}
       {actions.map(action=>{
         const Icon = icons[action];

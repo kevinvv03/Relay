@@ -15,6 +15,7 @@ import { DirectChat } from "./DirectChat";
 import { GroupChat } from "./GroupChat";
 import { forgetDraft } from "./drafts";
 import { GroupEditor } from "./GroupModal";
+import { groupCopyDraft, type GroupCopy } from "./groupCopy";
 import {
   type AgentConnection,
   type AgentKind,
@@ -70,6 +71,7 @@ function Modal({
     <dialog
       ref={ref}
       className={wide ? "modal wide" : "modal"}
+      aria-label={title}
       onCancel={close}
     >
       <div className="modal-head">
@@ -259,7 +261,7 @@ export function App() {
   };
   const [toast, notify] = useState("");
   const [query, search] = useState("");
-  const [modal, open] = useState("");
+  const [modal, open] = useState<"" | "group-create" | "group-edit" | "direct-create" | {copy: GroupCopy}>("");
   const [settingsOpen, showSettings] = useState(false);
   const [entry, setEntry] = useState<"detect" | "api" | undefined>();
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("agents");
@@ -422,6 +424,17 @@ export function App() {
     requestAnimationFrame(() => welcomeHeading.current?.focus());
   }
 
+  function duplicateGroup(id: string) {
+    void attempt(async () => {
+      const {group} = await window.relay.getGroup(id);
+      const names = groups.map(item => item.name).concat(
+        archived.filter(item => item.kind === "group").map(item => item.title),
+      );
+      notify("");
+      open({copy: groupCopyDraft(group, names)});
+    });
+  }
+
   function pickGroup(group?: Group) {
     navigated.current = true;
     setActiveGroup(group);
@@ -569,6 +582,7 @@ export function App() {
           })();
         }}
         onCreateGroup={() => open("group-create")}
+        onDuplicateGroup={duplicateGroup}
         onCreateDirect={() => open("direct-create")}
         onToggleSidebar={toggleSidebar}
         onOpenSettings={() => openSettings("agents")}
@@ -597,6 +611,7 @@ export function App() {
             onToggleSidebar={toggleSidebar}
             onOpenNav={() => slide("left")}
             onEdit={() => open("group-edit")}
+            onDuplicate={() => duplicateGroup(activeGroup.id)}
             onManageAgents={() => openSettings("agents")}
             onNotify={notify}
             onMessagesChange={handleMessagesChange}
@@ -815,18 +830,14 @@ export function App() {
         />
       )}
 
-      {(modal === "group-create" ||
-        modal === "group-edit" ||
-        modal === "direct-create") && (
+      {modal && (
         <Modal
-          wide={modal === "group-create" || modal === "group-edit"}
-          title={
-            {
-              "group-create": "创建协作群聊",
-              "group-edit": "编辑群聊与成员",
-              "direct-create": "新建独立私聊",
-            }[modal] || ""
-          }
+          wide={modal !== "direct-create"}
+          title={typeof modal === "object" ? "复制群聊" : {
+            "group-create": "创建协作群聊",
+            "group-edit": "编辑群聊与成员",
+            "direct-create": "新建独立私聊",
+          }[modal]}
           close={() => open("")}
         >
           {modal === "direct-create" ? (
@@ -846,6 +857,7 @@ export function App() {
           ) : (
             <GroupEditor
               initial={modal === "group-edit" ? activeGroup : undefined}
+              copy={typeof modal === "object" ? modal.copy : undefined}
               agents={agents}
               roles={roles}
               busy={busy}
@@ -869,6 +881,7 @@ export function App() {
                         })
                       : await window.relay.createGroup(params);
                   await loadGroups();
+                  if (typeof modal === "object") search("");
                   pickGroup(res.group);
                   notify(
                     modal === "group-edit" ? "群聊已更新" : "群聊创建成功",
