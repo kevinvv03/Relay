@@ -37,6 +37,8 @@ try {
   });
   await page.reload();
   await resize(1280,800);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.locator(':root[data-theme="dark"]').waitFor();
   await label("群聊消息").fill("group draft");
   const brand = await home.boundingBox(), sidebar = await page.locator("aside.nav").boundingBox();
   assert.ok(Math.abs(brand.x + brand.width / 2 - sidebar.x - sidebar.width / 2) <= 1);
@@ -48,7 +50,24 @@ try {
   await heading.waitFor();
   assert.equal(await home.getAttribute("aria-current"), "page");
   await page.waitForFunction(()=>document.activeElement?.matches(".welcome-card h2"));
+  await page.mouse.move(900, 150);
+  const fill = locator => locator.evaluate(async el => {
+    await Promise.all(el.getAnimations().map(animation => animation.finished));
+    return getComputedStyle(el).backgroundColor;
+  });
+  const clear = "rgba(0, 0, 0, 0)";
+  const card = page.locator(".welcome-card");
+  const search = label("搜索会话");
+  assert.equal(await fill(card), clear);
+  assert.equal(await fill(home), clear);
+  assert.equal(await fill(search), clear);
+  assert.equal(await page.locator(".welcome-wrap").evaluate(el =>
+    getComputedStyle(el).backgroundImage.startsWith("radial-gradient")), true);
   await shot("home-brand");
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.locator(':root[data-theme="light"]').waitFor();
+  assert.equal(await fill(card), clear);
+  assert.equal(await fill(home), clear);
   await see("Home group");
   await page.getByText("Home group",{exact:true}).first().click();
   assert.equal(await label("群聊消息").inputValue(),"group draft");
