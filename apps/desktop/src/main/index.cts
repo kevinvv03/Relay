@@ -32,6 +32,8 @@ const allowed = new Set([
   "agent.startCodexDaemon",
   "agent.bindAntigravitySession",
   "agent.prepareAntigravity",
+  "agent.connectAntigravity",
+  "agent.disconnectAntigravity",
   "role.list",
   "role.configure",
   "role.reset",
@@ -254,6 +256,9 @@ function connect() {
     ) {
       throw new Error("Request denied");
     }
+    if (method === "agent.connectAntigravity" || method === "agent.disconnectAntigravity") {
+      return callBackend(method, { _reviewKey: reviewKey }, 60000);
+    }
     if (method.startsWith("review.") || method === "agent.prepareAntigravity") {
       return callBackend(method, {...(params as object), _reviewKey:reviewKey});
     }
@@ -428,6 +433,7 @@ function connect() {
           .filter(Boolean),
       );
       raw._secrets = await credentials.load([...allowedAgentIds]);
+      raw._reviewKey = reviewKey;
       return callBackend(method, raw, 20000);
     }
     return callBackend(method, params, 15000);

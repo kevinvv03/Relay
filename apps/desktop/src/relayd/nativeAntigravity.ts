@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { automatic, beginAutomatic, ensureProject, waitForPrivate } from "./antigravityAuto.js";
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -112,6 +114,25 @@ export function clearCancelMarker(
   }
 }
 
+function launchHost() {
+  const { path } = findAntigravityApp();
+  if (!path) throw Error("请先安装 Antigravity 桌面应用。");
+  if (!isDesktopAppRunning(path)) {
+    try {
+      execFileSync("/usr/bin/open", ["-g", path], { timeout: 8000, stdio: "ignore" });
+    } catch {
+      throw Error("无法启动 Antigravity，请打开应用并登录后重试。");
+    }
+  }
+}
+
+export async function connectAntigravity(dataDir: string) {
+  if (process.env.ANTIGRAVITY_LS_ADDRESS?.trim() && resolveAgentApi())
+    return { ready: true, automatic: automatic(dataDir), detail: "已通过 Antigravity 直接连接。" };
+  launchHost();
+  return beginAutomatic(dataDir);
+}
+
 export async function inspectAntigravityDesktop(
   dataDir: string,
 ): Promise<Data> {
@@ -119,9 +140,10 @@ export async function inspectAntigravityDesktop(
   const api = resolveAgentApi();
   const managed = Boolean(api && process.env.ANTIGRAVITY_LS_ADDRESS?.trim());
   const chat = await inspectScope(dataDir, "", true);
+  const auto = automatic(dataDir);
   const direct = chat.ready;
   const connected = direct || await projectConnected(dataDir);
-  const scope = direct ? "私聊已连接" : "项目已连接 · 私聊需单独授权";
+  const scope = direct ? auto ? "已连接 · 按需连接项目" : "私聊已连接" : "项目已连接 · 私聊待连接";
   const label = version ? "Antigravity " + version : "Antigravity";
   return {
     status: connected || managed
@@ -134,10 +156,11 @@ export async function inspectAntigravityDesktop(
       : connected
       ? label + " · " + scope
       : path || api
-        ? label + " · " + (chat.name || chat.selected ? chat.detail : "请选择要授权的用途")
+        ? label + (auto ? " · 请重新连接" : " · 可连接")
         : "未检测到 Antigravity.app",
     endpoint: path ?? api ?? "/Applications/Antigravity.app",
     diagnostics: {
+      automatic: auto,
       appInstalled: Boolean(path),
       appPath: path ?? "",
       appVersion: version,
@@ -159,7 +182,7 @@ export async function checkAntigravityScope(
 ): Promise<ScopeStatus> {
   if (process.env.ANTIGRAVITY_LS_ADDRESS?.trim() && resolveAgentApi())
     return { ready: true, detail: "已进入宿主直连环境，发送时核对授权范围。" };
-  return inspectScope(dataDir, workspace, checkOnly, selection);
+  return { ...await inspectScope(dataDir, workspace, checkOnly, selection), automatic: automatic(dataDir) };
 }
 
 async function channel(dataDir: string, workspace: string): Promise<Channel> {
@@ -312,6 +335,7 @@ type Turn = {
   prompt: string;
   signal: AbortSignal;
   sourceProject?: string;
+  desktopProject?: string;
   beforeSend?: (sid: string, offset: number, digest: string) => void;
   onConversationCreated?: (sid: string) => void;
   onDelta?: (text: string) => void;
@@ -321,6 +345,16 @@ type Turn = {
 
 async function openForTurn(opts: Turn) {
   const { dataDir, workspacePath, runId } = opts;
+  if (automatic(dataDir) && !(process.env.ANTIGRAVITY_LS_ADDRESS?.trim() && resolveAgentApi())) {
+    if (!workspacePath) {
+      await waitForPrivate(dataDir, opts.signal, launchHost);
+    } else if (opts.desktopProject) {
+      opts.onDelta?.(opts.sourceProject ? "正在连接本次修复工作区…" : "正在连接当前项目…");
+      launchHost();
+      await ensureProject(dataDir, workspacePath, opts.desktopProject, runId, !!opts.sourceProject, opts.signal);
+    }
+    return channel(dataDir, workspacePath);
+  }
   try {
     return await channel(dataDir, workspacePath);
   } catch (error) {

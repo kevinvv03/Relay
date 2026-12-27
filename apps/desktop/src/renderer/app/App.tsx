@@ -1,3 +1,4 @@
+import { connectionHint } from "./AntigravityAction";
 import { shortcuts } from "./shortcuts";
 import { ReviewInbox } from "./ReviewInbox";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
@@ -753,7 +754,9 @@ export function App() {
               await loadAgents();
               await loadGroups();
               await loadDirectThreads();
-              notify(res.agent.detail || "连接检查完成");
+              const detail = res.agent.kind === "antigravity_desktop"
+                ? connectionHint(res.agent.detail) : res.agent.detail;
+              notify(detail || "连接检查完成");
             })
           }
           onRemoveAgent={(id) =>

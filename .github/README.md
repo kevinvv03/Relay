@@ -137,7 +137,7 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 | --- | --- | --- |
 | Codex | 桌面应用、CLI | 桌面端连接 [App Server](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md)，CLI 使用 `codex exec`。支持独立只读审查。 |
 | Claude | Claude Code CLI、Claude 桌面应用（开发版） | 自动执行需要 [Claude Code](https://code.claude.com/docs/en/cli-reference)。桌面连接可将普通会话移交到 [Code 标签页](https://code.claude.com/docs/en/desktop)，旧版按提示用 `/resume`。移交后的操作留在 Claude。 |
-| Antigravity | 桌面应用、CLI | 桌面应用的私聊、项目和独立工作树分别在 Automations 授权。同一范围自动重连，跨 Relay 配置可选一次「复用」。无项目、无图片的本机文字分工使用私聊连接。详见[接入说明](../integrations/antigravity/README.md)。 |
+| Antigravity | 桌面应用、CLI | 使用开发版时，在「设置 → Agent 连接 → 本机检测」点击一次「连接 Antigravity」即可私聊。桌面端首次让成员在群项目或隔离工作树执行任务时，Relay 才为该目录建立连接。再次使用会复用同一范围的授权。详见[接入说明](../integrations/antigravity/README.md)。 |
 | ZCode | 桌面应用、CLI | 开发版通过应用内置的 [App Server](https://github.com/zai-org/ZCode/blob/main/docs/zcode-protocol.md) 获取当前模型，无需另装 CLI。若应用没有向连接提供可用模型，请检查[模型设置](https://zcode.z.ai/en/docs/configuration)。 |
 | DeepSeek Harness | 桌面应用、CLI | 开发版自动使用应用自带的 [ACP 服务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md)，登录和模型授权由 Harness 管理。独立 CLI 使用 [headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) 配置。 |
 | ACP Agent | 标准输入输出 | 填写启动命令，连接时协商能力。 |

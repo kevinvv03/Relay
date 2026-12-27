@@ -1,6 +1,6 @@
 import { validProviderUrl } from "../../relayd/providerPresets";
 import { useRef, useState } from "react";
-import { antigravityDetail, AntigravitySetup } from "./AntigravitySetup";
+import { AntigravityAction, connectionHint, useAntigravityAction } from "./AntigravityAction";
 import {
   CheckCircle2,
   Cpu,
@@ -338,13 +338,14 @@ export function AgentsPanel({
     setTab("connected");
   };
 
-  const [managing, setManaging] = useState("");
   const host = detected.find(item => item.kind === "antigravity_desktop");
 
   const [scan, setScan] = useState(0);
+  const savedHost = agents.find(agent => agent.kind === "antigravity_desktop");
+  const connection = useAntigravityAction(host, savedHost?.id, scan);
+  const connecting = Boolean(connection.working);
   const openDetect = () => {
     setScan(value => value + 1);
-    setManaging("");
     cancel();
     setTab("detect");
     void onDetect();
@@ -368,14 +369,14 @@ export function AgentsPanel({
           <button
             type="button"
             className={tab === "detect" ? "on" : ""}
-            onClick={openDetect}
+            disabled={connecting} onClick={openDetect}
           >
             本机检测 <em>{detected.length}</em>
           </button>
         </div>
         <div className="actions">
           {tab === "detect" ? (
-            <button disabled={busy || detecting} onClick={openDetect}>
+            <button disabled={busy || detecting || connecting} onClick={openDetect}>
               <RefreshCw size={14} className={detecting ? "spin" : undefined} />
               {detecting ? "检测中…" : "重新检测"}
             </button>
@@ -641,8 +642,8 @@ export function AgentsPanel({
                 (agent.kind.startsWith("zcode_") && /模型设置|未选模型|\/model/.test(agent.detail)) ||
                 (agent.kind.startsWith("deepseek_") && /模型凭据|登录或检查模型授权/.test(agent.detail))
               );
-              const canManage = agent.kind === "antigravity_desktop" && !host?.diagnostics?.lsAddressPresent;
-              const detail = agent.kind === "antigravity_desktop" ? antigravityDetail(agent.detail) : agent.detail;
+              const canManage = agent.kind === "antigravity_desktop" && (!host?.diagnostics?.lsAddressPresent || connection.automatic);
+              const detail = agent.kind === "antigravity_desktop" ? connectionHint(agent.detail) : agent.detail;
               const displayName = cleanAgentName(agent.name);
               const modelCount = agent.models?.length ?? (agent.model ? 1 : 0);
               const isApi = agent.kind === "openai_compat";
@@ -675,7 +676,7 @@ export function AgentsPanel({
                 <div
                   className="detect-row"
                   key={agent.id}
-                  title={agent.endpoint}
+                  title={canManage ? undefined : agent.endpoint}
                 >
                   <div className="detect-col-main">
                     <AgentIcon
@@ -696,12 +697,8 @@ export function AgentsPanel({
                     <span>{statusText}</span>
                   </div>
                   <div className="detect-col-action">
-                    {canManage && <button type="button" aria-label="管理 Antigravity 连接" aria-expanded={managing === agent.id}
-                      onClick={() => setManaging(managing === agent.id ? "" : agent.id)}>
-                      {managing === agent.id ? "收起管理" : "管理连接"}
-                    </button>}
-                    <button disabled={busy} onClick={() => {
-                      if (managing === agent.id) setManaging("");
+                    <button disabled={busy || (canManage && connecting)} onClick={() => {
+                      if (canManage) setScan(value => value + 1);
                       void onTest(agent.id);
                     }}
                       title={responseTest ? "发送一条无项目内容的测试消息，会使用模型额度" : undefined}>
@@ -711,14 +708,15 @@ export function AgentsPanel({
                       className="icon-trash-subtle"
                       aria-label={`移除 ${displayName}`}
                       title={`移除 ${displayName}`}
-                      disabled={busy}
+                      disabled={busy || (canManage && connecting)}
                       onClick={() => void onRemove(agent.id)}
                     >
                       <Trash2 size={14} />
                     </button>
                   </div>
-                  {canManage && managing === agent.id && <AntigravitySetup
-                    busy={busy} directConnected={agent.status === "available" && host?.diagnostics?.directConnected}
+                  {canManage && <AntigravityAction
+                    key={scan} action={connection} busy={busy} saved
+                    onAction={disconnect => void connection.run(disconnect, undefined, () => onTest(agent.id))}
                     onRefresh={() => onTest(agent.id)}
                   />}
                   {needsSetup && (
@@ -746,7 +744,7 @@ export function AgentsPanel({
           agents.some((a) => a.kind === item.kind),
         );
         const canConfigure = (item: DetectedAgent) =>
-          item.kind === "antigravity_desktop" && item.found;
+          item.kind === "antigravity_desktop" && item.found && !item.diagnostics?.lsAddressPresent;
         const canAdd = (item: DetectedAgent) =>
           item.status === "available" || item.status === "detected";
         const readyItems = detected.filter(
@@ -782,7 +780,7 @@ export function AgentsPanel({
                 />
                 <div className="detect-info">
                   <b>{displayName}</b>
-                  {shortDetail && <small>{item.kind === "antigravity_desktop" ? antigravityDetail(item.detail) :
+                  {shortDetail && <small>{item.kind === "antigravity_desktop" ? connectionHint(item.detail) :
                     item.kind.startsWith("claude_") ? item.detail : unverified ? "已找到程序，添加后可验证对话" : shortDetail}</small>}
                 </div>
               </div>
@@ -803,7 +801,7 @@ export function AgentsPanel({
                       启动
                     </button>
                   )}
-                {(exists || isAvailable || !canConfigure(item)) && <button
+                {!canConfigure(item) && <button
                   className={
                     exists
                       ? "detect-btn joined"
@@ -823,8 +821,11 @@ export function AgentsPanel({
                   {exists ? "已接入" : isAvailable ? "接入" : "未就绪"}
                 </button>}
               </div>
-              {canConfigure(item) && !item.diagnostics?.lsAddressPresent && <AntigravitySetup
-                key={scan} busy={busy || Boolean(detecting)} directConnected={item.diagnostics?.directConnected}
+              {canConfigure(item) && <AntigravityAction
+                key={scan} action={connection} busy={busy || Boolean(detecting)} saved={exists}
+                onAction={disconnect => void connection.run(disconnect, () => onSave({
+                  name: displayName, kind: item.kind, endpoint: item.endpoint,
+                }), onTest, onDetect)}
                 onRefresh={onDetect}
               />}
             </div>

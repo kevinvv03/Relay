@@ -1,4 +1,5 @@
-import { checkAntigravityScope } from "./nativeAntigravity.js";
+import { checkAntigravityScope, connectAntigravity } from "./nativeAntigravity.js";
+import { disconnectAntigravity } from "./antigravityAuto.js";
 import { hostReview } from "./hostReview.js";
 import { randomUUID } from "node:crypto";
 import { getGroup } from "./groups.js";
@@ -61,7 +62,13 @@ export async function dispatch(
   const startedAt = Date.now();
   try {
     let result: Data;
-    if (method === "agent.prepareAntigravity") {
+    if (method === "agent.connectAntigravity" || method === "agent.disconnectAntigravity") {
+      if (!reviewKey || params._reviewKey !== reviewKey || typeof params._remoteWrite === "boolean")
+        throw new Error("请在 Relay 桌面端管理 Antigravity 连接");
+      result = method === "agent.connectAntigravity"
+        ? await connectAntigravity(dataDir)
+        : disconnectAntigravity(dataDir);
+    } else if (method === "agent.prepareAntigravity") {
       if (!reviewKey || params._reviewKey !== reviewKey)
         throw new Error("只允许桌面端准备 Sidecar");
       result = await checkAntigravityScope(
@@ -77,7 +84,9 @@ export async function dispatch(
     } else if (method.startsWith("chat.")) {
       if (typeof params._remoteWrite === "boolean" && ["chat.send","chat.resume","chat.reviewControl"].includes(method))
         params._secrets = await resolveGroupSecrets(dataDir,method,params);
-      result = chatDispatch(dataDir, method, params);
+      const desktop = !!reviewKey && params._reviewKey === reviewKey && typeof params._remoteWrite !== "boolean";
+      delete params._reviewKey;
+      result = chatDispatch(dataDir, method, { ...params, _desktop: desktop });
     } else if (method.startsWith("direct.")) {
       result = directDispatch(dataDir, method, params);
     } else if (method.startsWith("role.")) {

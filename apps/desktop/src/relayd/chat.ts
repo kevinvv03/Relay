@@ -21,6 +21,7 @@ import { CodexCliStreamState } from "./adapters/codexCliParser.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
 import { getGroup, updateMemberSession } from "./groups.js";
 import { logError, logInfo, logWarn, summarizeText } from "./logger.js";
+import { retireWorktree } from "./antigravityAuto.js";
 import { checkAntigravityScope, observeAntigravityTurn, runAntigravityDesktopTurn, setCancelMarker } from "./nativeAntigravity.js";
 import {
   findBinary,
@@ -86,6 +87,7 @@ export function abortAllActiveRuns(): number {
 }
 
 interface ActiveRunCtx {
+  desktop?: boolean;
   controller: AbortController;
   proc?: ChildProcess;
   agSession?: { sessionId: string; promptText: string };
@@ -736,6 +738,14 @@ function updateRun(
       ...values,
     );
   });
+  if (fields.state && ["stopped", "accepted", "failed"].includes(fields.state)) {
+    try {
+      retireWorktree(dataDir, runId);
+    } catch {
+      // Keep ownership for a later explicit disconnect. Never lose a stop or acceptance.
+      logWarn("antigravity.disconnect.pending", { runId }, dataDir);
+    }
+  }
 }
 
 function getRun(dataDir: string, runId: string): Data | null {
@@ -1273,7 +1283,10 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
         title: `Relay · ${String(opts.member.displayName ?? "成员")}`,
         prompt: fullPrompt,
         signal: opts.ctx.controller.signal,
-        sourceProject: point.workspace
+        desktopProject: opts.ctx.desktop && !opts.readOnly && opts.workspacePath
+          ? String(getGroup(opts.dataDir, { id: groupId }).workspacePath)
+          : undefined,
+        sourceProject: point.workspace && opts.ctx.desktop
           ? String(getGroup(opts.dataDir, { id: groupId }).workspacePath)
           : undefined,
         beforeSend: (sid, offset, digest) => {
@@ -1680,7 +1693,7 @@ function assertBinding(dir: string, group: Data, point: Checkpoint) {
     throw new Error("群组、角色或连接已变化，请重新确认并发起任务");
 }
 
-function startPrepared(dir: string, runId: string, secrets: Record<string, string>, recovery: boolean) {
+function startPrepared(dir: string, runId: string, secrets: Record<string, string>, recovery: boolean, desktop = false) {
   const launch = withTx(dir, () => {
     const run = getRun(dir, runId);
     if (!run || run.state !== "running") return;
@@ -1708,7 +1721,7 @@ function startPrepared(dir: string, runId: string, secrets: Record<string, strin
         content: "请求尚未派发，重启后请在桌面核对授权并恢复任务。" });
       return;
     }
-    const ctx: ActiveRunCtx = { controller: new AbortController(), paused: false };
+    const ctx: ActiveRunCtx = { controller: new AbortController(), paused: false, desktop };
     return () => {
       activeRuns.set(runId, ctx);
       logInfo("chat.send", { groupId, runId, mode: run.mode, recovery,
@@ -2849,7 +2862,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
     context: useContext ? withDb(dataDir,db=>prepareContext(db,groupScope(dataDir,group),params,runId,mode,targets.length)) : undefined,
     team: mode === "team" && !discussion ? startTeam(Boolean(presentation), body) : undefined,
     teamCalls:mode === "team" && !discussion ? newTeamCalls(params.teamCallLimit, typeof params._remoteWrite === "boolean") : undefined,
-    confirmOnRestart: Boolean(desktopThread) || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
+    confirmOnRestart: Boolean(desktopThread) || members.some(m => m.agentKind === "antigravity_desktop") || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
       withDb(dataDir, db => Boolean(db.prepare(`SELECT 1 FROM group_members m
         JOIN agent_connections a ON a.id=m.agent_id WHERE m.group_id=? AND a.has_secret=1`).get(groupId))),
     remoteReadOnly: params._remoteWrite === false,
@@ -2865,7 +2878,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   if (desktopThread) insertMessage(dataDir, {groupId, runId, senderKind: "system", mode,
     content: "已选择发送至 Codex 原会话。本条使用桌面权限，回复仅作聊天记录。"});
   persistCheckpoint(dataDir, runId, point);
-  schedule(() => startPrepared(dataDir, runId, secrets, false));
+  schedule(() => startPrepared(dataDir, runId, secrets, false, params._desktop === true));
   return {
     message: userMsg,
     run: getRun(dataDir, runId),
@@ -2960,6 +2973,7 @@ export function resumeRun(dataDir: string, params: Data): Data {
       throw Error("调用次数已耗尽，请在桌面追加调用或停止任务");
   }
   if (active) {
+    active.desktop = params._desktop === true;
     active.paused = false;
     updateRun(dataDir, runId, {
       state: "running",
@@ -3007,7 +3021,7 @@ export function resumeRun(dataDir: string, params: Data): Data {
       mode: String(run.mode),
     });
   });
-  const ctx: ActiveRunCtx = { controller: new AbortController(), paused: false };
+  const ctx: ActiveRunCtx = { controller: new AbortController(), paused: false, desktop: params._desktop === true };
   activeRuns.set(runId, ctx);
   void runPipeline({
     point,

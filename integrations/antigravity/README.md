@@ -1,68 +1,58 @@
-# Antigravity Sidecar Integration
+# Connect Antigravity Desktop on macOS
 
-## Connect Antigravity Desktop on macOS
+Install Antigravity, sign in, and keep the packaged Relay app in a stable
+location. In **设置 → Agent 连接 → 本机检测**, click **连接 Antigravity**.
+For a saved agent, use its controls in **已添加**. Relay starts the
+app if needed, checks the connection and saves the agent. No CLI is needed.
 
-Use the installed, signed-in Antigravity desktop app and a packaged Relay
-in a stable location. Antigravity starts the [official Sidecar](https://antigravity.google/docs/sidecars/)
-and supplies its own `agentapi` environment. Relay does not need the `agy` CLI.
+### What the click authorizes
 
-1. Open **设置 → Agent 连接 → 本机检测**. For a saved Antigravity connection,
-   use **管理连接** in **已添加**.
-2. Choose **设置私聊连接** for conversations without a workspace, or
-   **设置项目连接** and pick the exact project directory. Relay remembers
-   the choice for that scope across restarts. An existing authorization for
-   the same profile and directory works through a directory alias too.
-3. If another Relay profile has a matching connection, choose **复用** once
-   to use that registration, or **创建独立连接** for a separate one. Relay
-   recognizes its own launcher and the standard macOS Relay installation.
-   A saved choice offers **切回独立连接**. This only changes the current
-   profile. It never transfers credentials, conversations or permissions.
-4. For a new or disabled registration, open **Automations** in Antigravity.
-   Match the name shown in Relay, review the launcher and permissions,
-   and enable that entry. Return to Relay to check immediately. The panel
-   also checks automatically for two minutes. After that, use **重新检查**.
-   Choose **接入** for a new agent once ready.
+- Private chat starts without a project. Creating a group, scanning for apps
+  and checking connection status do not grant directory access.
+- When you send a task from the desktop to a member allowed to write in the
+  selected group project, Relay connects that directory on demand. A repair
+  uses its own Git worktree. Relay verifies its location, repository and
+  task branch and connects only that worktree for the repair. Revisions
+  reuse that connection. Relay turns off the temporary grant it created
+  when you accept or stop the task, or when the task fails. Mobile
+  requests cannot activate new connections.
+- Relay remembers each scope across restarts. It does not transfer a
+  conversation between projects or profiles. For independent review, use
+  a supported read-only reviewer such as Codex. Text-only delegation to
+  Antigravity without a project or images uses private chat.
 
-### Which connection is active?
+### Disconnect and recover
 
-- The [host registration](https://antigravity.google/docs/sidecars/) lives at
-  `~/.gemini/config/sidecars/relay-<profile>-<scope>/sidecar.json`. The last
-  part of the visible name identifies both profile and scope. Opening setup
-  upgrades an original Relay label in place for the current launcher. The
-  folder ID stays the same. Older entries show a short profile code in
-  Relay. If two old names match, check the corresponding folder ID and
-  command in Antigravity before enabling one.
-- **Enabled but waiting** means the host has not answered the local
-  handshake. Check that Antigravity is running and the registered copy of
-  Relay is still installed. Detection uses no model turns. If you disable
-  an entry or change its manifest, Relay stops using it even if the
-  worker is still running. Relay never edits the host's global settings.
-- Switching connections leaves old conversations on their original
-  registration and dedicated host project. Switch back to resume one or
-  start a new conversation. If you run Relay in a host-managed environment,
-  it uses the host directly and checks conversation metadata before sending.
+**断开自动管理** turns off the entries this Relay profile enabled, including
+its worktrees. Removing the last saved desktop agent also disconnects them.
+If the host settings could not be updated at the end of a repair, restore
+write access and use **断开自动管理** to retry cleanup.
+Previously enabled manual connections remain available. If you disable an
+active scope in Antigravity, reconnect in Relay to authorize it again.
+Relay will not silently switch to a similarly named connection.
 
-### Project work and review
+If a connection fails, check that Antigravity is signed in and Relay is
+still installed where it was connected. If a project directory changed,
+select it again in the group. For a legacy shared connection, **高级设置**
+lets you select a matching entry or switch back to a separate connection
+when automatic management is off. Existing conversations remain bound to
+the original entry and host project.
 
-A repair run creates an isolated worktree. After the source project is
-connected, Relay prepares a separate entry for that worktree and waits up
-to two minutes for activation. Enable the named entry in **Automations**
-while the run waits. The source grant cannot authorize the worktree.
-Use a supported read-only reviewer such as Codex for independent review.
-Enable private chat too if the Antigravity developer needs to discuss
-blockers in a separate conversation without workspace access.
+### How the integration works
 
-New conversations start with a visible, neutral connection check that
-uses one additional model turn. Relay checks the returned conversation ID
-and exact workspace list before sending the task. The worker accepts only
-probe, metadata, create and send requests over a private Unix socket.
-If delivery is uncertain, check the native conversation and worktree
-before retrying. Relay never retries a write automatically.
+Relay uses Google's [documented configuration](https://antigravity.google/docs/sidecars/)
+to set `sidecars[id].enabled` in `~/.gemini/config/config.json`. This path
+skips Antigravity's individual review dialog. The desktop button is the
+consent step. Each registration uses a profile and scope identifier and
+declares at most one workspace URI. Relay adds no command grants, copies
+no login credentials and refuses to overwrite a modified launcher.
+Antigravity supplies the worker's `agentapi` environment.
 
-To remove a connection, disable its entry in **Automations** first,
-then remove only its matching Relay Sidecar directory. Retire temporary
-worktree entries after use. If Relay moves, recreate entries that reference
-the old executable. Relay will not overwrite a changed manifest.
+Connection checks use no model turns. A new native conversation begins
+with one visible neutral model turn to verify the conversation and exact
+workspace list before sending the task. If delivery is uncertain, check
+the native conversation and worktree before retrying. Relay never retries
+a write automatically.
 
 ## Optional cancellation hook
 

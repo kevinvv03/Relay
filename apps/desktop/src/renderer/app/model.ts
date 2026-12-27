@@ -153,7 +153,10 @@ export type RoleSpec = {
   updatedAt?: string;
 };
 
+export type AntigravityStatus = { ready: boolean; automatic: boolean; detail: string };
+
 export type AntigravityConnection = {
+  automatic?: boolean;
   ready: boolean;
   detail: string;
   name?: string;
@@ -172,6 +175,7 @@ export type AgentDiagnostics = {
   daemonVersion?: string;
   handshakeOk?: boolean;
   directConnected?: boolean;
+  automatic?: boolean;
   lsAddressPresent?: boolean;
   canStartDaemon?: boolean;
 };
@@ -423,6 +427,8 @@ declare global {
           diagnostics: AgentDiagnostics;
         };
       }>;
+      connectAntigravity(): Promise<AntigravityStatus>;
+      disconnectAntigravity(): Promise<AntigravityStatus>;
       prepareAntigravity(workspacePath: string, checkOnly?: boolean, selection?: string): Promise<AntigravityConnection>;
       bindAntigravitySession(
         conversationId: string,

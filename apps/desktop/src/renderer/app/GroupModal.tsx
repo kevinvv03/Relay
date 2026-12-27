@@ -398,20 +398,19 @@ export function GroupEditor({
                   </details>}
                   {agents.find((a) => a.id === m.agentId)?.kind ===
                     "antigravity_desktop" && (
-                    <label>
-                      Antigravity 会话 ID（可选，留空则新建）
-                      <input
-                        aria-label={`成员 ${idx + 1} 会话 ID`}
-                        value={m.sessionId || ""}
-                        placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-                        onChange={(e) =>
-                          updateMember(idx, { sessionId: e.target.value })
-                        }
-                      />
-                      <small className="empty-hint">
-                        Antigravity 会继承当前窗口目录。写入前请绑定项目会话，独立只读审查请使用 Codex 或 API。
-                      </small>
-                    </label>
+                    <details>
+                      <summary>高级设置 · 使用已有的 Antigravity 会话</summary>
+                      <label>
+                        会话 ID（留空自动创建）
+                        <input
+                          aria-label={`成员 ${idx + 1} 会话 ID`}
+                          value={m.sessionId || ""}
+                          onChange={(e) =>
+                            updateMember(idx, { sessionId: e.target.value })
+                          }
+                        />
+                      </label>
+                    </details>
                   )}
                 </div>
               )}
