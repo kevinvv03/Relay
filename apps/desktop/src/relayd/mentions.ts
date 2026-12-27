@@ -25,6 +25,22 @@ export function defaultTeamLeader<T extends {role?: unknown}>(members: T[]) {
 export function teamDelivery<T extends {id?: unknown; displayName?: unknown; role?: unknown}>(body: string, members: T[]) {
   const text = authoredText(body).trim();
   const invited = parseMentions(body, members);
+  if (/^\/会商(?:\s|$)/u.test(text)) {
+    // Naming a leader does not authorize contacting unmentioned members.
+    const leader = invited[0] ?? defaultTeamLeader(members);
+    let topic = text.slice(3);
+    const names = invited.map(m=>String(m.displayName)).sort((a,b)=>b.length-a.length);
+    for (const name of names) {
+      const mention = new RegExp("(?<![a-zA-Z0-9._+-])@" + escapeRegExp(name) + "(?=\\s|$|[，、。,.!！?？:：;；])","gu");
+      topic = topic.replace(mention," ");
+    }
+    const unknown = /(?<![a-zA-Z0-9._+-])@/u.test(topic);
+    const targets = unknown || !leader ? [] : invited.length ? invited : [leader,...members.filter(m=>m !== leader)];
+    const error = unknown ? "未找到会商成员，请检查 @ 名称" :
+      targets.length < 2 ? "会商至少需要两位成员，首位负责汇总" :
+      !topic.replace(/[\s，、。,.!！?？:：;；]/gu,"") ? "请填写会商议题" : undefined;
+    return {discussion:true, consultation:true, targets, error};
+  }
   const explicit = /^\/讨论(?:\s|$)/u.test(text);
   const question = text.replace(/^(?:@[^\s，,。:：]+[\s，,。:：]+)+/u, "");
   const collective = /^(?:请|麻烦)?(?:你们|大家|各位|所有人|全体成员|每个人)[，,\s]*(?:请|都|分别|各自|各|轮流|来|一起|也|先|可以)*\s*(?:谈谈|聊聊|说说|分享|发表|怎么看|怎么想|给出|讲讲|评价|讨论一下|觉得|有何|有什么)/u;

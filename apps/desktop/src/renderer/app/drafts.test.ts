@@ -23,3 +23,14 @@ it("does not discard a newer direct draft on delayed success", () => {
   a.sent(sent);
   expect(a.read().input).toBe("edited");
 });
+
+it("keeps explicit originals and history choices local to one draft and clears them after send",()=>{
+  const a = createDraft(), b = createDraft();
+  a.setter("fresh")(true);
+  a.setter("delivery")({id:"approved",leader:"Lead",label:"报告",createdAt:""});
+  expect(b.read().delivery).toBeUndefined();
+  expect(b.read().fresh).toBeUndefined();
+  const sent = a.read();
+  a.sent(sent);
+  expect(a.read()).toEqual(b.read());
+});

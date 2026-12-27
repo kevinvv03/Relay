@@ -12,6 +12,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { ensureGroupContext, groupPrompt, manageMemory, prepareContext, type GroupContext } from "./groupContext.js";
+import { consultationTurn } from "./consultation.js";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { CodexCliStreamState } from "./adapters/codexCliParser.js";
@@ -34,7 +36,7 @@ import {
   resolveRole,
   type RoleSpec,
 } from "./roles.js";
-import { callOpenAiCompatibleStream } from "./transports/httpSse.js";
+import { callOpenAiCompatibleStream, type ChatTurnMessage } from "./transports/httpSse.js";
 import { parseAcpCommand, runAcpSession } from "./transports/acp.js";
 import {
   buildFeedbackReminder,
@@ -90,6 +92,7 @@ interface ActiveRunCtx {
 const activeRuns = new Map<string, ActiveRunCtx>();
 
 export function ensureChatTables(db: DatabaseSync): void {
+  ensureGroupContext(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS workspace_writers (
       run_id TEXT PRIMARY KEY, root TEXT NOT NULL
@@ -1021,6 +1024,7 @@ export function codexArguments(opts: {
 }
 
 interface MemberCall {
+  history?: ChatTurnMessage[];
   dataDir: string;
   runId: string;
   ctx: ActiveRunCtx;
@@ -1412,6 +1416,11 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
     protocol:
       agent.protocol === "anthropic_messages" ? "anthropic_messages" : "openai_chat",
     apiKey: opts.secrets[String(agent.id)] ?? "",
+    messages: opts.history?.length ? [
+      {role:"system",content:opts.systemPrompt},
+      ...opts.history,
+      {role:"user",content:opts.prompt,images:opts.images},
+    ] : undefined,
     prompt: opts.prompt,
     systemPrompt: opts.systemPrompt,
     images: opts.images,
@@ -1482,6 +1491,8 @@ interface Checkpoint {
   deliveryMessageId?: string;
   completed?: number;
   discussion?: boolean;
+  consultation?: boolean;
+  context?: GroupContext;
   missingReplies?: number;
 }
 
@@ -1515,6 +1526,10 @@ function binding(dir: string, group: Data, teamLeader?: string): string {
         m.id === teamLeader && role.id !== "leader" ? resolveRole(dir, "leader").effectivePrompt : ""] : [])];
   });
   return createHash("sha256").update(JSON.stringify([group.workspacePath, members])).digest("hex");
+}
+
+function groupScope(dir: string, group: Data) {
+  return {groupId:String(group.id), revision:Number(group.revision), binding:(leader?:string)=>binding(dir,group,leader)};
 }
 
 function assertBinding(dir: string, group: Data, point: Checkpoint) {
@@ -1658,7 +1673,7 @@ async function verifyBlockers(
   return null;
 }
 
-async function runTeam(opts: PipelineOptions, members: Data[], requirement: string) {
+async function runTeam(opts: PipelineOptions, members: Data[], requirement: string, rule: string) {
   const {dataDir, runId, groupId, point, workspacePath, ctx, mode, images, secrets} = opts;
   const state = point.team;
   const profiles = state?.profiles;
@@ -1738,7 +1753,7 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         const stepId = startRunStep(dataDir, {
           groupId, runId, stepIndex, ...actor, kind:turn.kind, title:turn.title,
           inputSummary:turn.kind === "team_profile" ? turn.title :
-            state.pending.find(p => p.task === task)?.feedback || job?.task || requirement,
+            state.pending.find(p => p.task === task)?.feedback || job?.task || opts.requirement,
         });
         return {msg, stepId};
       });
@@ -1757,7 +1772,8 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
       const result = await executeMember({
         dataDir, runId, ctx, member, workspacePath:isolated ?? workspacePath,
         images:turn.kind === "team_profile" ? undefined : images, secrets, readOnly, ephemeral:true,
-        systemPrompt:teamInstructions(role, descriptor, leaderPrompt, state.slides, !readOnly, turn.kind),
+        systemPrompt:teamInstructions(role, descriptor, leaderPrompt, state.slides, !readOnly, turn.kind) +
+          (rule && turn.kind !== "team_profile" ? "\n" + rule : ""),
         prompt:turn.prompt,
       }).finally(() => {
         if (isolated) rmSync(isolated, {recursive:true, force:true});
@@ -1784,7 +1800,7 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
       }
       if (turn.kind === "team_plan") {
         const paths = state.plan!.delegations.flatMap(item => item.files);
-        state.baseline = planFiles(workspacePath, paths, state.brief ?? "", beforeSnap);
+        state.baseline = planFiles(workspacePath, paths, state.brief ?? "", beforeSnap, Boolean(rule));
         delete state.brief;
       }
       verifiedFiles(workspacePath, teamFiles(state));
@@ -1844,15 +1860,22 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
         content:"已从 HEAD 建立独立工作树，原目录的未提交改动不会带入。交付保留在 " + workspacePath});
     }
     if (mode === "chat" || point.discussion) {
-      for (const member of opts.targets.slice(point.completed ?? 0)) {
+      const turns = point.consultation ? [...opts.targets,...opts.targets,opts.targets[0]] : opts.targets;
+      for (const member of turns.slice(point.completed ?? 0)) {
         if (ctx.paused) return;
         if (ctx.controller.signal.aborted) {
           updateRun(dataDir, runId, { state: "stopped", activeMemberId: "" });
           return;
         }
+        const index = point.completed ?? 0;
+        if (point.consultation && point.missingReplies && index % opts.targets.length === 0) break;
+        const turn = point.consultation ? withDb(dataDir,db=>
+          consultationTurn(db, groupId, runId, opts.targets, index, requirement)) : undefined;
+        const context = withDb(dataDir, db=>groupPrompt(db,groupScope(dataDir,group),point.context,runId,requirement,member));
         updateRun(dataDir, runId, {
           activeMemberId: String(member.id),
-          ...(point.discussion ? { currentStep: (point.completed ?? 0) + 1 } : {}),
+          ...(point.discussion ? { currentStep: index + 1 } : {}),
+          ...(turn ? {round:Math.floor(index / opts.targets.length) + 1} : {}),
         });
         const roleSpec = memberRoleSpec(dataDir, member);
         const readOnly = Boolean(point.discussion) ||
@@ -1863,7 +1886,7 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
           memberId: String(member.id),
           memberName: String(member.displayName),
           role: String(member.role),
-          content: "正在执行…",
+          content: turn ? turn.title + "…" : "正在执行…",
           status: "running",
           runId,
           mode,
@@ -1876,15 +1899,19 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
           ctx,
           member,
           workspacePath: point.discussion && member.agentKind === "antigravity_desktop" ? "" : workspacePath,
-          prompt: requirement,
+          prompt: turn?.prompt ?? context.prompt,
+          history: context.history,
           systemPrompt: point.discussion
-            ? [roleSpec.effectivePrompt, "本轮仅讨论。请独立陈述你的看法、依据和不确定性，不要修改文件、执行任务或代替其他成员作答。"].join("\n")
-            : point.desktopThread ? "" : buildExecutionPrompt(roleSpec),
+            ? [roleSpec.effectivePrompt, turn?.system ?? "本轮仅讨论。请独立陈述你的看法、依据和不确定性，不要修改文件、执行任务或代替其他成员作答。"].join("\n")
+            : point.desktopThread ? "" : [buildExecutionPrompt(roleSpec),context.rule].filter(Boolean).join("\n"),
           images,
           readOnly,
-          ephemeral: Boolean(point.remoteReadOnly || point.discussion),
+          // A multi-mention message is shared. Never source its handoff from
+          // a bound private host session, or append it to that session.
+          ephemeral: Boolean(point.remoteReadOnly || point.discussion || point.context?.fresh ||
+            (point.context && opts.targets.length > 1)),
           secrets,
-          onDelta: flusher.onDelta,
+          onDelta: turn && index === turns.length - 1 ? undefined : flusher.onDelta,
         });
         flusher.flush();
         const readonlyViolations = readOnly
@@ -1905,6 +1932,10 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
           );
         }
         const diff = readOnly ? "" : captureWorkspaceDiff(workspacePath);
+        if (turn && res.ok) {
+          try { res.reply = turn.finish(res.reply); }
+          catch (error) { res.ok = false; res.error = error instanceof Error ? error.message : String(error); }
+        }
         if (res.ok) {
           const verdict = !point.discussion && !point.desktopThread && roleSpec.structuredVerdict
             ? parseReviewVerdict(res.reply).verdict
@@ -1939,7 +1970,8 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
       if (ctx.controller.signal.aborted || ctx.paused) return;
       if (point.missingReplies) {
         insertMessage(dataDir, { groupId, runId, mode, senderKind: "system",
-          content: `本轮收到 ${opts.targets.length - point.missingReplies}/${opts.targets.length} 份观点，请查看未回复成员的连接状态。` });
+          content: point.consultation ? "会商有成员未有效回复，未形成决议。请核对发言和连接后重新发起，或由你裁决。" :
+            `本轮收到 ${opts.targets.length - point.missingReplies}/${opts.targets.length} 份观点，请查看未回复成员的连接状态。` });
       }
       updateRun(dataDir, runId, { state: point.missingReplies ? "failed" : "accepted", activeMemberId: "" });
       logInfo("chat.completed", { groupId, runId }, dataDir);
@@ -2026,7 +2058,8 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
     }
 
     if (mode === "team") {
-      await runTeam(opts, members, requirement);
+      const context = withDb(dataDir,db=>groupPrompt(db,groupScope(dataDir,group),point.context,runId,requirement));
+      await runTeam(opts, members, context.prompt, context.rule);
       return;
     }
 
@@ -2410,7 +2443,7 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
     insertMessage(dataDir, {
       groupId,
       senderKind: "system",
-      content: `后台执行异常：${message}`,
+      content: point.consultation ? "会商未完成，请核对后重试或由你裁决：" + message : `后台执行异常：${message}`,
       runId,
       mode,
       error: message,
@@ -2501,6 +2534,8 @@ export function sendChat(dataDir: string, params: Data): Data {
     const fingerprint = createHash("sha256").update(JSON.stringify([
       params.content, params.body, params.mode, params.images, params.version, params.sections,
       ...(params.desktopThread ? [params.desktopThread, params.desktopMember] : []),
+      ...(params.deliveryId !== undefined || params.fresh !== undefined ?
+        [{deliveryId:params.deliveryId, fresh:params.fresh}] : []),
     ])).digest("hex");
     if (command) {
       const prior = db.prepare("SELECT * FROM chat_commands WHERE group_id=? AND command_id=?")
@@ -2565,6 +2600,8 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   if (discussion && !targets.length) throw new Error("没有匹配到受邀成员，请重新选择");
   if (mode === "team" && /^\/(?:讨论|分工)$/u.test(body.trim())) throw new Error("请输入问题或任务");
 
+  const consultation = delivery?.consultation === true;
+  if (consultation && typeof params._remoteWrite === "boolean") throw Error("会商仅限桌面发起");
   const desktopThread = params.desktopThread;
   if (desktopThread !== undefined) {
     const target = targets[0];
@@ -2586,6 +2623,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   });
 
   if (mode === "chat" && targets.length === 0) {
+    if (params.deliveryId !== undefined) throw Error("引用交付原件时请先 @ 接收成员");
     return { message: userMsg, run: null, targets: [] };
   }
 
@@ -2614,7 +2652,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
     mode === "repair_review"
       ? DEFAULT_ROUNDS * 2
       : mode === "team"
-        ? discussion ? targets.length : 2 * MAX_TEAM_DELEGATIONS + 2
+        ? consultation ? 2 * targets.length + 1 : discussion ? targets.length : 2 * MAX_TEAM_DELEGATIONS + 2
         : 0;
   withTx(dataDir, (db) => {
     ensureChatTables(db);
@@ -2636,12 +2674,14 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
         current_step, max_steps, active_member_id, latest_diff, latest_verdict, artifacts_json,
         created_at, updated_at)
        VALUES (?, ?, 1, 'running', ?, ?, ?, 0, ?, 0, ?, '', '', '', '[]', ?, ?)`,
-    ).run(runId, groupId, mode, pipelineKind, effectiveRequirement, mode === "repair_review" || (mode === "team" && !discussion) ? DEFAULT_ROUNDS : 1, maxSteps, now, now);
+    ).run(runId, groupId, mode, pipelineKind, effectiveRequirement, consultation ? 3 :
+      mode === "repair_review" || (mode === "team" && !discussion) ? DEFAULT_ROUNDS : 1, maxSteps, now, now);
   });
 
   const point: Checkpoint = {
     binding: binding(dataDir, group, mode === "team" && !discussion ? String(targets[0].id) : undefined), pendingEpoch: 1,
-    desktopThread, discussion,
+    desktopThread, discussion, consultation,
+    context: withDb(dataDir,db=>prepareContext(db,groupScope(dataDir,group),params,runId,mode,discussion,targets.length)),
     team: mode === "team" && !discussion ? startTeam(Boolean(presentation), body) : undefined,
     confirmOnRestart: Boolean(desktopThread) || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
       withDb(dataDir, db => Boolean(db.prepare(`SELECT 1 FROM group_members m
@@ -2741,6 +2781,8 @@ export function resumeRun(dataDir: string, params: Data): Data {
   }
   const point = readCheckpoint(dataDir, runId);
   if (point.takeover) throw new Error("请先交还任务");
+  if ((point.context || point.consultation) && typeof params._remoteWrite === "boolean")
+    throw Error("群记忆或会商任务请在桌面恢复");
   if (point.needsDesktop && typeof params._remoteWrite === "boolean")
     throw new Error("重启后请在桌面核对授权并恢复任务");
   const group = getGroup(dataDir, { id: String(run.groupId) });
@@ -2950,6 +2992,14 @@ export function chatDispatch(dataDir: string, method: string, params: Data): Dat
   if (typeof params._remoteWrite === "boolean" && ["chat.stop","chat.pause","chat.resume","chat.accept"].includes(method)) {
     const run = getRun(dataDir,validText(params.runId,128));
     if (!run || params.epoch !== run.controlEpoch) throw new Error("任务已更新，请刷新");
+  }
+  if (method === "chat.memory") {
+    if (typeof params._remoteWrite === "boolean") throw Error("群记忆仅限桌面管理");
+    return withTx(dataDir,db=>{
+      ensureChatTables(db);
+      const group = getGroup(dataDir,{id:params.groupId});
+      return manageMemory(db,groupScope(dataDir,group),params);
+    });
   }
   if (method === "chat.preview") {
     const group = getGroup(dataDir, {id:params.groupId});

@@ -218,6 +218,26 @@ it.each(["missing", "extra", "revised", "stale"])("checks real workspace outputs
   }
 });
 
+it("never treats a remembered filename as a write grant for a new file",async()=>{
+  const dir = mkdtempSync(join(tmpdir(),"relay-team-context-"));
+  const f = await fixture(async()=>({summary:"Plan",delegations:[
+    {memberId:"Design",task:"Draft",files:["historical.md"]},
+  ]}),dir);
+  try {
+    const {scope} = f.call("memory",{action:"list"});
+    f.call("memory",{action:"add",scope,text:"historical.md"});
+    f.send("/分工 @Lead 讨论提纲");
+    await expect.poll(()=>f.state().state).toBe("failed");
+    expect(f.requests).toHaveLength(1);
+    expect(f.requests[0]).toContain("historical.md");
+    expect(f.claims).toEqual([]);
+    expect(f.messages().at(-1)?.error).toContain("当前正文");
+  } finally {
+    f.close();
+    rmSync(dir,{recursive:true,force:true});
+  }
+});
+
 it("refuses a file assignment to a read-only role before any worker runs", async () => {
   const dir = mkdtempSync(join(tmpdir(),"relay-team-readonly-"));
   const f = await fixture(async () => ({summary:"Work",delegations:[

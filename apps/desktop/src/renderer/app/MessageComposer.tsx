@@ -26,7 +26,7 @@ export interface AttachedSnippet {
 }
 
 export function teamCommandDraft(input: string, command: string, members: GroupMember[]) {
-  const body = input.trimStart().replace(/^\/(?:讨论|分工|ppt)(?:\s+|$)/iu, "");
+  const body = input.trimStart().replace(/^\/(?:讨论|会商|分工|ppt)(?:\s+|$)/iu, "");
   if (command !== "/PPT" || body.startsWith("@")) {
     return { next: command + " " + body, range: null };
   }
@@ -349,6 +349,8 @@ export function MessageComposer({
           {team && (
             <div className="delivery-hint" role="status">
               <span>{presentation ? presentation.error || "PPT · @" + presentation.leader?.displayName + " 分工复核，最多返修两次"
+                : team.consultation ? team.error || ("会商 · " + team.targets.map(m=>"@" + m.displayName).join("、") +
+                    " 独立发言后互相回应，由 @" + team.targets[0].displayName + " 汇总")
                 : team.discussion ? team.targets.length
                 ? "逐一发言 · " + team.targets.map(m => "@" + m.displayName).join("、")
                 : "未找到受邀成员，请检查 @ 名称"
@@ -357,13 +359,16 @@ export function MessageComposer({
                 onClick={() => switchCommand(team.discussion || presentation ? "/分工" : "/讨论")}>
                 {team.discussion || presentation ? "改为分工" : "逐一发言"}
               </button>
+              {!team.consultation && <button type="button" onMouseDown={e => e.preventDefault()}
+                onClick={() => switchCommand("/会商")}>会商</button>}
               {!presentation && <button type="button" onMouseDown={e => e.preventDefault()}
                 onClick={() => switchCommand("/PPT")}>制作 PPT</button>}
             </div>
           )}
           {mode === "chat" && hasContent && (
             <div className="delivery-hint" role="status">
-              {recipients.length ? "将通知 " + recipients.map(m => "@" + m.displayName).join("、") :
+              {recipients.length ? "将通知 " + recipients.map(m => "@" + m.displayName).join("、") +
+                (recipients.length > 1 ? " · 依次接收本轮先前发言" : "") :
                 <>仅留言，不会触发回复 <button type="button" onMouseDown={e => e.preventDefault()}
                   onClick={triggerMentionButton}>选择成员</button></>}
             </div>

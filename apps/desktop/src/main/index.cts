@@ -45,6 +45,7 @@ const allowed = new Set([
   "group.pin",
   "group.remove",
   "chat.state",
+  "chat.memory",
   "chat.send",
   "chat.stop",
   "chat.reconcile",

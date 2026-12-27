@@ -59,6 +59,23 @@ try {
   assert.match(await page.locator(".send-control").getAttribute("title"), /输入消息/);
   await dm.fill("Beta only");
   await pick("Group Alpha");
+  await button("群记忆与交付续作").click();
+  await label("新群决策").fill("Only Alpha uses settled invoices.");
+  await button("记录决策").click();
+  await see("Only Alpha uses settled invoices.");
+  await button("关闭群记忆").click();
+  await pick("Group Beta");
+  await button("群记忆与交付续作").click();
+  await label("新群决策").waitFor();
+  assert.equal(await page.getByText("Only Alpha uses settled invoices.").count(), 0);
+  await button("关闭群记忆").click();
+  await pick("Group Alpha");
+  await button("群记忆与交付续作").click();
+  await button("撤销").click();
+  await see("已撤销决策并断开早前 API 历史。");
+  await page.getByRole("checkbox", {name:/本次对话或分工/}).check();
+  await button("关闭群记忆").click();
+  await button("恢复本轮历史和群决策").click();
   await group.fill("A private note");
   await see("选择成员");
   await page.locator(".chat-footer input[type=file]").last().setInputFiles([
@@ -106,6 +123,10 @@ try {
   await group.fill("/分工 你们谈谈对这个方案的看法");
   await button("逐一发言").click();
   await see("逐一发言 · @Dev、@Review");
+  await button("会商").click();
+  await see("会商 · @Dev、@Review 独立发言后互相回应，由 @Dev 汇总");
+  await group.fill("/会商 @Review 发布风险");
+  assert.ok(await button("发送消息").isDisabled());
   await group.fill("/讨论 @Review 风险是什么");
   await see("逐一发言 · @Review");
   await group.fill("/讨论 @Unknown 只有你回复");

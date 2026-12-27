@@ -52,17 +52,22 @@ export function checkFileScope(workspace: string, snapshot: Map<string, string> 
     throw Error("无法完整获取 Git 工作区快照，请先核对后再发起文件任务");
 }
 
-export function planFiles(workspace: string, paths: string[], body: string, snapshot: Map<string, string> | null) {
+export function planFiles(
+  workspace: string, paths: string[], body: string, snapshot: Map<string, string> | null, withMaterials = false,
+) {
   if (!paths.length) return [];
   checkFileScope(workspace, snapshot);
   const baseline = beforeWriting(workspace, paths);
   for (const {path,digest} of baseline) {
     if (snapshot?.has(path)) throw Error("分工涉及未提交或未跟踪文件，请先核对：" + path);
-    if (digest) {
+    // Context may suggest filenames. Only today's authored brief authorizes
+    // a path; even a new file must be named when using historical material.
+    if (withMaterials || digest) {
       const escaped = path.replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&");
       const named = new RegExp("(?:^|[\\s\x60'\"“‘(（:：,，])" + escaped + "(?=$|[\\s\x60'\"”’）)。，,])", "u");
       if (!named.test(body))
-        throw Error("修改已有文件前，请在需求中明确写出相对路径：" + path);
+        throw Error((withMaterials ? "附带群决策或交付原件时，请在当前正文中明确写出文件相对路径：" :
+          "修改已有文件前，请在需求中明确写出相对路径：") + path);
     }
   }
   if (snapshot) {
