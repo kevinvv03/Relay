@@ -275,6 +275,7 @@ export type RevisionAction = "withdraw" | "edit";
 export type OriginalMessage = {id:string; role:string; content:string; name:string; error:string; imageCount:number};
 
 export type DirectMessage = {
+  alternates?: DirectMessage[];
   revisionAction?:RevisionAction;
   id: string;
   threadId: string;
@@ -509,12 +510,13 @@ declare global {
       }): Promise<{ group: Group }>;
       pinGroup(id: string, pinned: boolean): Promise<{ group: Group }>;
       removeGroup(id: string): Promise<{ removed: boolean; id: string }>;
-      chatState(groupId: string, page?:{limit?:number;after?:number;before?:number;refresh?:string[];preview?:boolean}): Promise<{
+      chatState(groupId: string, page?:{limit?:number;after?:number;before?:number;refresh?:string[];preview?:boolean;pendingRunId?:string}): Promise<{
         hasOlder?:boolean;
         lastTurn?:LastTurn;
         group: Group;
         messages: GroupMessage[];
         activeRun: GroupRun | null;
+        pendingRuns?: {id:string;mode:string;title:string;createdAt:string}[];
         pendingWriter?: {runId: string; root: string; settling: boolean; antigravity?: "unknown" | "conflict" | "reply" | "truncated" | "pending"} | null;
       }>;
       chatMemory(params: GroupMemoryAction & {groupId:string; scope?:string}): Promise<GroupMemory>;
@@ -581,6 +583,7 @@ declare global {
         content: string;
         images?: string[];
       }): Promise<{ userMessageId: string; messageId: string; threadId: string }>;
+      selectDirectReply(threadId:string,selectedId:string,messageId:string): Promise<{messageId:string}>;
       directRegenerate(threadId: string): Promise<{ messageId: string; threadId: string }>;
       directStop(threadId: string): Promise<{ stopped: boolean; threadId: string }>;
       remoteStatus(): Promise<RemoteBridgeStatus>;

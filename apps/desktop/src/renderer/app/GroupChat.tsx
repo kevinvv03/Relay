@@ -104,6 +104,8 @@ export function GroupChat({
 }) {
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [lastTurn,setLastTurn] = useState<LastTurn>();
+  const selectedRun = useRef("");
+  const [pendingRuns, setPendingRuns] = useState<{id:string;title:string;createdAt:string}[]>([]);
   const [activeRun, setActiveRun] = useState<GroupRun | null>(null);
   const [pendingWriter, setPendingWriter] = useState<{runId:string; root:string; settling:boolean; antigravity?: "unknown" | "conflict" | "reply" | "truncated" | "pending"} | null>(null);
   const { draft, snapshot } = useDraft(`group:${group.id}`);
@@ -195,7 +197,7 @@ export function GroupChat({
     const after = older ? undefined : current.at(-1)?.cursor;
     try {
       const state = await window.relay.chatState(group.id, {
-        limit:60, after, before:older ? current[0]?.cursor : undefined,
+        limit:60, after, pendingRunId:selectedRun.current || undefined, before:older ? current[0]?.cursor : undefined,
         refresh:current.filter(m=>m.status === "running").map(m=>m.id),
       });
       if (sequence !== requestSeq.current) return;
@@ -216,6 +218,8 @@ export function GroupChat({
       }
       if (state.group) setLiveGroup(state.group);
       setActiveRun(state.activeRun);
+      setPendingRuns(state.pendingRuns ?? []);
+      if (state.activeRun?.id !== selectedRun.current || state.activeRun?.state !== "awaiting_accept") selectedRun.current = "";
       setLastTurn(state.lastTurn);
       setPendingWriter(state.pendingWriter ?? null);
     } catch (error) {
@@ -225,6 +229,8 @@ export function GroupChat({
 
   useEffect(() => {
     page.current = [];
+    selectedRun.current = "";
+    setPendingRuns([]);
     setPendingWriter(null);
     setNote("");
     setHasOlder(false);
@@ -419,7 +425,7 @@ export function GroupChat({
 
   const insertMention = (name: string) => {
     const token = `@${name} `;
-    setInput((prev) => (prev.includes(token) ? prev : `${token}${prev}`));
+    setInput((prev) => (prev.includes(token) ? prev : prev.trim() ? prev.trimEnd() + " " + token : token));
     requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
@@ -682,6 +688,18 @@ export function GroupChat({
             )}
           </div>
         )}
+        {pendingRuns.length > 0 && (pendingRuns.length > 1 || pendingRuns[0].id !== activeRun?.id || selectedRun.current) &&
+          <label className="run-banner">
+            待验收（{pendingRuns.length}）
+            <select aria-label="切换待验收任务" style={{maxWidth:"70%"}} value={selectedRun.current}
+              disabled={activeRun?.state === "running" || activeRun?.state === "paused"}
+              onChange={e=>{selectedRun.current=e.target.value; void refresh();}}>
+              <option value="">最新任务</option>
+              {pendingRuns.map(item=><option key={item.id} value={item.id}>
+                {new Date(item.createdAt).toLocaleString()} · {item.title}
+              </option>)}
+            </select>
+          </label>}
         {activeRun && !(activeRun.state === "failed" && pendingWriter?.runId === activeRun.id) &&
           ["running", "paused", "awaiting_accept", "failed"].includes(
             activeRun.state,

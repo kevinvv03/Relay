@@ -15,7 +15,7 @@ const members = [...specialists, lead];
 const plan = {summary:"Plan", delegations:[
   {memberId:"m_dev", task:"Build"}, {memberId:"Eric", task:"Outline"},
 ]};
-const checks = [{task:1, evidence:"Build verified"}, {task:2, evidence:"Outline verified"}];
+const checks = [{task:1,version:1,status:"pass",evidence:"Build verified"}, {task:2,version:1,status:"pass",evidence:"Outline verified"}];
 const approval = {decision:"approve", checks, summary:"Verified", revisions:[]};
 const claim = {claimed:true, reason:"Can do this"};
 const decline = {claimed:false, reason:"Need specialist knowledge"};
@@ -62,6 +62,19 @@ describe("delegated team work", () => {
     apply(s, {claimed:true, result:"second"});
     expect(nextTurn(s,"需求",lead,specialists).prompt).toContain("first\\n\\n  text");
     const [a,b] = checks;
+    const original = next(s);
+    expect(() => apply(s,{...approval,checks:[{...a,evidence:"缺少数据"}]})).toThrow("冲突");
+    expect(() => apply(s,{...approval,checks:[{...a,status:undefined},{...b,status:"revise"}]})).toThrow("不一致");
+    const partial = structuredClone(s);
+    apply(partial,{...approval,decision:"revise",checks:[a],revisions:[{task:2,feedback:"Add examples"}]});
+    expect(next(partial).prompt).toContain("上次要求返修的任务：2");
+    expect(() => apply(partial,approval)).toThrow("保留原返修要求");
+    expect(apply(s,{...approval,checks:[a]},original)).toContain("重新核对");
+    expect(() => apply(s,approval,original)).toThrow("失效");
+    expect(next(s).prompt).toContain("上次复核信息不完整");
+    const changed = structuredClone(s);
+    changed.drafts[1].result = "Changed during review";
+    expect(() => next(changed)).toThrow("版本");
     for (const invalid of [undefined, [a], [a,a], [a,{...b,task:3}], [a,{...b,evidence:" "}]]) {
       expect(() => apply(s,{...approval, checks:invalid})).toThrow();
       expect(s.approved).toBeUndefined();
@@ -74,8 +87,9 @@ describe("delegated team work", () => {
       expect(() => apply(s,invalid)).toThrow();
       expect(s.approved).toBeUndefined();
     }
-    const revise = {...approval,decision:"revise",revisions:[{task:2,feedback:"Fix"}]};
     for (let i=1;i<=3;i++) {
+      const revise = {...approval,decision:"revise",revisions:[{task:2,feedback:"Fix"}],
+        checks:[a,{...b,version:i,status:"revise",evidence:"Outline incomplete"}]};
       if (i === 3) expect(() => apply(s, revise)).toThrow("上限");
       else {
         apply(s, revise);
@@ -85,6 +99,40 @@ describe("delegated team work", () => {
       }
     }
     expect(s.approved).toBeUndefined();
+  });
+
+  it("binds each check to the submitted version and refuses approval over negative evidence", () => {
+    const s = startTeam(false);
+    apply(s, {summary:"分工", delegations:[{memberId:dev.id,task:"收集三组数据"}]});
+    apply(s, claim);
+    apply(s, {result:"仅查到两组数据：甲、乙"});
+    const review = next(s);
+    expect(review.prompt).toContain('"version":1,"status":"pass"');
+    const check = {task:1,version:1,status:"pass",evidence:"数据包括甲和乙"};
+    const feedback = {task:1,feedback:"补齐第三组数据"};
+    const revise = {...approval,decision:"revise",revisions:[feedback]};
+    const incomplete = {...approval,checks:[{task:1,evidence:"数据包括甲和乙"}]};
+    expect(apply(s,incomplete)).toContain("重新核对");
+    expect(() => apply(s,incomplete)).toThrow("版本");
+    for (const invalid of [
+      {...approval, checks:[{task:1,evidence:"缺少第三组数据，无法验收，必须补充。"}]},
+      {...approval, checks:[{...check,version:2}]}, {...approval, checks:[{...check,version:undefined}]},
+      {...approval, checks:[{...check,status:undefined}]}, {...approval, checks:[{...check,status:"revise"}]},
+      {...approval, checks:[{...check,status:"approved"}]}, {...revise, checks:[check]},
+      {...approval, checks:[check],summary:"两组可用，但验收未通过。"},
+      ...["缺少第三组数据","此项无法验收，必须补充。","Data incomplete. Changes required."]
+        .map(evidence=>({...approval,checks:[{...check,evidence}]})),
+    ]) {
+      expect(() => apply(s,invalid)).toThrow();
+      expect(s.approved).toBeUndefined();
+      expect(s.pending).toHaveLength(0);
+    }
+    apply(s,{...revise, checks:[{...check,status:"revise",evidence:"缺少第三组数据"}]});
+    apply(s,claim);
+    apply(s,{result:"甲、乙、丙"});
+    const fixed = {...check,version:2,evidence:"三组数据甲、乙、丙已齐全，不存在阻塞，无需返修。No changes required."};
+    expect(() => apply(s,{...approval,checks:[check]})).toThrow("版本");
+    expect(apply(s,{...approval,checks:[fixed]})).toContain("v2 · 通过 三组数据");
   });
 
   it("verifies only assigned, changed regular text files beneath the workspace", () => {
@@ -197,7 +245,8 @@ describe("independent claims and bounded reassignment", () => {
     expect(s.drafts[1].result).toBe("First");
     expect(s.drafts[2].result).toBe("Second");
     const review = next(s);
-    apply(s,{...approval, decision:"revise", revisions:[{task:1,feedback:"Revise first"}]});
+    apply(s,{...approval, decision:"revise", checks:[{...checks[0],status:"revise"},checks[1]],
+      revisions:[{task:1,feedback:"Revise first"}]});
     expect(next(s)).toMatchObject({kind:"team_claim",task:1,memberId:dev.id,round:2});
     expect(() => apply(s,claim,first)).toThrow();
     apply(s,claim);
@@ -205,7 +254,7 @@ describe("independent claims and bounded reassignment", () => {
     apply(s,{result:"Current"});
     expect(() => apply(s,approval,review)).toThrow();
     expect(s.approved).toBeUndefined();
-    apply(s,approval);
+    apply(s,{...approval,checks:[{...checks[0],version:2},checks[1]]});
     expect(s.approved?.content).toContain("Verified");
   });
 
@@ -216,7 +265,8 @@ describe("independent claims and bounded reassignment", () => {
     apply(s, {result:"Original"});
     apply(s, claim);
     apply(s, {result:"Unaffected"});
-    const revision = {...approval, decision:"revise", revisions:[{task:1,feedback:"Add sources"}]};
+    const revision = {...approval, decision:"revise", checks:[{...checks[0],status:"revise"},checks[1]],
+      revisions:[{task:1,feedback:"Add sources"}]};
     apply(s, revision);
     expect(next(s)).toMatchObject({kind:"team_claim",memberId:dev.id});
     apply(s, decline);
@@ -229,7 +279,7 @@ describe("independent claims and bounded reassignment", () => {
     expect(apply(s,{result:"Replacement"})).toContain("已修改任务 1");
     expect(next(s).prompt).toContain("Replacement");
     expect(next(s).prompt).toContain("Unaffected");
-    apply(s, revision);
+    apply(s, {...revision,checks:[{...revision.checks[0],version:2},checks[1]]});
     expect(next(s)).toMatchObject({kind:"team_claim",memberId:reviewer.id});
     apply(s, decline);
     expect(s.pending[0].declines.map(d=>d.memberId)).toEqual([dev.id,reviewer.id]);

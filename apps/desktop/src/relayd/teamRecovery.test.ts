@@ -20,7 +20,7 @@ afterEach(() => {
 const job = {memberId:"Writer",task:"撰写通知"};
 const plan = {summary:"先撰写通知",delegations:[job]};
 const approval = {decision:"approve",summary:"通知内容已包含活动时间和地址",revisions:[],
-  checks:[{task:1,evidence:"活动日程和地点齐全"}]};
+  checks:[{task:1,version:1,status:"pass",evidence:"活动日程和地点齐全"}]};
 function fixture(options: {hold?:string; write?:boolean; parallel?:boolean} = {}) {
   const dir = mkdtempSync(join(tmpdir(),"relay-team-recovery-"));
   dirs.push(dir);
@@ -49,7 +49,7 @@ function fixture(options: {hold?:string; write?:boolean; parallel?:boolean} = {}
         options.write ? {...plan,delegations:[{...job,files:["notice.md"]}]} : plan) :
       prompt.includes("【任务认领】") ? {claimed:true,reason:"可独立完成通知"} :
       prompt.includes("【执行任务】") ? {result:"周一上午在社区中心举办"} :
-      options.parallel ? {...approval,checks:[...approval.checks,{task:2,evidence:"周一上午与日程一致"}]} : approval;
+      options.parallel ? {...approval,checks:[...approval.checks,{task:2,version:1,status:"pass",evidence:"周一上午与日程一致"}]} : approval;
     return {ok:true,reply:JSON.stringify(response),error:"",threadId:""};
   });
   const interrupt = async () => {

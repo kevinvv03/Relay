@@ -398,6 +398,20 @@ export function DirectChat({
                         ) : msg.status === "running" && !msg.reasoning ? (
                           <span className="dm-waiting-text">正在生成…</span>
                         ) : null}
+                        {msg.alternates?.map(other => (
+                          <details key={other.id} open={other.status === "running"}>
+                            <summary>{other.status === "succeeded" ? "历史回答" : other.status === "running"
+                              ? "正在重新生成…" : other.status === "cancelled" ? "已停止重新生成" : "重新生成失败"}</summary>
+                            <AgentInputButton kind="direct" ownerId={thread.id} messageId={other.id} />
+                            {other.content && <MarkdownView content={other.content} streaming={other.status === "running"}/>}
+                            {other.status === "succeeded" && isLastAssistant && !streaming &&
+                              <button type="button" onClick={async()=>{
+                                try { await window.relay.selectDirectReply(thread.id,msg.id,other.id); await refresh(); }
+                                catch (error) { onNotify(String(error)); }
+                              }}>使用这版回答</button>}
+                            {other.error && <div className="msg-error-line">{other.error}</div>}
+                          </details>
+                        ))}
                         {msg.error && (
                           <div className="msg-error-line">错误：{msg.error}</div>
                         )}

@@ -73,6 +73,7 @@ const allowed = new Set([
   "direct.state",
   "direct.send",
   "direct.revise",
+  "direct.selectReply",
   "direct.regenerate",
   "direct.stop",
   "remote.status",

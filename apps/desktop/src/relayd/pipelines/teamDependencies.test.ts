@@ -43,7 +43,7 @@ it("allows approved independent checkpoints predating version tracking", () => {
   reply(s,plan(job("通知")));
   reply(s,claim);
   reply(s,{result:"预告日期"});
-  const checks = [{task:1,evidence:"日期与活动安排一致"}];
+  const checks = [{task:1,version:1,status:"pass",evidence:"日期与活动安排一致"}];
   reply(s,{decision:"approve",checks,summary:"日期正确",revisions:[]});
   delete s.plan!.delegations[0].dependsOn;
   delete s.drafts[1].inputs;
@@ -88,7 +88,7 @@ it("joins forward references in plan order, rejects stale replies and invalidate
   const review = run(s);
   expect(review.inputs?.map(v=>v.task)).toEqual([1,2,3,4,5]);
   const checks = ["合并包含两项数字","核算与前置数据一致","按人数分组说明","统计引用了旧版人数","地址与原表一致"]
-    .map((evidence,i)=>({task:i+1,evidence}));
+    .map((evidence,i)=>({task:i+1,version:1,status:i === 2 || i === 3 ? "revise" : "pass",evidence}));
   const revise = {decision:"revise",checks,summary:"人数和说明有误",revisions:[
     {task:4,feedback:"按末次报名人数修订"}, {task:3,feedback:"补充统计范围"},
   ]};
@@ -122,7 +122,8 @@ it("joins forward references in plan order, rejects stale replies and invalidate
   expect(final.prompt).not.toContain("34人");
   expect(final.prompt).toContain("地址为北校区");
   expect(() => reply(s,revise,review)).toThrow("本轮");
-  const fixed = checks.map(c=>c.task === 4 ? {...c, evidence:"名单已核对共43人"} : c);
+  const fixed = checks.map(c=>({...c,version:c.task === 5 ? 1 : 2,status:"pass",
+    evidence:c.task === 4 ? "名单已核对共43人" : c.evidence}));
   reply(s,{decision:"approve",checks:fixed,summary:"北校区出席43人",revisions:[]},final);
   expect(s.approved?.content).toContain("北校区出席43人");
   expect(teamFiles(resume(s))).toEqual([]);
@@ -152,7 +153,7 @@ it("preserves dependencies, prior refusals and slide order when reassigning a do
   expect(run(s).prompt).toContain("研讨会时间表");
   reply(s,pages("讨论会概览"));
   expect(s.drafts[1].declines[0].memberId).toBe(writer.id);
-  const checks = [{task:1,evidence:"概述覆盖全部议程"},{task:2,evidence:"日程与活动日期一致"}];
+  const checks = [{task:1,version:1,status:"pass",evidence:"概述覆盖全部议程"},{task:2,version:1,status:"pass",evidence:"日程与活动日期一致"}];
   reply(s,{decision:"approve",checks,summary:"两页内容一致",title:"研讨会介绍",revisions:[]});
   expect(s.approved?.presentation?.pages.map(p=>p.title)).toEqual(["讨论会概览","研讨会时间表"]);
 });
@@ -179,7 +180,8 @@ it("hands off only declared, hash-verified text files and keeps write guards dur
   expect(run(s,0,files).prompt).toContain(source.content);
   expect(run(s,0,files).prompt).not.toContain(other.content);
   reply(s,{result:"据统计分析"},run(s,0,files));
-  const checks = ["统计少了末日数据","附注包含活动说明","分析引用了原始数据"].map((evidence,i)=>({task:i+1,evidence}));
+  const checks = ["统计少了末日数据","附注包含活动说明","分析引用了原始数据"]
+    .map((evidence,i)=>({task:i+1,version:1,status:i === 0 ? "revise" : "pass",evidence}));
   reply(s,{decision:"revise",checks,summary:"统计需修订",revisions:[{task:1,feedback:"补全最后一日"}]},run(s,0,files));
   expect(teamFiles(s).map(f=>f.path)).toEqual(files.map(f=>f.path));
   expect(readyTeamTasks(s).map(i=>i.task)).toEqual([1]);

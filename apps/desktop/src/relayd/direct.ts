@@ -301,7 +301,18 @@ export function getDirectState(dataDir: string, threadId: string): Data {
     canOpenClaude: thread.agent_kind === "claude_desktop" && withDb(dataDir, db => Boolean(
       db.prepare("SELECT 1 FROM direct_bindings WHERE id=? AND endpoint=?").get(threadId, thread.agent_endpoint ?? ""),
     )),
-    messages: messages.map(rowToMessage),
+    messages: withDb(dataDir, db => {
+      const prior = db.prepare(`SELECT m.* FROM direct_alternates a JOIN direct_messages m ON m.id=a.message_id
+        WHERE a.selected_id=? AND m.thread_id=? ORDER BY m.rowid DESC`);
+      return messages.map(row=>{
+        const item = rowToMessage(row);
+        if (row.role === "assistant" && !row.revised) {
+          const previous = prior.all(row.id,threadId) as unknown as DirectMessageRow[];
+          if (previous.length) item.alternates = previous.map(rowToMessage);
+        }
+        return item;
+      });
+    }),
     streaming: activeDirectControllers.has(threadId),
     lastTurn: activeDirectControllers.has(threadId) ? undefined :
       withDb(dataDir, db=>revisionPreview(db,{kind:"direct",id:threadId})),
@@ -371,7 +382,7 @@ function updateAssistantMessage(
 // instructions, then include the newest whole successful exchanges that fit.
 // Byte budgets bound request size, without assuming a provider's tokenizer.
 export function directContext(
-  dataDir:string, threadId:string, assistantId:string, instructions:string,
+  dataDir:string, threadId:string, assistantId:string, instructions:string, replaced = "",
 ): ChatTurnMessage[] {
   const system = instructions.trim();
   const recent: ChatTurnMessage[] = [];
@@ -379,7 +390,7 @@ export function directContext(
   let media = 0;
   withDb(dataDir, db=>{
     const rows = db.prepare(`SELECT role, content, images_json, status FROM direct_messages
-      WHERE thread_id=? AND id!=? AND ${activeDirect} ORDER BY created_at DESC, rowid DESC`).iterate(threadId,assistantId);
+      WHERE thread_id=? AND id NOT IN (?,?) AND ${activeDirect} ORDER BY rowid DESC`).iterate(threadId,assistantId,replaced);
     let reply: ChatTurnMessage | undefined;
     for (const row of rows) {
       const content = String(row.content);
@@ -406,6 +417,7 @@ function prepareAssistantGeneration(
   dataDir: string,
   thread: DirectThreadRow,
   secret: string,
+  replaced?: string,
 ) {
   const threadId = thread.id;
   if (activeDirectControllers.has(threadId)) {
@@ -426,7 +438,10 @@ function prepareAssistantGeneration(
     ).run(now, now, threadId);
   });
 
-  const messages = directContext(dataDir, threadId, assistantId, thread.system_prompt);
+  // Keep the selected answer live until the candidate and its native binding
+  // can both be published. Crash recovery simply fails the hidden candidate.
+  if (replaced) withDb(dataDir,db=>db.prepare("INSERT INTO direct_alternates VALUES (?,?)").run(assistantId,replaced));
+  const messages = directContext(dataDir, threadId, assistantId, thread.system_prompt, replaced);
 
   const controller = new AbortController();
   const launch = async () => {
@@ -442,6 +457,7 @@ function prepareAssistantGeneration(
 
       const kind = thread.agent_kind ?? "";
       const onInput = inputRecorder(dataDir, "direct", assistantId, kind);
+      let bind: (() => void) | undefined;
       let ok = false;
       let reply = "";
       let reasoning = "";
@@ -472,7 +488,7 @@ function prepareAssistantGeneration(
         error = res.error;
       } else if (isClaude(kind)) {
         const endpoint = thread.agent_endpoint ?? "";
-        const bound = withDb(dataDir, db => db.prepare("SELECT session FROM direct_bindings WHERE id=? AND endpoint=?")
+        const bound = replaced ? undefined : withDb(dataDir, db => db.prepare("SELECT session FROM direct_bindings WHERE id=? AND endpoint=?")
           .get(threadId, endpoint)) as { session: string } | undefined;
         const cwd = join(dataDir, "direct-sandbox", threadId);
         mkdirSync(cwd, { recursive: true, mode: 0o700 });
@@ -484,14 +500,14 @@ function prepareAssistantGeneration(
         });
         if (!bound && result.ok && result.sessionId && !controller.signal.aborted) {
           const session = result.sessionId;
-          withTx(dataDir, db => db.prepare(`INSERT OR REPLACE INTO direct_bindings
+          bind = () => withTx(dataDir, db => db.prepare(`INSERT OR REPLACE INTO direct_bindings
             SELECT t.id, ?, a.endpoint FROM direct_threads t JOIN agent_connections a ON a.id=t.agent_id
             WHERE t.id=? AND a.kind=? AND a.endpoint=?`).run(session, threadId, kind, endpoint));
         }
         ({ ok, reply, error } = result);
       } else if (kind === "codex_desktop") {
         const endpoint = thread.agent_endpoint || "";
-        const bound = withDb(dataDir, db=>db.prepare("SELECT session FROM direct_bindings WHERE id=? AND endpoint=?")
+        const bound = replaced ? undefined : withDb(dataDir, db=>db.prepare("SELECT session FROM direct_bindings WHERE id=? AND endpoint=?")
           .get(threadId,endpoint)) as {session:string}|undefined;
         const cwd = join(dataDir, "direct-sandbox",threadId);
         mkdirSync(cwd,{recursive:true});
@@ -511,7 +527,7 @@ function prepareAssistantGeneration(
         });
         if (res.ok && res.threadId && !controller.signal.aborted) {
           const session = res.threadId;
-          withTx(dataDir, db=>{
+          bind = () => withTx(dataDir, db=>{
             db.prepare("INSERT OR REPLACE INTO direct_bindings VALUES (?,?,?)").run(threadId,session,endpoint);
             if (!bound) recordCreatedThread(db, {kind:"direct",id:threadId}, "", thread.agent_id,endpoint,cwd,session);
           });
@@ -521,7 +537,7 @@ function prepareAssistantGeneration(
         error = res.error;
       } else if (kind === "antigravity_desktop") {
         const endpoint = thread.agent_endpoint || "";
-        const bound = withDb(dataDir, (db) =>
+        const bound = replaced ? undefined : withDb(dataDir, (db) =>
           db.prepare("SELECT session FROM direct_bindings WHERE id=? AND endpoint=?")
             .get(threadId, endpoint),
         ) as { session: string } | undefined;
@@ -540,10 +556,8 @@ function prepareAssistantGeneration(
           onDelta: (t) => flushDelta(t, ""),
         });
         if (res.ok && res.conversationId && !controller.signal.aborted)
-          withDb(dataDir, (db) =>
-            db.prepare("INSERT OR REPLACE INTO direct_bindings VALUES (?,?,?)")
-              .run(threadId, res.conversationId, endpoint),
-          );
+          bind = () => withDb(dataDir, db => db.prepare("INSERT OR REPLACE INTO direct_bindings VALUES (?,?,?)")
+            .run(threadId, res.conversationId!, endpoint));
         ok = res.ok;
         reply = res.reply;
         error = res.error;
@@ -627,12 +641,13 @@ function prepareAssistantGeneration(
           status: "cancelled",
           error: "已停止生成",
         });
-      } else if (ok) {
-        updateAssistantMessage(dataDir, assistantId, {
-          content: reply,
-          reasoning,
-          status: "succeeded",
-          error: "",
+      } else if (ok && reply.trim()) {
+        withTx(dataDir,()=>{
+          if (replaced) {
+            selectAnswer(dataDir,threadId,replaced,assistantId);
+          }
+          bind?.();
+          updateAssistantMessage(dataDir,assistantId,{content:reply,reasoning,status:"succeeded",error:""});
         });
         logInfo("direct.reply.ok", { threadId, kind, model }, dataDir);
       } else {
@@ -714,6 +729,37 @@ function sendOrRevise(dataDir:string, params:Data, revision:boolean):Data {
   return { userMessageId: userMsgId, ...receipt };
 }
 
+// Native threads can no longer be resumed safely once the user chooses
+// an older answer. The next prompt reconstructs the visible conversation.
+function selectAnswer(dir:string,threadId:string,replaced:string,assistantId:string) {
+  withDb(dir,db=>{
+    const changed = db.prepare("DELETE FROM direct_alternates WHERE message_id=? AND selected_id=?")
+      .run(assistantId,replaced);
+    if (!changed.changes) throw Error("原回复已变更");
+    db.prepare("UPDATE direct_alternates SET selected_id=? WHERE selected_id=?").run(assistantId,replaced);
+    db.prepare("INSERT INTO direct_alternates VALUES (?,?)").run(replaced,assistantId);
+    db.prepare("DELETE FROM direct_bindings WHERE id=?").run(threadId);
+    db.prepare("UPDATE direct_threads SET updated_at=? WHERE id=?").run(nowIso(),threadId);
+  });
+}
+
+function selectPrevious(dir:string,params:Data) {
+  const threadId = validText(params.threadId,128);
+  const answer = validText(params.messageId,128);
+  const previous = validText(params.selectedId,128);
+  assertOpen(dir,"direct",threadId);
+  return withTx(dir,db=>{
+    assertIdle(db,{kind:"direct",id:threadId});
+    const current = db.prepare(`SELECT id FROM direct_messages WHERE thread_id=? AND ${visibleDirect}
+      ORDER BY rowid DESC LIMIT 1`).get(threadId);
+    if (current?.id !== previous || !db.prepare(`SELECT 1 FROM direct_messages
+        WHERE thread_id=? AND id=? AND role='assistant' AND status='succeeded'`).get(threadId,answer))
+      throw Error("仅可切换最新一轮的有效回答");
+    selectAnswer(dir,threadId,previous,answer);
+    return {messageId:answer};
+  });
+}
+
 export function regenerateDirectMessage(dataDir: string, params: Data): Data {
   const threadId = validText(params.threadId, 128).trim();
   const thread = queryThread(dataDir, threadId);
@@ -727,15 +773,13 @@ export function regenerateDirectMessage(dataDir: string, params: Data): Data {
       .prepare(
         `SELECT id FROM direct_messages WHERE thread_id = ? AND role = 'assistant'
          AND ${activeDirect} AND rowid=(SELECT rowid FROM direct_messages
-           WHERE thread_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1)`,
+           WHERE thread_id=? AND ${visibleDirect} ORDER BY rowid DESC LIMIT 1)`,
       )
       .get(threadId,threadId),
   ) as { id: string } | undefined;
   if (!lastAssistant) throw Error("没有可重新生成的回复");
-  const {launch,...receipt} = withTx(dataDir, db=>{
-    db.prepare("DELETE FROM direct_messages WHERE id = ?").run(lastAssistant.id);
-    return prepareAssistantGeneration(dataDir,thread,String(params._secret ?? "").trim());
-  });
+  const {launch,...receipt} = withTx(dataDir, ()=>
+    prepareAssistantGeneration(dataDir,thread,String(params._secret ?? "").trim(),lastAssistant.id));
   void launch();
   return receipt;
 }
@@ -745,7 +789,6 @@ export function stopDirectGeneration(dataDir: string, params: Data): Data {
   const ctrl = activeDirectControllers.get(threadId);
   if (ctrl) {
     ctrl.abort();
-    activeDirectControllers.delete(threadId);
   }
   return { stopped: Boolean(ctrl), threadId };
 }
@@ -781,6 +824,7 @@ export function directDispatch(
   }
   if (method === "direct.send") return sendDirectMessage(dataDir, params);
   if (method === "direct.revise") return sendOrRevise(dataDir,params,true);
+  if (method === "direct.selectReply") return selectPrevious(dataDir,params);
   if (method === "direct.regenerate") return regenerateDirectMessage(dataDir, params);
   if (method === "direct.stop") return stopDirectGeneration(dataDir, params);
   throw new Error("不支持的私聊操作");

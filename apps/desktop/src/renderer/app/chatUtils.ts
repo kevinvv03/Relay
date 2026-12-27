@@ -35,7 +35,7 @@ export interface MentionRange {
 export function findMentionQuery(text: string, caret: number): MentionRange | null {
   const safeCaret = Math.max(0, Math.min(caret, text.length));
   const before = text.slice(0, safeCaret);
-  const match = before.match(/(?:^|[\s、，。,.!！?？:：;；])@([^\s@、，。,.!！?？:：;；]*)$/);
+  const match = before.match(/(?:^|[\s\u3400-\u9fff、，。,.!！?？:：;；])@([^\s@、，。,.!！?？:：;；]*)$/);
   if (!match) return null;
   const query = match[1] ?? "";
   const atIndex = safeCaret - query.length - 1;

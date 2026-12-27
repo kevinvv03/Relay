@@ -13,10 +13,10 @@ import { configureBuiltinRole } from "./roles.js";
 const plan = {summary: "Two sections", delegations: [
   {memberId: "Research", task: "Evidence"}, {memberId: "Design", task: "Launch"},
 ]};
-const checks = [{task:1,evidence:"主题已核对"},{task:2,evidence:"已核对报名要求"}];
+const checks = [{task:1,version:1,status:"pass",evidence:"主题已核对"},{task:2,version:1,status:"pass",evidence:"已核对报名要求"}];
 const pages = (title: string) => ({claimed: true, pages: [{title, points:["A & B"]}]});
-const revise = {checks, decision: "revise", summary: "Needs work", revisions: [{task: 2, feedback: "Add dates"}]};
-const approve = {checks, decision: "approve", summary: "Complete", title:"Approved deck", revisions: []};
+const revise = {checks:[checks[0],{...checks[1],status:"revise",evidence:"报名缺少截止日"}], decision: "revise", summary: "Needs work", revisions: [{task: 2, feedback: "Add dates"}]};
+const approve = {checks:[checks[0],{...checks[1],version:2}], decision: "approve", summary: "Complete", title:"Approved deck", revisions: []};
 
 async function fixture(response: (index:number, request:string) => Promise<unknown>, workspacePath = "",
   options: {manualClaims?:boolean; apiOnly?:boolean; custom?:boolean; inherit?:boolean} = {}) {
@@ -123,12 +123,37 @@ it("rejects an unexplained refusal without approval or attachment", async () => 
   } finally { f.close(); }
 });
 
+it.each(["incomplete","corrected","conflicting"])("bounds review correction without repeating worker turns (%s)", async scenario => {
+  const single = {...plan,delegations:[plan.delegations[0]]};
+  const check = checks[0];
+  const f = await fixture(async index => {
+    if (index === 1) return single;
+    if (index === 2) return {result:"甲、乙"};
+    if (scenario === "conflicting") return {...approve,checks:[{...check,evidence:"缺少第三组数据，无法验收，必须补充。"}]};
+    return {...approve,checks:index === 4 && scenario === "corrected" ? [check] : []};
+  });
+  try {
+    const runId = (f.send("/分工 @Lead 收集两组数据").run as Data).id;
+    await expect.poll(()=>f.state().state).toBe(scenario === "corrected" ? "awaiting_accept" : "failed");
+    expect(f.requests).toHaveLength(scenario === "conflicting" ? 3 : 4);
+    expect(f.claims).toHaveLength(1);
+    if (scenario !== "conflicting") {
+      expect(f.requests[3]).toContain("上次复核信息不完整");
+      expect(f.requests[3]).toContain("甲、乙");
+    }
+    if (scenario !== "corrected") {
+      expect(f.messages().some(m=>String(m.content).includes("复核通过"))).toBe(false);
+      expect(()=>f.call("accept",{runId})).toThrow();
+    }
+  } finally { f.close(); }
+});
+
 it("does not publish a late approval after stop", async () => {
   let release!: () => void;
   const hold = new Promise<void>(resolve => { release = resolve; });
   const f = await fixture(async index => {
     if (index === 4) await hold;
-    return [plan, pages("Evidence"), pages("Launch"), approve][index - 1];
+    return [plan, pages("Evidence"), pages("Launch"), {...approve,checks}][index - 1];
   });
   try {
     const runId = (f.send().run as Data).id;
@@ -147,7 +172,7 @@ it("submits full text to the named leader, revises only the rejected item and re
   const f = await fixture(async (index, raw) => {
     if (index === 1) return plan;
     if (index === 4) return revise;
-    if (index === 6) return {decision:"approve", checks, revisions:[], summary:final};
+    if (index === 6) return {decision:"approve", checks:approve.checks, revisions:[], summary:final};
     return {claimed:true, result:raw.includes("Evidence") ? research : index === 5 ? "new copy" : "old copy"};
   });
   try {
@@ -182,11 +207,10 @@ it.each(["missing", "extra", "revised", "stale"])("checks real workspace outputs
       if (scenario !== "missing") writeFileSync(path,index === 2 ? "真实初稿" : "真实终稿");
       return {claimed:true,result:"已提交"};
     }
-    const evidence = [checks[0]];
     if (scenario === "extra") writeFileSync(path,"复核时已被更改");
     if (scenario === "revised" && index === 3)
-      return {...revise, checks:evidence, revisions:[{task:1, feedback:"补充时限"}]};
-    return {...approve,checks:evidence};
+      return {...revise, checks:[{...checks[0],status:"revise",evidence:"缺少时限"}], revisions:[{task:1, feedback:"补充时限"}]};
+    return {...approve,checks:[{...checks[0],version:scenario === "revised" ? 2 : 1}]};
   }, dir);
   try {
     const sent = f.send("@Lead 交给 @Design 写入报告.md");
@@ -494,7 +518,7 @@ it("dispatches independent tasks together, resumes the join and recomputes only 
     if (raw.includes("【逐项复核】")) {
       const first = reviews.push(raw) === 1;
       const checks = [first ? "到会人数缺少最新报名" : "最新人数已含补录名单","摘要与人数表一致","活动地点已明确"]
-        .map((evidence,i)=>({task:i+1,evidence}));
+        .map((evidence,i)=>({task:i+1,version:first || i === 2 ? 1 : 2,status:first && i === 0 ? "revise" : "pass",evidence}));
       return first ? {decision:"revise",checks,summary:"需更新到会人数",revisions:[{task:1,feedback:"请加入补录名单"}]}
         : {decision:"approve",checks,summary:"北校区活动共43人到会",revisions:[]};
     }

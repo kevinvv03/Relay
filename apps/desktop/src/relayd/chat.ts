@@ -1,4 +1,4 @@
-import { GROUP_MESSAGE_BYTES, parseMentions, presentationRequest, teamDelivery, unknownMention } from "./mentions.js";
+import { GROUP_MESSAGE_BYTES, asksReadOnly, reviewPlan, parseMentions, presentationRequest, teamDelivery, unknownMention } from "./mentions.js";
 export { parseMentions };
 import { applyTurn, nextTurn, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
 import { readyTeamTasks } from "./pipelines/teamDependencies.js";
@@ -184,6 +184,7 @@ export function ensureChatTables(db: DatabaseSync): void {
       }>
     ).map((r) => r.name),
   );
+  if (!cols.has("local_note")) db.exec("ALTER TABLE group_messages ADD COLUMN local_note INTEGER NOT NULL DEFAULT 0");
   if (!cols.has("presentation_json")) {
     db.exec("ALTER TABLE group_messages ADD COLUMN presentation_json TEXT");
   }
@@ -1556,16 +1557,6 @@ function memberRoleSpec(dataDir: string, member: Data): RoleSpec {
   return base;
 }
 
-function isReviewerMember(member: Data): boolean {
-  const role = String(member.role ?? "");
-  return (
-    role === "code_reviewer" ||
-    role === "reviewer" ||
-    role === "design_reviewer" ||
-    Boolean(member.structuredVerdict)
-  );
-}
-
 // Only adapters that invokeMember can actually run in a fresh read-only
 // session may receive independent reviews. A generic ACP flag is not enough.
 function supportsReview(kind: string) {
@@ -1574,18 +1565,14 @@ function supportsReview(kind: string) {
 
 function reviewParticipants(mode: string, members: Data[], invited: Data[], images: boolean) {
   const repair = mode === "repair_review";
-  const isDeveloper = (m: Data) => m.role === "developer";
-  if (invited.some(m => !isReviewerMember(m) && !(repair && isDeveloper(m))))
-    throw Error(repair ? "修复与复审请点名开发者或独立审查者" : "仅审查请点名独立审查者");
-  const reviewer = invited.find(isReviewerMember) ??
-    (repair ? members.find(m => m.role === "code_reviewer" || m.role === "reviewer") : undefined) ??
-    members.find(isReviewerMember);
-  if (!reviewer) throw Error("请先配置独立审查者");
+  const plan = reviewPlan(mode,members,invited,"");
+  if (plan.error) throw Error(plan.error);
+  const reviewer = plan.targets.at(-1)!;
   if (!supportsReview(String(reviewer.agentKind)))
     throw Error("@" + reviewer.displayName + " 的连接无法独立只读审查，请使用 Codex、Claude Code 或 API");
   const participants = [reviewer];
   if (repair) {
-    const dev = invited.find(isDeveloper) ?? members.find(isDeveloper);
+    const dev = plan.targets[0];
     if (!dev || dev.roleAccessMode !== "workspace_write" || dev.id === reviewer.id)
       throw Error("请配置有写入权限的开发者和独立审查者");
     const kind = String(dev.agentKind);
@@ -1614,6 +1601,7 @@ interface Checkpoint {
   pendingEpoch?: number;
   confirmOnRestart?: boolean;
   needsDesktop?: boolean;
+  inquiry?: boolean;
   remoteReadOnly?: boolean;
   desktopThread?: string;
   workspace?: string;
@@ -1748,7 +1736,7 @@ function binding(dir: string, group: Data, teamLeader?: string): string {
 }
 
 function groupScope(dir: string, group: Data) {
-  return {groupId:String(group.id), revision:Number(group.revision), binding:(leader?:string)=>binding(dir,group,leader)};
+  return {groupId:String(group.id), revision:Number(group.scopeRevision ?? group.revision), binding:(leader?:string)=>binding(dir,group,leader)};
 }
 
 function historyGrant(dir: string, group: Data) {
@@ -1757,7 +1745,7 @@ function historyGrant(dir: string, group: Data) {
 
 function assertBinding(dir: string, group: Data, point: Checkpoint) {
   if ((point.context?.historyGrant && point.context.historyGrant !== historyGrant(dir,group)) ||
-      group.revision !== point.revision || point.binding !== binding(dir, group, point.team?.profiles ? point.targets[0] : undefined))
+      (group.scopeRevision ?? group.revision) !== point.revision || point.binding !== binding(dir, group, point.team?.profiles ? point.targets[0] : undefined))
     throw new Error("群组、角色或连接已变化，请重新确认并发起任务");
 }
 
@@ -2132,7 +2120,7 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
           ...(turn ? {round:Math.floor(index / opts.targets.length) + 1} : {}),
         });
         const roleSpec = memberRoleSpec(dataDir, member);
-        const readOnly = Boolean(point.discussion) ||
+        const readOnly = Boolean(point.inquiry || point.discussion) ||
           (!point.desktopThread && (point.remoteReadOnly || roleSpec.accessMode !== "workspace_write"));
         const msg = insertMessage(dataDir, {
           groupId,
@@ -2156,14 +2144,15 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
           workspacePath: point.discussion && member.agentKind === "antigravity_desktop" ? "" : workspacePath,
           prompt: turn?.prompt ?? context.prompt,
           history: context.history,
-          systemPrompt: point.discussion
+          systemPrompt: point.inquiry ? [roleSpec.effectivePrompt,context.rule,"仅只读调查并回答用户问题，不修改文件，不作交付验收。"].filter(Boolean).join("\n")
+            : point.discussion
             ? [roleSpec.effectivePrompt, turn?.system ?? "本轮仅讨论。请独立陈述你的看法、依据和不确定性，不要修改文件、执行任务或代替其他成员作答。"].join("\n")
             : point.desktopThread ? "" : [buildExecutionPrompt(roleSpec),context.rule].filter(Boolean).join("\n"),
           images,
           readOnly,
           // Shared handoffs and workspace-free read-only Antigravity turns
           // must never read or update a bound host conversation.
-          ephemeral: Boolean(point.remoteReadOnly || point.discussion || point.context?.fresh ||
+          ephemeral: Boolean(point.inquiry || point.remoteReadOnly || point.discussion || point.context?.fresh ||
             opts.targets.length > 1 ||
             (point.context && readOnly && member.agentKind === "antigravity_desktop" && !workspacePath)),
           secrets,
@@ -2200,7 +2189,7 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
           catch (error) { res.ok = false; res.error = error instanceof Error ? error.message : String(error); }
         }
         if (res.ok) {
-          const verdict = !point.discussion && !point.desktopThread && roleSpec.structuredVerdict
+          const verdict = !point.inquiry && !point.discussion && !point.desktopThread && roleSpec.structuredVerdict
             ? parseReviewVerdict(res.reply).verdict
             : "";
           const violationWarning =
@@ -2786,14 +2775,20 @@ export function getChatState(dataDir: string, params: Data): Data {
       msgRows.unshift(...updated as unknown as MessageRow[]);
     }
     if (params.preview === true) return {group,messages:msgRows.map(rowToMessage),activeRun:null};
+    // A pending delivery remains selectable after follow-ups. A live run
+    // always takes precedence, even for a stale selection from another tab.
+    const pendingRuns = lightweight ? undefined : db.prepare(`SELECT id,mode,substr(requirement,1,72) AS title,
+      created_at AS createdAt FROM group_runs WHERE group_id=? AND state='awaiting_accept' ORDER BY rowid DESC`).all(groupId);
+    const selected = pendingRuns?.find(r=>r.id===params.pendingRunId)?.id ?? "";
     const runRow = db
       .prepare(
         `SELECT id, group_id, control_epoch, state, mode, pipeline_kind, requirement, round,
                 max_rounds, current_step, max_steps, active_member_id, latest_diff, latest_verdict,
                 artifacts_json, created_at, updated_at
-         FROM group_runs WHERE group_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+         FROM group_runs WHERE group_id = ?
+         ORDER BY state IN ('running','paused') DESC, id=? DESC, rowid DESC LIMIT 1`,
       )
-      .get(groupId) as RunRow | undefined;
+      .get(groupId,selected) as RunRow | undefined;
     const stored = runRow && db.prepare("SELECT payload FROM run_checkpoints WHERE run_id=?").get(runRow.id);
     const point: Checkpoint | undefined = stored ? JSON.parse(String(stored.payload)) : undefined;
     const stepRows = runRow
@@ -2815,6 +2810,7 @@ export function getChatState(dataDir: string, params: Data): Data {
       LIMIT 1`).get(groupId);
     return {
       group,
+      pendingRuns,
       pendingWriter: writer ? {
         runId: writer.run_id, root: writer.root, settling: activeRuns.has(String(writer.run_id)),
         antigravity: writer.session && typeof params._remoteWrite !== "boolean"
@@ -2917,7 +2913,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
     throw new Error("请输入消息内容或附加图片");
   }
   const content = rawContent ? validText(rawContent, GROUP_MESSAGE_BYTES).trim() : "";
-  const mode = String(params.mode ?? "chat").trim();
+  let mode = String(params.mode ?? "chat").trim();
   if (
     mode !== "chat" &&
     mode !== "repair_review" &&
@@ -2952,6 +2948,14 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   if (mode === "team" && /^\/(?:讨论|分工)$/u.test(body.trim())) throw new Error("请输入问题或任务");
 
   const useContext = allowsGroupContext(params,mode,discussion);
+  const plan = mode === "repair_review" || mode === "review_once" ? reviewPlan(mode,members,targets,body) : undefined;
+  if (plan?.error) throw Error(plan.error);
+  const inquiry = Boolean(plan?.inquiry || (mode === "chat" && asksReadOnly(body)));
+  if (plan?.inquiry) {
+    mode = "chat";
+    targets = plan.targets;
+  }
+  if (inquiry && params.desktopThread !== undefined) throw Error("只读调查不能使用有写入权限的原会话");
   const consultation = delivery?.consultation === true;
   if (consultation && typeof params._remoteWrite === "boolean") throw Error("会商仅限桌面发起");
   const desktopThread = params.desktopThread;
@@ -2976,6 +2980,8 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
 
   if (mode === "chat" && targets.length === 0) {
     if (params.deliveryId !== undefined) throw Error("引用交付原件时请先 @ 接收成员");
+    withDb(dataDir,db=>db.prepare("UPDATE group_messages SET local_note=? WHERE id=?")
+      .run(body === content && !images.length ? 1 : 2,String(userMsg.id)));
     return { message: userMsg, run: null, targets: [] };
   }
 
@@ -3004,7 +3010,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
         "SELECT id FROM group_runs WHERE group_id = ? AND state IN ('running', 'paused') LIMIT 1",
       )
       .get(groupId) as { id?: string } | undefined;
-    if (!discussion && !presentation && params._remoteWrite !== false && (mode === "chat" || mode === "team") &&
+    if (!inquiry && !discussion && !presentation && params._remoteWrite !== false && (mode === "chat" || mode === "team") &&
         (desktopThread || (mode === "team" ? members : targets).some(m => memberRoleSpec(dataDir, m).accessMode === "workspace_write"))) {
       availableRoot(db, String(group.workspacePath ?? ""));
     }
@@ -3022,7 +3028,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   });
 
   const point: Checkpoint = {
-    turnSource:mode === "chat" ? {user:String(userMsg.id),bound:[],plain:useContext && body===content &&
+    turnSource:mode === "chat" ? {user:String(userMsg.id),bound:[],plain:!inquiry && useContext && body===content &&
       !images.length && params.deliveryId === undefined} : undefined,
     binding: binding(dataDir, group, mode === "team" && !discussion ? String(targets[0].id) : undefined), pendingEpoch: 1,
     desktopThread, discussion, consultation,
@@ -3033,8 +3039,8 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
     confirmOnRestart: Boolean(desktopThread) || members.some(m => m.agentKind === "antigravity_desktop") || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
       withDb(dataDir, db => Boolean(db.prepare(`SELECT 1 FROM group_members m
         JOIN agent_connections a ON a.id=m.agent_id WHERE m.group_id=? AND a.has_secret=1`).get(groupId))),
-    remoteReadOnly: params._remoteWrite === false,
-    revision: Number(group.revision), targets: targets.map(t => String(t.id)), images, round: 1,
+    inquiry, remoteReadOnly: params._remoteWrite === false,
+    revision: Number(group.scopeRevision ?? group.revision), targets: targets.map(t => String(t.id)), images, round: 1,
   };
   if (mode === "review_once") {
     const version = snapshot(String(group.workspacePath ?? ""));
@@ -3113,6 +3119,12 @@ export function pauseRun(dataDir: string, params: Data): Data {
   return { run: getRun(dataDir, runId) };
 }
 
+function assertOnlyRun(dir:string,run:Data) {
+  if (withDb(dir,db=>db.prepare(`SELECT 1 FROM group_runs WHERE group_id=? AND id<>?
+      AND state IN ('running','paused') LIMIT 1`).get(String(run.groupId),String(run.id))))
+    throw Error("当前群组已有任务，请先等待完成或停止");
+}
+
 export function resumeRun(dataDir: string, params: Data): Data {
   const runId = validText(params.runId, 128).trim();
   const run = getRun(dataDir, runId);
@@ -3120,6 +3132,7 @@ export function resumeRun(dataDir: string, params: Data): Data {
   if (run.state !== "paused") {
     throw new Error("当前状态不可恢复");
   }
+  assertOnlyRun(dataDir,run);
   const point = readCheckpoint(dataDir, runId);
   if (point.takeover) throw new Error("请先交还任务");
   if ((point.context || point.consultation) && typeof params._remoteWrite === "boolean")
@@ -3218,6 +3231,7 @@ function acceptVersion(dataDir: string, params: Data): Data {
   if (run.state !== "awaiting_accept") {
     throw new Error("当前状态不可验收");
   }
+  assertOnlyRun(dataDir,run);
   const point = readCheckpoint(dataDir, runId);
   const group = getGroup(dataDir, {id:run.groupId});
   assertBinding(dataDir, group, point);
@@ -3269,6 +3283,7 @@ function reviewControl(dir: string, params: Data): Data {
   if (!run || !["repair_review","review_once"].includes(String(run.mode)) ||
       !["awaiting_accept","paused"].includes(String(run.state)) || activeRuns.has(runId))
     throw new Error("请在交接暂停后操作");
+  assertOnlyRun(dir,run);
   const point = readCheckpoint(dir,runId);
   if (point.needsDesktop) throw new Error("重启后请在桌面核对授权并恢复任务");
   const group = getGroup(dir,{id:run.groupId});

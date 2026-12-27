@@ -121,7 +121,7 @@ function validateMembers(db: DatabaseSync, rawMembers: unknown, groupId?: string
 export function loadGroupFromDb(db: DatabaseSync, groupId: string): Data {
   const row = db
     .prepare(
-      `SELECT id, name, workspace_path, description, revision, pinned, created_at
+      `SELECT id, name, workspace_path, description, revision, COALESCE(scope_revision,revision) AS scope_revision, pinned, created_at
        FROM groups WHERE id = ?`,
     )
     .get(groupId) as
@@ -131,6 +131,7 @@ export function loadGroupFromDb(db: DatabaseSync, groupId: string): Data {
         workspace_path: string;
         description: string;
         revision: number;
+        scope_revision: number;
         pinned: number;
         created_at: string;
       }
@@ -224,6 +225,7 @@ export function loadGroupFromDb(db: DatabaseSync, groupId: string): Data {
     workspacePath: row.workspace_path,
     description: row.description,
     revision: row.revision,
+    scopeRevision: row.scope_revision,
     pinned: Boolean(row.pinned),
     createdAt: row.created_at,
     members,
@@ -324,9 +326,17 @@ export function updateGroup(dataDir: string, params: Data): Data {
     }
     const members = validateMembers(db, params.members, groupId);
     const workspacePath = normalizeWorkspacePath(params.workspacePath, members);
+    const previous = loadGroupFromDb(db,groupId).members as Data[];
+    const keys = ["id","agentId","displayName","role","promptMode","promptText","sessionId","sortOrder"] as const;
+    if (workspacePath === row.workspace_path && members.length === previous.length &&
+        members.every((member,i)=>keys.every(key=>member[key] === previous[i][key]))) {
+      db.prepare(`UPDATE groups SET name=?,description=?,scope_revision=COALESCE(scope_revision,revision),
+        revision=revision+1 WHERE id=?`).run(name,description,groupId);
+      return loadGroupFromDb(db,groupId);
+    }
     db.prepare(
       `UPDATE groups
-       SET name = ?, workspace_path = ?, description = ?, revision = revision + 1
+       SET name = ?, workspace_path = ?, description = ?, scope_revision=NULL, revision = revision + 1
        WHERE id = ?`,
     ).run(name, workspacePath, description, groupId);
     for (const m of members) {
@@ -399,7 +409,7 @@ export function updateMemberSession(
 ): void {
   withTx(dataDir, (db) => {
     const change = db.prepare(`UPDATE group_members SET session_id = ? WHERE id = ?
-      AND EXISTS (SELECT 1 FROM groups WHERE id = group_members.group_id AND revision = ?)`).run(
+      AND EXISTS (SELECT 1 FROM groups WHERE id = group_members.group_id AND COALESCE(scope_revision,revision) = ?)`).run(
       sessionId.trim(),
       memberId,
       revision,

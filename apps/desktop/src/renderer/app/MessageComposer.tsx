@@ -1,5 +1,5 @@
 import { SendButton } from "./SendButton";
-import { GROUP_MESSAGE_BYTES, unknownMention, parseMentions, presentationRequest, teamDelivery } from "../../relayd/mentions";
+import { GROUP_MESSAGE_BYTES, asksReadOnly, reviewPlan, unknownMention, parseMentions, presentationRequest, teamDelivery } from "../../relayd/mentions";
 import { useDraft } from "./drafts";
 import { useEffect, useRef, useState } from "react";
 import { AtSign, FileText, ImagePlus, Paperclip, Smile, Square, X } from "lucide-react";
@@ -201,7 +201,9 @@ export function MessageComposer({
     }
   };
 
-  const recipients = mode === "chat" ? parseMentions(input, members) : [];
+  const recipients = parseMentions(input,members);
+  const plan = mode === "repair_review" || mode === "review_once" ? reviewPlan(mode,members,recipients,input) : null;
+  const inquiry = asksReadOnly(input);
   const team = mode === "team" ? teamDelivery(input, members) : null;
   const presentation = team && presentationRequest(input, members);
   const switchCommand = (command: string) => {
@@ -219,10 +221,10 @@ export function MessageComposer({
   const unknown = unknownMention(input, members);
   const bytes = new TextEncoder().encode(groupMessageText(input, replyTarget, attachments)).length;
   const issue = bytes > GROUP_MESSAGE_BYTES ? "正文、引用和附件超过 8,000 字节，请缩短 " + (bytes - GROUP_MESSAGE_BYTES) + " 字节"
-    : unknown && !orphan ? "群内没有 " + unknown + "，请检查点名" : "";
+    : plan?.error ? plan.error : unknown && !orphan ? "群内没有 " + unknown + "，请检查点名" : "";
   const hasContent = !issue && !orphan && Boolean(input.trim() || attachments.length > 0 || images.length > 0);
 
-  const desktop = mode === "chat" && !replyTarget && !images.length && !attachments.length
+  const desktop = mode === "chat" && !inquiry && recipients.length === 1 && !replyTarget && !images.length && !attachments.length
     ? members.find(m => m.agentKind === "codex_desktop" && m.sessionId && input.trimStart().startsWith("@" + m.displayName + " "))
     : undefined;
   const submit = async (viaDesktop = false) => {
@@ -351,6 +353,11 @@ export function MessageComposer({
           )}
 
           {issue && <div role="alert" className="delivery-hint">{issue}</div>}
+          {plan && !issue && <div role="status" className="delivery-hint">
+            {plan.inquiry ? "只读调查 · " + plan.targets.map(m=>"@" + m.displayName).join("、") :
+              mode === "review_once" ? "只读审查 · @" + plan.targets[0].displayName :
+              "@" + plan.targets[0].displayName + " 修改 → @" + plan.targets[1].displayName + " 只读复审"}
+          </div>}
           {team && (
             <div className="delivery-hint" role="status">
               <span>{presentation ? presentation.error || "PPT · @" + presentation.leader?.displayName + " 分工复核，最多返修两次"
@@ -372,7 +379,7 @@ export function MessageComposer({
           )}
           {mode === "chat" && hasContent && (
             <div className="delivery-hint" role="status">
-              {recipients.length ? "将通知 " + recipients.map(m => "@" + m.displayName).join("、") +
+              {recipients.length ? (inquiry ? "只读调查 · " : "将通知 ") + recipients.map(m => "@" + m.displayName).join("、") +
                 (recipients.length > 1 ? " · 依次接收本轮先前发言" : "") :
                 <>仅留言，不会触发回复 <button type="button" onMouseDown={e => e.preventDefault()}
                   onClick={triggerMentionButton}>选择成员</button></>}

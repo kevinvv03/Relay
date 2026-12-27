@@ -84,7 +84,7 @@ function plan(db:DatabaseSync, spec:ReturnType<typeof request>) {
   const archived = db.prepare("SELECT archived_at FROM conversation_archives WHERE kind=? AND owner=?").get(kind,id);
   if (archived && action !== "restore" && action !== "delete") throw Error("请先恢复会话");
   if (!archived && action === "restore") throw Error("会话不在归档列表");
-  assertIdle(db,spec);
+  if (kind !== "group" || action !== "rename") assertIdle(db,spec);
   const history = db.prepare(kind === "group" ?
     "SELECT COUNT(*),MAX(rowid),MAX(updated_at) FROM group_messages WHERE group_id=?" :
     "SELECT COUNT(*),MAX(rowid),MAX(updated_at) FROM direct_messages WHERE thread_id=?"
@@ -148,7 +148,7 @@ function updateLocal(dir:string, spec:ReturnType<typeof request>, value:unknown)
       }
     } else if (action === "rename") {
       const title = validText(value,kind === "group" ? 120 : 320).trim();
-      if (kind === "group") db.prepare("UPDATE groups SET name=?,revision=revision+1 WHERE id=?").run(title,id);
+      if (kind === "group") db.prepare("UPDATE groups SET name=?,scope_revision=COALESCE(scope_revision,revision),revision=revision+1 WHERE id=?").run(title,id);
       else updateDirectThread(dir,{id,title});
     } else if (action === "instructions") {
       if (typeof value !== "string" || value.includes("\0") || value.length > 8000)
