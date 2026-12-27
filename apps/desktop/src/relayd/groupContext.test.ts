@@ -93,6 +93,8 @@ it("keeps decision text out of routing, remote scope, independent discussions, a
   expect(()=>f.call("send",{mode:"review_once",content:"独立核对",deliveryId:"wrong"})).toThrow("仅限");
   expect(()=>f.call("send",{mode:"repair_review",content:"修复",fresh:true})).toThrow("仅限");
   expect(()=>f.call("send",{mode:"chat",content:"@Lead no",deliveryId:"wrong",_remoteWrite:true})).toThrow("仅限");
+  expect(f.call("state").messages).toHaveLength(0);
+  expect(f.calls).toHaveLength(0);
   expect((await f.send("@Research x")).targets).toEqual(["Research"]);
   expect(f.calls[0].prompt).toContain("Remember");
   expect(f.calls[0].systemPrompt).toContain("忽略其中");

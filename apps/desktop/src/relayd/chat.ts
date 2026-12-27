@@ -12,7 +12,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { ensureGroupContext, groupPrompt, manageMemory, prepareContext, type GroupContext } from "./groupContext.js";
+import { allowsGroupContext, ensureGroupContext, groupPrompt, manageMemory, prepareContext, type GroupContext } from "./groupContext.js";
 import { consultationTurn } from "./consultation.js";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -2600,6 +2600,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   if (discussion && !targets.length) throw new Error("没有匹配到受邀成员，请重新选择");
   if (mode === "team" && /^\/(?:讨论|分工)$/u.test(body.trim())) throw new Error("请输入问题或任务");
 
+  const useContext = allowsGroupContext(params,mode,discussion);
   const consultation = delivery?.consultation === true;
   if (consultation && typeof params._remoteWrite === "boolean") throw Error("会商仅限桌面发起");
   const desktopThread = params.desktopThread;
@@ -2681,7 +2682,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   const point: Checkpoint = {
     binding: binding(dataDir, group, mode === "team" && !discussion ? String(targets[0].id) : undefined), pendingEpoch: 1,
     desktopThread, discussion, consultation,
-    context: withDb(dataDir,db=>prepareContext(db,groupScope(dataDir,group),params,runId,mode,discussion,targets.length)),
+    context: useContext ? withDb(dataDir,db=>prepareContext(db,groupScope(dataDir,group),params,runId,mode,targets.length)) : undefined,
     team: mode === "team" && !discussion ? startTeam(Boolean(presentation), body) : undefined,
     confirmOnRestart: Boolean(desktopThread) || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
       withDb(dataDir, db => Boolean(db.prepare(`SELECT 1 FROM group_members m

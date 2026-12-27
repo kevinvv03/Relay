@@ -113,16 +113,20 @@ export function manageMemory(db: DatabaseSync, group: GroupScope, params: Data) 
   return {scope, decisions, deliveries:deliveries(db,group)};
 }
 
+// Reject references before inserting a message, selecting a reviewer or
+// preparing a worktree. Independent review never consumes group history.
+export function allowsGroupContext(params: Data, mode: string, discussion: boolean) {
+  const allowed = typeof params._remoteWrite !== "boolean" && !discussion && !params.desktopThread &&
+    (mode === "chat" || mode === "team");
+  if (!allowed && (params.deliveryId !== undefined || params.fresh !== undefined))
+    throw Error("群记忆与交付原件仅限桌面群聊对话和团队分工");
+  return allowed;
+}
+
 export function prepareContext(
-  db: DatabaseSync, group: GroupScope, params: Data, runId: string, mode: string,
-  discussion: boolean, recipients: number,
+  db: DatabaseSync, group: GroupScope, params: Data, runId: string, mode: string, recipients: number,
 ): GroupContext | undefined {
-  if (typeof params._remoteWrite === "boolean" || discussion || params.desktopThread ||
-      !["chat","team"].includes(mode) || !recipients) {
-    if (params.deliveryId !== undefined || params.fresh !== undefined)
-      throw Error("群记忆与交付原件仅限桌面群聊对话和团队分工");
-    return;
-  }
+  if (!recipients) return;
   const fresh = params.fresh === true;
   const deliveryId = params.deliveryId === undefined ? undefined : validText(params.deliveryId,128);
   if (deliveryId) original(db,group,deliveryId);
