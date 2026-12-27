@@ -69,6 +69,7 @@ export interface RemoteBridgeStatus {
   host: string;
   port: number;
   allowRemoteWrite: boolean;
+  allowDirectHistory?: boolean;
   lanIp: string;
   lanIps: string[];
   url: string;
@@ -513,6 +514,7 @@ declare global {
       remoteStart(params: {
         allowLan?: boolean;
         allowRemoteWrite?: boolean;
+        allowDirectHistory?: boolean;
         useCloudTunnel?: boolean;
         relayUrl?: string;
         port?: number;

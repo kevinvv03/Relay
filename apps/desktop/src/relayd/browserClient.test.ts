@@ -7,6 +7,7 @@ import {
   createPairCode, getRemoteStatus, listRemoteDevices, revokeRemoteDevice,
   startRemoteBridge, stopRemoteBridge,
 } from "./remoteBridge.js";
+import { openDatabase } from "./db.js";
 import { dispatch } from "./server.js";
 
 vi.mock("./browserClient.js", async importOriginal => ({
@@ -23,10 +24,9 @@ afterEach(async () => {
   }
 });
 
-async function bridge(allowLan=true) {
-  const dir=mkdtempSync(join(tmpdir(),"relay-browser-"));
-  profiles.push(dir);
-  const status=await startRemoteBridge(dir,{allowLan,port:0,dispatchFn:dispatch});
+async function bridge(allowLan=true, allowDirectHistory=false, dir=mkdtempSync(join(tmpdir(),"relay-browser-"))) {
+  if (!profiles.includes(dir)) profiles.push(dir);
+  const status=await startRemoteBridge(dir,{allowLan,allowDirectHistory,port:0,dispatchFn:dispatch});
   const base="http://127.0.0.1:"+status.port;
   const post=(path:string,body:object,token="",origin=base) => fetch(base+path,{
     method:"POST", body:JSON.stringify(body),
@@ -121,5 +121,60 @@ describe("Browser pairing",()=>{
     time.mockReturnValue(now+8*3600000);
     expect(devices.verify("hash","http://localhost")).toBeNull();
     expect(devices.list()).toEqual([]);
+  });
+});
+
+
+describe("desktop conversation browsing", () => {
+  const list = {method:"group.list", params:{includeDirect:true}};
+  const history = {method:"direct.history", params:{threadId:"d"}};
+
+  it("never grants private history to previously paired devices or enables private writes", async () => {
+    const old = await bridge();
+    const native = await (await old.pair(createPairCode(old.dir).code,"")).json();
+    expect((await (await old.post("/rpc",list,native.token,"")).json()).result.direct).toBeNull();
+    expect((await old.post("/rpc",history,native.token,"")).status).toBe(403);
+    await stopRemoteBridge(old.dir);
+    const {dir,post,pair} = await bridge(true,true,old.dir);
+    expect((await (await post("/rpc",list,native.token,"")).json()).result.direct).toBeNull();
+    expect((await post("/rpc",history,native.token,"")).status).toBe(403);
+    const {token,deviceId} = await (await pair(createPairCode(dir,"browser").code)).json();
+    expect((await (await post("/rpc",list,token)).json()).result.direct).toEqual([]);
+    for (const method of ["direct.list","direct.state","direct.send","direct.clear","direct.remove"]) {
+      expect((await post("/rpc",{method},token)).status).toBe(403);
+    }
+    revokeRemoteDevice(dir,deviceId);
+    expect((await post("/rpc",history,token)).status).toBe(401);
+  });
+
+  it("serves opted-in text in bounded pages and excludes host metadata and archived conversations", async () => {
+    const {dir,post,pair} = await bridge(true,true);
+    const db = openDatabase(dir);
+    db.exec(`INSERT INTO agent_connections (id,name,kind,endpoint,model,status,detail,checked_at,created_at)
+               VALUES ('a','Writer','codex_desktop','private-host','','detected','','','');
+             INSERT INTO direct_threads (id,title,agent_id,system_prompt,created_at,updated_at)
+               VALUES ('d','Plan','a','private-prompt','','');
+             INSERT INTO direct_threads (id,title,agent_id,created_at,updated_at)
+               VALUES ('other','Notes','a','','');
+             INSERT INTO direct_messages (id,thread_id,role,content,created_at,updated_at)
+               VALUES ('unrelated','other','user','private-other','','');`);
+    const add = db.prepare(`INSERT INTO direct_messages
+      (id,thread_id,role,content,reasoning,images_json,error,created_at,updated_at)
+      VALUES (?,'d','assistant',?,'private-reasoning','private-image','private-error','','')`);
+    for (let i=1; i<=61; i++) add.run(String(i),"Answer "+i+" /Users/test/private-file");
+    const {token} = await (await pair(createPairCode(dir,"browser").code)).json();
+    const rpc = async (request:object) => (await (await post("/rpc",request,token)).json()).result;
+    expect(await rpc({method:"group.list"})).not.toHaveProperty("direct");
+    expect((await rpc(list)).direct).toContainEqual({id:"d",title:"Plan",pinned:false,agentName:"Writer"});
+    const latest = await rpc(history);
+    expect(JSON.stringify(latest)).not.toMatch(/private/);
+    expect(latest.hasOlder).toBe(true);
+    expect(latest.messages).toHaveLength(60);
+    expect(latest.messages[0]).toMatchObject({id:"2",content:"Answer 2 [本机路径]"});
+    const older = await rpc({...history,params:{threadId:"d",before:latest.messages[0].cursor}});
+    expect(older).toMatchObject({hasOlder:false,messages:[{id:"1"}]});
+    db.exec("INSERT INTO conversation_archives VALUES ('direct','d','')");
+    expect((await rpc(list)).direct).toMatchObject([{id:"other"}]);
+    expect((await post("/rpc",history,token)).status).toBe(400);
   });
 });

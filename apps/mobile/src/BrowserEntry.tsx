@@ -2,7 +2,7 @@ import {useCallback, useEffect, useRef, useState} from "react";
 import {ActivityIndicator, Platform, Pressable, SafeAreaView, Text, View, useColorScheme} from "react-native";
 import App from "./App";
 import {clearPairedHost, savePairedHost} from "./storage";
-import {disconnectRemoteTunnel, fetchRemoteGroups, pairWithDesktop, pairWithTunnelUri} from "./services/relayBridge";
+import {disconnectRemoteTunnel, fetchRemoteConversations, pairWithDesktop, pairWithTunnelUri} from "./services/relayBridge";
 import type {PairedHostConfig} from "./types";
 
 type Invite = {lan:true;code:string} | {lan:false;connection:PairedHostConfig} | {invalid:true};
@@ -68,7 +68,7 @@ function BrowserEntry() {
         : invite.connection;
       if (closed.current) return revoke(next);
       host.current=next;
-      await fetchRemoteGroups(next);
+      await fetchRemoteConversations(next);
       if (host.current!==next) return;
       await savePairedHost(next);
       if (host.current===next) setConnected(true);

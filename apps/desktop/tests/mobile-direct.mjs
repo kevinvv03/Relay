@@ -2,6 +2,26 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {resolve,sep,extname} from "node:path";
 
+// Simulate keyboards that shrink the visual viewport but leave the layout viewport unchanged.
+export async function checkVisualKeyboard(page, input) {
+  await input.focus();
+  await page.evaluate(() => {
+    Object.defineProperty(visualViewport,"height",{configurable:true,value:360});
+    visualViewport.dispatchEvent(new Event("resize"));
+  });
+  try {
+    await page.waitForFunction(() => {
+      const box=document.querySelector("textarea")?.getBoundingClientRect();
+      return box && box.height > 0 && box.top >= 0 && box.bottom <= visualViewport.height;
+    });
+  } finally {
+    await page.evaluate(() => {
+      delete visualViewport.height;
+      visualViewport.dispatchEvent(new Event("resize"));
+    });
+  }
+}
+
 export async function checkDirectChat(browser,root) {
   const types = {".png":"image/png",".ttf":"font/ttf",".js":"text/javascript",".html":"text/html; charset=utf-8",".css":"text/css"};
   const page = await browser.newPage({viewport:{width:360,height:780},isMobile:true,hasTouch:true,colorScheme:"dark"});
@@ -81,6 +101,7 @@ export async function checkDirectChat(browser,root) {
     assert.equal(await input.inputValue(),"");
     await send("Only second");
     await visible("Answer for Only second");
+    await checkVisualKeyboard(page,input);
     release();
     await tap("first.test · first");
     await visible("Answer for First question");

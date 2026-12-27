@@ -13,10 +13,13 @@ import {
 import {
   isPlainObject,
   REMOTE_RPC_ALLOWLIST,
+  remoteMethods,
   sanitizeRemoteResponse,
   remoteParams,
   validateRemoteChatSendMode,
 } from "./remoteRpcPolicy.js";
+
+import { directSummaries, readDirectHistory } from "./remoteHistory.js";
 
 export { REMOTE_RPC_ALLOWLIST };
 
@@ -45,6 +48,8 @@ interface ActiveBridge {
   port: number;
   dataDir: string;
   allowRemoteWrite: boolean;
+  allowDirectHistory: boolean;
+  directGrants: Set<string>;
   allowedHosts: Set<string>;
   pendingPair: PendingPairCode | null;
   browsers: BrowserDevices;
@@ -277,6 +282,7 @@ export function listRemoteDevices(dataDir: string): Data[] {
 export function revokeRemoteDevice(dataDir: string, deviceId: string): Data {
   const clean = deviceId.trim();
   if (!clean) throw new Error("缺少设备 ID");
+  bridges.get(dataDir)?.directGrants.delete(clean);
   if (bridges.get(dataDir)?.browsers.revoke(clean)) return {revoked:true,id:clean};
   return withDb(dataDir, (db) => {
     const info = db
@@ -320,6 +326,7 @@ export function getRemoteStatus(dataDir: string): Data {
     host: active?.host ?? "127.0.0.1",
     port: active?.port ?? DEFAULT_PORT,
     allowRemoteWrite: Boolean(active?.allowRemoteWrite),
+    allowDirectHistory: Boolean(active?.allowDirectHistory),
     lanIp,
     lanIps,
     url: baseUrl,
@@ -335,7 +342,7 @@ export function getRemoteStatus(dataDir: string): Data {
       : null,
     defaultRelayUrl: DEFAULT_CLOUD_RELAY_URL,
     devices: listRemoteDevices(dataDir),
-    allowlist: Array.from(REMOTE_RPC_ALLOWLIST),
+    allowlist: Array.from(remoteMethods(Boolean(active?.allowDirectHistory))),
   };
 }
 
@@ -358,6 +365,7 @@ export async function startRemoteBridge(
   opts: {
     allowLan?: boolean;
     allowRemoteWrite?: boolean;
+    allowDirectHistory?: boolean;
     port?: number;
     useCloudTunnel?: boolean;
     relayUrl?: string;
@@ -381,6 +389,7 @@ export async function startRemoteBridge(
 
   const host = opts.allowLan ? "0.0.0.0" : "127.0.0.1";
   const allowRemoteWrite = Boolean(opts.allowRemoteWrite);
+  const allowDirectHistory = opts.allowDirectHistory === true;
 
   const startPromise = (async () => {
     const server = createServer((req, res) => {
@@ -464,13 +473,15 @@ export async function startRemoteBridge(
                  VALUES (?, ?, ?, ?, ?, '')`,
               ).run(id, deviceName, hashToken(rawToken), nowIso(), nowIso());
             });
+            // A persistent device from an earlier service never inherits this opt-in.
+            if (bridge.allowDirectHistory) bridge.directGrants.add(id);
             pending.pairedId = id;
             logInfo("remote.pair.ok", { deviceId: id, deviceName }, dataDir);
             return sendJson(res, 200, {
               ok: true,
               deviceId: id,
               token: rawToken,
-              allowlist: Array.from(REMOTE_RPC_ALLOWLIST),
+              allowlist: Array.from(remoteMethods(bridge.allowDirectHistory)),
               allowRemoteWrite: bridge.allowRemoteWrite,
             });
           } catch (err) {
@@ -486,6 +497,7 @@ export async function startRemoteBridge(
         if (req.method==="POST" && origin && url.pathname==="/disconnect") {
           const device=bridge.browsers.verify(hashToken(extractBearer(req)),origin);
           if (!device) return sendJson(res,401,{error:"授权已失效"});
+          bridge.directGrants.delete(device.id);
           bridge.browsers.revoke(device.id);
           return sendJson(res,200,{ok:true});
         }
@@ -511,7 +523,8 @@ export async function startRemoteBridge(
               return sendJson(res,401,{error:"授权已失效"});
             const method = typeof body.method === "string" ? body.method.trim() : "";
             const safeMethod = method.slice(0, 64);
-            if (!REMOTE_RPC_ALLOWLIST.has(method)) {
+            const direct = bridge.directGrants.has(device.id);
+            if (!remoteMethods(direct).has(method)) {
               logThrottledWarn(bridge, "remote.rpc.blocked", {
                 deviceId: device.id,
                 method: safeMethod,
@@ -529,16 +542,19 @@ export async function startRemoteBridge(
               params.mode = check.mode;
             }
 
-            const result = await opts.dispatchFn(dataDir, method, params);
-            return sendJson(res, 200, {
-              ok: true,
-              result: sanitizeRemoteResponse(method, params, result, {
-                transport: "http",
-                encrypted: false,
-                allowRemoteWrite: bridge.allowRemoteWrite,
-                recommendedTunnel: "Cloud Relay E2EE / Tailscale / WireGuard",
-              }),
+            if (method === "direct.history") {
+              return sendJson(res, 200, {ok: true, result: readDirectHistory(dataDir, params)});
+            }
+            const raw = await opts.dispatchFn(dataDir, method, params);
+            const result = sanitizeRemoteResponse(method, params, raw, {
+              transport: "http",
+              encrypted: false,
+              allowRemoteWrite: bridge.allowRemoteWrite,
+              recommendedTunnel: "Cloud Relay E2EE / Tailscale / WireGuard",
             });
+            if (method === "group.list" && params.includeDirect === true)
+              result.direct = bridge.directGrants.has(device.id) ? directSummaries(dataDir) : null;
+            return sendJson(res, 200, {ok: true, result});
           } catch (err) {
             if (err instanceof PayloadTooLargeError) {
               return sendJson(res, 413, { error: err.message });
@@ -570,6 +586,8 @@ export async function startRemoteBridge(
       port: actualPort,
       dataDir,
       allowRemoteWrite,
+      allowDirectHistory,
+      directGrants: new Set(),
       allowedHosts: buildAllowedHosts(host, actualPort, lanIps),
       pendingPair: null,
       browsers: new BrowserDevices(),
@@ -593,6 +611,7 @@ export async function startRemoteBridge(
         roomKey,
         dataDir,
         allowRemoteWrite,
+        allowDirectHistory,
         dispatch: opts.dispatchFn,
         onStatusChange: (next) => {
           tunnelState.status = next;
@@ -651,6 +670,7 @@ export async function remoteDispatch(
     return await startRemoteBridge(dataDir, {
       allowLan: Boolean(params.allowLan),
       allowRemoteWrite: Boolean(params.allowRemoteWrite),
+      allowDirectHistory: params.allowDirectHistory === true,
       useCloudTunnel: Boolean(params.useCloudTunnel),
       relayUrl: typeof params.relayUrl === "string" ? params.relayUrl : undefined,
       port: typeof params.port === "number" ? params.port : DEFAULT_PORT,
