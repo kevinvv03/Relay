@@ -370,6 +370,8 @@ export type GroupRun = {
   version?: string;
   workspace?: string;
   canExtend?: boolean;
+  testCommand?:string;
+  retryReview?: {kind:"report"|"diff"|"review";stamp:string};
   test?: {status:"passed"|"waived"|"failed"|"error"|"not_run";detail:string};
   blocking?: string[];
   id: string;
@@ -387,6 +389,7 @@ export type GroupRun = {
   round: number;
   maxRounds: number;
   teamCalls?: {used:number; limit:number; estimatedTotal:number; exhausted:boolean};
+  teamTasks?: Array<{id:number; memberName:string; task:string}>;
   activeMemberId: string;
   latestDiff: string;
   latestVerdict: string;
@@ -516,12 +519,14 @@ declare global {
         group: Group;
         messages: GroupMessage[];
         activeRun: GroupRun | null;
+        writingGroup?: {groupId:string;name:string;runId:string};
         pendingRuns?: {id:string;mode:string;title:string;createdAt:string}[];
         pendingWriter?: {runId: string; root: string; settling: boolean; antigravity?: "unknown" | "conflict" | "reply" | "truncated" | "pending"} | null;
       }>;
       chatMemory(params: GroupMemoryAction & {groupId:string; scope?:string}): Promise<GroupMemory>;
       chatSend(params: {
         deliveryId?: string;
+        pinIds?:string[];
         fresh?: boolean;
         sections?: number[];
         version?: string;
@@ -543,8 +548,8 @@ declare global {
       chatReconcile(groupId: string, runId: string): Promise<{ok: boolean}>;
       chatPause(runId: string): Promise<{ run: GroupRun }>;
       chatResume(runId: string, teamCallLimit?: number): Promise<{ run: GroupRun }>;
-      chatPreview(groupId: string): Promise<{diff:string;digest:string;sections:string[]}>;
-      chatReviewControl(params: {runId:string;action:string;epoch:number;version?:string;sections?:number[];status?:string;detail?:string}): Promise<{run:GroupRun}>;
+      chatPreview(groupId: string): Promise<{diff:string;digest:string;sections:string[];oversized?:number[]}>;
+      chatReviewControl(params: {runId:string;command?:string;action:string;epoch:number;version?:string;sections?:number[];tasks?:number[];status?:string;detail?:string}): Promise<{run:GroupRun}>;
       chatAccept(runId: string, version?: string): Promise<{ run: GroupRun }>;
       originalTurn(params:AgentInputRequest):Promise<{messages:OriginalMessage[]}>;
       reviseTurn(kind:"group"|"direct",params: {

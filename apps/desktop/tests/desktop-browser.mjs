@@ -95,7 +95,8 @@ try {
   assert.ok((await status()).devices.some(d=>d.browser));
   const note="Checked on the mobile page";
   await phone.getByPlaceholder("@ 成员，输入消息…").fill(note);
-  await phone.getByText("发送",{exact:true}).click();
+  await phone.getByText("留言",{exact:true}).click();
+  await phone.getByText("已留言，未调用成员",{exact:true}).waitFor();
   // A matching draft in the textarea is not a delivery receipt.
   await phone.getByText("我",{exact:true}).first().waitFor();
   await phone.getByText(note,{exact:true}).first().waitFor();

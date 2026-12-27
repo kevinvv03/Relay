@@ -85,6 +85,7 @@ export function GroupChat({
   onToggleSidebar,
   onOpenNav,
   onEdit,
+  onWritingGroup,
   onDuplicate,
   onManageAgents,
   onNotify,
@@ -97,6 +98,7 @@ export function GroupChat({
   onToggleSidebar?: () => void;
   onOpenNav?: () => void;
   onEdit: () => void;
+  onWritingGroup?:(id:string)=>void;
   onDuplicate?: () => void;
   onManageAgents: () => void;
   onNotify: (msg: string) => void;
@@ -104,6 +106,7 @@ export function GroupChat({
 }) {
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [lastTurn,setLastTurn] = useState<LastTurn>();
+  const [owner,setOwner] = useState<{groupId:string;name:string}>();
   const selectedRun = useRef("");
   const [pendingRuns, setPendingRuns] = useState<{id:string;title:string;createdAt:string}[]>([]);
   const [activeRun, setActiveRun] = useState<GroupRun | null>(null);
@@ -219,6 +222,7 @@ export function GroupChat({
       if (state.group) setLiveGroup(state.group);
       setActiveRun(state.activeRun);
       setPendingRuns(state.pendingRuns ?? []);
+      setOwner(state.writingGroup);
       if (state.activeRun?.id !== selectedRun.current || state.activeRun?.state !== "awaiting_accept") selectedRun.current = "";
       setLastTurn(state.lastTurn);
       setPendingWriter(state.pendingWriter ?? null);
@@ -312,15 +316,18 @@ export function GroupChat({
   };
 
   const [note, setNote] = useState("");
+  const [returnedTasks,setReturnedTasks] = useState<number[]>([]);
   const [testStatus, setTestStatus] = useState("");
   const [evidence, setEvidence] = useState("");
   useEffect(() => {
     setTestStatus("");
     setEvidence("");
     setNote("");
+    setReturnedTasks([]);
   }, [activeRun?.id, activeRun?.version]);
   const failure = activeRun?.state === "failed" ?
     messages.slice().reverse().find(msg => msg.runId === activeRun.id && (msg.error || msg.status === "failed")) : null;
+  const [oversized,setOversized] = useState<number[]>([]);
   const [preview, setPreview] = useState<string[]>([]);
   const previewDialog = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState<number[]>([]);
@@ -331,7 +338,9 @@ export function GroupChat({
     if (!dialog || dialog.open) return;
     // Install the new selection before opening the native dialog to keyboard input.
     flushSync(() => {
-      const initial = retainedScope(scope.sections, prior);
+      const initial = retainedScope(scope.sections, prior ?? (scope.oversized ? [] : undefined))
+        .filter(i=>!scope.oversized?.includes(i));
+      setOversized(scope.oversized ?? []);
       setPreview(scope.sections);
       setSelected(initial);
       setRetained(prior ? initial.length : null);
@@ -346,6 +355,18 @@ export function GroupChat({
   };
   const callLimit = snapshot.teamCallLimit ?? DEFAULT_TEAM_CALLS;
   const setCallLimit = draft.setter("teamCallLimit");
+  const [pins,setPins] = useState<{id:string;text:string}[]>([]);
+  const isolated = mode === "review_once" || mode === "repair_review" ||
+    (mode === "team" && teamDelivery(input,group.members).discussion);
+  const selectConstraints = async () => {
+    try {
+      const result = await window.relay.chatMemory({groupId:group.id,action:"list"});
+      const choices = result.decisions.filter(item=>item.constraint);
+      if (!choices.length) { onNotify("请先在群记忆中固定约束"); return; }
+      if (window.confirm("仅将以下固定约束带入本轮？\n\n" + choices.map(pin=>pin.text).join("\n"))) setPins(choices);
+    } catch (error) { onNotify(String(error)); }
+  };
+  useEffect(()=>{setPins([]);},[group.id,mode,isolated]);
   const teamCallLimit = mode === "team" && !teamDelivery(input, group.members).discussion ? callLimit : undefined;
   const review = activeRun && reviewState(activeRun);
   const calls = activeRun?.teamCalls;
@@ -369,12 +390,13 @@ export function GroupChat({
         throw Error("请先移除本次群记忆选项，或切回普通对话或团队分工");
       const confirmed = mode === "review_once" ? await confirmScope() : undefined;
       if (mode === "review_once" && !confirmed) return false;
-      const key = JSON.stringify([group.id, mode, confirmed, native, delivery?.id, fresh, content, images.map(img => img.dataUrl)]);
+      const pinIds = isolated && pins.length ? pins.map(pin=>pin.id) : undefined;
+      const key = JSON.stringify([group.id, mode, confirmed, pinIds, native, delivery?.id, fresh, content, images.map(img => img.dataUrl)]);
       if (pending.current?.key !== key) pending.current = { key, id: crypto.randomUUID() };
       await window.relay.chatSend({
         ...confirmed,
         ...native,
-        deliveryId: delivery?.id,
+        pinIds, deliveryId: delivery?.id,
         fresh: fresh || undefined,
         commandId: pending.current.id,
         body: input.trim(),
@@ -385,6 +407,7 @@ export function GroupChat({
         images: images.map((img) => img.dataUrl),
       });
       pending.current = null;
+      setPins([]);
       draft.sent(snapshot);
       nearBottomRef.current = true;
       await refresh();
@@ -397,7 +420,7 @@ export function GroupChat({
     }
   };
 
-  const control = async (action: "stop" | "pause" | "resume" | "accept" | "takeover" | "handback" | "return" | "test" | "extend") => {
+  const control = async (action: "stop" | "pause" | "resume" | "accept" | "takeover" | "handback" | "return" | "teamReturn" | "test" | "extend" | "retryReview" | "autoTest") => {
     if (!activeRun) return;
     try {
       if (action === "stop") await window.relay.chatStop(activeRun.id);
@@ -409,8 +432,9 @@ export function GroupChat({
         const confirmed = reselect ? await confirmScope(activeRun.approvedSections ?? []) : undefined;
         if (reselect && !confirmed) return;
         await window.relay.chatReviewControl({
-          runId:activeRun.id,version:activeRun.version,epoch:activeRun.controlEpoch,...confirmed,
-          action,status:testStatus,detail:action === "test" ? evidence.trim() : note.trim(),
+          runId:activeRun.id,version:action === "retryReview" ? activeRun.retryReview?.stamp : activeRun.version,epoch:activeRun.controlEpoch,...confirmed,
+          ...(action === "teamReturn" ? {tasks:returnedTasks} : {}),
+          action,command:action === "autoTest" ? activeRun.testCommand : undefined,status:testStatus,detail:action === "test" ? evidence.trim() : note.trim(),
         });
         if (action === "test") {
           setTestStatus("");
@@ -657,12 +681,16 @@ export function GroupChat({
             <h3>确认审查范围</h3>
             <p>仅将勾选的改动片段发送给审查者。请检查是否包含敏感信息。</p>
             {retained !== null && <p>沿用 {retained} 个原授权片段，其他 {preview.length - retained} 个片段需重新选择。</p>}
-            <ScopeList sections={preview} selected={selected} onChange={setSelected} />
+            <ScopeList sections={preview} oversized={oversized} selected={selected} onChange={setSelected} />
             <button className="run-btn" value="cancel">取消</button>
-            <button className="run-btn primary" disabled={!selected.length} value="share">确认并审查</button>
+            <button className="run-btn primary" disabled={!selected.length || selected.reduce((len,i)=>len+preview[i].length+1,-1)>64000} value="share">确认并审查</button>
           </form>
         </dialog>
         {/* Active Task Status / Acceptance Bar */}
+        {owner && owner.groupId !== group.id && onWritingGroup && <div className="run-banner paused">
+          <span>同一项目有写入任务</span>
+          <button className="run-btn" onClick={()=>onWritingGroup(owner.groupId)}>查看「{owner.name}」</button>
+        </div>}
         {pendingWriter && (
           <div className="run-banner paused" role="status">
             <div className="run-banner-meta">
@@ -715,7 +743,7 @@ export function GroupChat({
                   已调用 {calls.used}/{calls.limit} 次
                   {activeRun.state === "running" && " · 预计共 " + calls.estimatedTotal + " 次"}
                 </span>}
-                {activeRun.version && <code title={activeRun.workspace}>快照 {activeRun.version.slice(0,8)}</code>}
+                {activeRun.version && activeRun.mode !== "team" && <code title={activeRun.workspace}>快照 {activeRun.version.slice(0,8)}</code>}
                 {activeRun.round > 0 && (
                   <span>
                     第 {activeRun.round}
@@ -728,6 +756,15 @@ export function GroupChat({
                   </span>
                 )}
               </div>
+              {activeRun.retryReview && <div className="review-actions">
+                {activeRun.retryReview.kind === "report" && <textarea placeholder="粘贴 Antigravity 本轮完整答复"
+                  aria-label="补交完整答复" value={note} onChange={e=>setNote(e.target.value)}/>}
+                <button className="run-btn primary" disabled={activeRun.retryReview.kind === "report" && !note.trim()}
+                  onClick={()=>void control("retryReview")}>
+                  {activeRun.retryReview.kind === "diff" ? "仅复审现有改动" :
+                    activeRun.retryReview.kind === "report" ? "补交并复审" : "仅重试复审"}
+                </button>
+              </div>}
               {activeRun.state === "failed" && <details className="run-failure">
                 <summary>查看失败原因</summary>
                 <p>{failure?.error || failure?.content || "请核对连接和项目改动。"}</p>
@@ -781,6 +818,8 @@ export function GroupChat({
                 {activeRun.canExtend && !review?.report && (
                   <button className="run-btn primary" onClick={() => void control("extend")}>追加一次返修</button>
                 )}
+                {activeRun.mode === "team" && activeRun.state === "awaiting_accept" &&
+                  <button className="run-btn danger" onClick={()=>void control("stop")}>结束任务</button>}
                 {review?.canAccept && (
                   <button
                     type="button"
@@ -795,13 +834,37 @@ export function GroupChat({
             </div>
           )}
 
+        {activeRun?.state === "awaiting_accept" && activeRun.mode === "team" && activeRun.teamTasks?.length &&
+          <details className="review-record" key={activeRun.version}>
+            <summary>按任务退回</summary>
+            <div className="team-return-tasks">
+              {activeRun.teamTasks.map(item =>
+                <label key={item.id}>
+                  <input type="checkbox" checked={returnedTasks.includes(item.id)}
+                    onChange={event=>setReturnedTasks(event.target.checked
+                      ? [...returnedTasks,item.id] : returnedTasks.filter(id=>id !== item.id))} />
+                  <span>{item.id}. @{item.memberName} · {item.task}</span>
+                </label>)}
+            </div>
+            <div className="review-actions">
+              <input aria-label="团队退回要求" maxLength={600} placeholder="需要修改什么？"
+                value={note} onChange={event=>setNote(event.target.value)} />
+              <button className="run-btn" disabled={!returnedTasks.length || !note.trim()} onClick={()=>void control("teamReturn")}>
+                退回并复核
+              </button>
+            </div>
+          </details>}
         {activeRun?.state === "awaiting_accept" && !activeRun.takeover && activeRun.mode !== "team" &&
           <details className="review-record" key={activeRun.id} open={window.innerWidth > 640}>
             <summary>{review?.report ? "退回或补充要求" : "测试记录与退回要求"}</summary>
             <div className="review-actions">
             {!review?.report && activeRun.mode === "repair_review" && activeRun.latestVerdict === "approved" && <>
+              {activeRun.testCommand && <button className="run-btn" onClick={()=>{
+                if (window.confirm("将在交付工作树执行项目代码，请仅在信任项目和改动时继续。\n" +
+                    activeRun.workspace + "\n" + activeRun.testCommand)) void control("autoTest");
+              }}>运行测试</button>}
               <select aria-label="测试结果" value={testStatus} onChange={e=>setTestStatus(e.target.value)}>
-                <option value="" disabled>请选择测试结果</option>
+                <option value="" disabled>人工记录</option>
                 <option value="passed">测试通过</option><option value="failed">断言失败</option>
                 <option value="error">环境故障</option><option value="not_run">未执行</option>
                 <option value="waived">明确免测</option>
@@ -1146,6 +1209,11 @@ export function GroupChat({
         </div>}
 
         {/* Bottom Composer */}
+        {isolated && <div className="team-call-limit">
+          <button className="run-btn" disabled={sending} onClick={()=>pins.length ? setPins([]) : void selectConstraints()}>
+            {pins.length ? "固定约束 " + pins.length + " 条 ×" : "带入固定约束"}
+          </button>
+        </div>}
         {teamCallLimit && !["running","paused"].includes(activeRun?.state ?? "") && (
           <label className="team-call-limit" title="每次规划、认领、改派、执行、复核和能力说明各计一次。耗尽时暂停。">
             团队调用上限

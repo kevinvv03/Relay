@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import { readyTeamTasks, type TeamContent } from "./teamDependencies.js";
-import { applyTurn, nextTurn, startTeam, teamFiles, type TeamWork } from "./teamWork.js";
+import { applyTurn, nextTurn, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./teamWork.js";
 
 const lead = {id:"lead", displayName:"Lead", role:"leader"};
 const writer = {id:"writer", displayName:"Writer", role:"developer", tools:["write"], writable:true};
@@ -156,6 +156,50 @@ it("preserves dependencies, prior refusals and slide order when reassigning a do
   const checks = [{task:1,version:1,status:"pass",evidence:"概述覆盖全部议程"},{task:2,version:1,status:"pass",evidence:"日程与活动日期一致"}];
   reply(s,{decision:"approve",checks,summary:"两页内容一致",title:"研讨会介绍",revisions:[]});
   expect(s.approved?.presentation?.pages.map(p=>p.title)).toEqual(["讨论会概览","研讨会时间表"]);
+});
+
+it("allows unchanged outputs only with fresh inputs and a reason bound into the next leader review", () => {
+  const s = startTeam(false);
+  const doc = {path:"guide.md",content:"活动地址为北区"};
+  const file = {path:doc.path,digest:createHash("sha256").update(doc.content).digest("hex"),sizeBytes:Buffer.byteLength(doc.content)};
+  const submit = (s:TeamWork, reason?:string, output = file) =>
+    applyTurn(s,JSON.stringify({result:"指南已核实",unchangedReason:reason}),members,3,run(s),[output]);
+  reply(s,plan(job("核对场次"),{...job("写地点指南",[1]),files:[file.path]}));
+  reply(s,claim);
+  reply(s,{result:"周一在北区"});
+  reply(s,claim);
+  submit(s);
+  const checks = ["周一在北区","地址为北区"].map((evidence,i)=>({task:i+1,version:1,status:"pass",evidence}));
+  const approval = {decision:"approve",checks,summary:"北区活动",revisions:[]};
+  reply(s,approval,run(s,0,[doc]));
+  const reason = "新版只改为周二，地点仍为北区，指南只记录地点";
+  for (const direct of [false,true]) {
+    const work = resume(s);
+    returnTeamTasks(work,direct ? [1,2] : [1],"活动改周二");
+    reply(work,claim);
+    reply(work,{result:"周二在北区"});
+    reply(work,claim);
+    expect(run(work).prompt).toContain("周二在北区");
+    if (direct) {
+      expect(run(work).prompt).not.toContain("unchangedReason");
+      expect(() => submit(work)).toThrow("未更新");
+      expect(() => submit(work,reason)).toThrow();
+      continue;
+    }
+    expect(run(work).prompt).toContain(file.digest);
+    for (const invalid of [undefined,"","无变化","ok"]) expect(() => submit(work,invalid)).toThrow();
+    expect(() => submit(work,reason,{...file,digest:"changed"})).toThrow("文件已变化");
+    expect(submit(work,reason)).toContain("沿用原文件");
+    const review = run(work,0,[doc]);
+    expect(review.prompt).toContain(file.digest);
+    expect(review.prompt).toContain(reason);
+    expect(review.inputs?.map(input=>input.version)).toEqual([2,2]);
+    expect(() => reply(work,approval,review)).toThrow("版本");
+    reply(work,{...approval,checks:checks.map(c=>({...c,version:2,evidence:"核验新版北区地点"}))},review);
+    expect(teamFiles(work)).toEqual([file]);
+    work.drafts[2].unchangedReason = "篡改理由";
+    expect(() => teamFiles(work)).toThrow("版本");
+  }
 });
 
 it("hands off only declared, hash-verified text files and keeps write guards during revision", () => {

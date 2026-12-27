@@ -106,6 +106,7 @@ export function sanitizeRemoteGroup(group: Data): Data {
     description: group.description,
     pinned: Boolean(group.pinned),
     revision: group.revision,
+    scopeRevision:group.scopeRevision,
     members,
   };
 }
@@ -148,6 +149,8 @@ export function sanitizeRemoteChatState(state: Data, limit: number): Data {
         version:state.activeRun.version,
         controlEpoch:state.activeRun.controlEpoch,
         takeover:state.activeRun.takeover,
+        desktopResume:state.activeRun.desktopResume === true,
+        partial:state.activeRun.partial === true,
         testStatus:isPlainObject(state.activeRun.test) ? state.activeRun.test.status : undefined,
         blockingCount:Array.isArray(state.activeRun.blocking) ? state.activeRun.blocking.length : 0,
         steps:Array.isArray(state.activeRun.steps) ? state.activeRun.steps.filter(isPlainObject).map(
@@ -156,6 +159,8 @@ export function sanitizeRemoteChatState(state: Data, limit: number): Data {
       }
     : null;
   return { messages: sliced, activeRun, hasOlder:state.hasOlder,
+    ...(typeof state.receipt === "boolean" ? {receipt:state.receipt} : {}),
+    ...(isPlainObject(state.group) ? {members:sanitizeRemoteGroup(state.group).members,scopeRevision:state.group.scopeRevision} : {}),
     ...(Number.isSafeInteger(state.historyRevision) ? {historyRevision:state.historyRevision} : {}) };
 }
 
@@ -182,7 +187,19 @@ export function sanitizeRemoteResponse(
     return {...sanitizeRemoteChatState(result, limit + (Array.isArray(params.refresh) ? Math.min(10,params.refresh.length) : 0)),allowRemoteWrite:securityMeta.allowRemoteWrite};
   }
   if (method === "chat.preview") {
-    return {digest:result.digest, size:String(result.diff ?? "").length};
+    const basic = {digest:result.digest, size:String(result.diff ?? "").length};
+    if (!params.choices || !Array.isArray(result.sections) || result.sections.length>200) return basic;
+    // Only a basename, hunk number and size travel to the companion. The
+    // desktop retains file contents, paths, diff headers and the original scope.
+    const choices = result.sections.map((section,index)=>{
+      const text = String(section);
+      const header = text.trimStart().split("\n",1)[0];
+      const path = header.match(/^diff --git a\/.* b\/(.+)$/u)?.[1] ??
+        header.match(/^# untracked: "([^"]+)"$/u)?.[1];
+      return {index,label:path ? String(publicText(basename(path))).slice(0,90) : "片段",
+        size:text.length,disabled:Array.isArray(result.oversized) && result.oversized.includes(index)};
+    });
+    return {...basic,choices};
   }
   if (method.startsWith("chat.")) {
     return {run:isPlainObject(result.run) ? {id:result.run.id,state:result.run.state} : null};

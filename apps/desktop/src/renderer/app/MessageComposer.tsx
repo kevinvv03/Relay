@@ -1,5 +1,5 @@
 import { SendButton } from "./SendButton";
-import { GROUP_MESSAGE_BYTES, asksReadOnly, reviewPlan, unknownMention, parseMentions, presentationRequest, teamDelivery } from "../../relayd/mentions";
+import { GROUP_MESSAGE_BYTES, asksReadOnly, reviewPlan, teamPool, textOnlyApp, unknownMention, parseMentions, presentationRequest, teamDelivery } from "../../relayd/mentions";
 import { useDraft } from "./drafts";
 import { useEffect, useRef, useState } from "react";
 import { AtSign, FileText, ImagePlus, Paperclip, Smile, Square, X } from "lucide-react";
@@ -20,9 +20,16 @@ const QUICK_EMOJIS = ["👍", "❤️", "🎉", "👀", "🚀", "✅", "🤔", "
 const MAX_IMAGES = 4;
 
 export interface AttachedSnippet {
+  id?: string;
   name: string;
   size: number;
   content: string;
+}
+
+export function appendSnippet(prev:AttachedSnippet[], incoming:AttachedSnippet) {
+  let name = incoming.name;
+  for (let n=2; prev.some(a=>a.name === name); n++) name=incoming.name + " (" + n + ")";
+  return [...prev,{...incoming,name}];
 }
 
 export function teamCommandDraft(input: string, command: string, members: GroupMember[]) {
@@ -174,10 +181,8 @@ export function MessageComposer({
       }
       try {
         const content = await file.text();
-        setAttachments((prev) => [
-          ...prev.filter((a) => a.name !== file.name),
-          { name: file.name, size: file.size, content },
-        ]);
+        const snippet = {id:crypto.randomUUID(),name:file.name,size:file.size,content};
+        setAttachments(prev=>appendSnippet(prev,snippet));
       } catch {
         onNotify(`无法读取文件「${file.name}」`);
       }
@@ -206,6 +211,11 @@ export function MessageComposer({
   const inquiry = asksReadOnly(input);
   const team = mode === "team" ? teamDelivery(input, members) : null;
   const presentation = team && presentationRequest(input, members);
+  const pool = team && !team.discussion ? teamPool(input,members,Boolean(images.length)) : null;
+  const lead = presentation?.leader ?? team?.targets[0];
+  const unsupported = pool?.excluded.find(member=>pool.limited || member === lead);
+  const poolIssue = unsupported ? "@" + unsupported.displayName + " 暂不能参与分工，请检查连接和附件" :
+    pool && pool.eligible.length < 2 ? "请添加能独立认领的成员" : "";
   const switchCommand = (command: string) => {
     const {next, range} = teamCommandDraft(input, command, members);
     onInputChange(next);
@@ -219,9 +229,11 @@ export function MessageComposer({
   const orphan = Boolean(presentation ? presentation.error : team?.error) || input.trim() === "@" || Boolean(team &&
     (input.trim() === "/讨论" || input.trim() === "/分工" || (team.discussion && !team.targets.length)));
   const unknown = unknownMention(input, members);
+  const imageTarget = images.length && !pool ? (team?.targets ?? plan?.targets ?? recipients)
+    .find(m=>!["codex_desktop","openai_compat"].includes(m.agentKind)) : undefined;
   const bytes = new TextEncoder().encode(groupMessageText(input, replyTarget, attachments)).length;
   const issue = bytes > GROUP_MESSAGE_BYTES ? "正文、引用和附件超过 8,000 字节，请缩短 " + (bytes - GROUP_MESSAGE_BYTES) + " 字节"
-    : plan?.error ? plan.error : unknown && !orphan ? "群内没有 " + unknown + "，请检查点名" : "";
+    : imageTarget ? "@" + imageTarget.displayName + " 不能接收图片" : poolIssue ? poolIssue : plan?.error ? plan.error : unknown && !orphan ? "群内没有 " + unknown + "，请检查点名" : "";
   const hasContent = !issue && !orphan && Boolean(input.trim() || attachments.length > 0 || images.length > 0);
 
   const desktop = mode === "chat" && !inquiry && recipients.length === 1 && !replyTarget && !images.length && !attachments.length
@@ -333,7 +345,7 @@ export function MessageComposer({
           {attachments.length > 0 && (
             <div className="composer-attachments">
               {attachments.map((att) => (
-                <span key={att.name} className="composer-file-chip">
+                <span key={att.id ?? att.name} className="composer-file-chip">
                   <FileText size={13} />
                   <span>{att.name}</span>
                   <button
@@ -341,7 +353,7 @@ export function MessageComposer({
                     aria-label={`移除 ${att.name}`}
                     onClick={() =>
                       setAttachments((prev) =>
-                        prev.filter((item) => item.name !== att.name),
+                        prev.filter(item => att.id ? item.id !== att.id : item.name !== att.name),
                       )
                     }
                   >
@@ -367,6 +379,12 @@ export function MessageComposer({
                 ? "逐一发言 · " + team.targets.map(m => "@" + m.displayName).join("、")
                 : "未找到受邀成员，请检查 @ 名称"
                 : team.error || ("@" + team.targets[0].displayName + " 分工并逐项复核，最多返修两次")}</span>
+              {pool && !issue && <span>
+                {pool.limited ? "仅限 " : "可认领 "}
+                {pool.eligible.filter(m=>m!==lead).map(m=>"@" + m.displayName +
+                  (textOnlyApp(m.agentKind) || m.agentKind === "openai_compat" ? "（文本）" : "")).join("、")}
+                {pool.excluded.length ? " · 未参与 " + pool.excluded.map(m=>m.displayName).join("、") : ""}
+              </span>}
               <button type="button" onMouseDown={e => e.preventDefault()}
                 onClick={() => switchCommand(team.discussion || presentation ? "/分工" : "/讨论")}>
                 {team.discussion || presentation ? "改为分工" : "逐一发言"}

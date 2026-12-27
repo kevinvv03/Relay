@@ -1,3 +1,4 @@
+import { runCodexCli } from "./chat.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -190,10 +191,11 @@ export function createDirectThread(dataDir: string, params: Data): Data {
   const agentId = validText(params.agentId, 128).trim();
   const agent = withDb(dataDir, (db) =>
     db
-      .prepare("SELECT id, name, model FROM agent_connections WHERE id = ?")
+      .prepare("SELECT id, name, model, kind FROM agent_connections WHERE id = ?")
       .get(agentId),
-  ) as { id: string; name: string; model: string } | undefined;
+  ) as { id: string; name: string; model: string; kind:string } | undefined;
   if (!agent) throw new Error("所选 Agent 连接不存在");
+  if (agent.kind === "antigravity_cli") throw Error("Antigravity CLI 仅支持群聊，请选择 Antigravity 应用进行私聊");
 
   const id = randomUUID().replaceAll("-", "");
   const model = String(params.model ?? "").trim() || agent.model || "";
@@ -505,6 +507,14 @@ function prepareAssistantGeneration(
             WHERE t.id=? AND a.kind=? AND a.endpoint=?`).run(session, threadId, kind, endpoint));
         }
         ({ ok, reply, error } = result);
+      } else if (kind === "codex_cli") {
+        const cwd = join(dataDir,"direct-sandbox",threadId);
+        mkdirSync(cwd,{recursive:true,mode:0o700});
+        const response = await runCodexCli({
+          ctx:{controller,paused:false},readOnly:true,ephemeral:true,workspacePath:cwd,
+          prompt:history,systemPrompt:thread.system_prompt,onDelta:flushDelta,
+        },thread.agent_endpoint || "codex",model,"",onInput);
+        ({ok,reply,error} = response);
       } else if (kind === "codex_desktop") {
         const endpoint = thread.agent_endpoint || "";
         const bound = replaced ? undefined : withDb(dataDir, db=>db.prepare("SELECT session FROM direct_bindings WHERE id=? AND endpoint=?")

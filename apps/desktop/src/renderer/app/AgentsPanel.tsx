@@ -654,7 +654,8 @@ export function AgentsPanel({
                 canManage && agent.status === "unverified" ? "待连接" :
                 agent.status === "detected" ? "已检测到" :
                 agent.status === "available"
-                  ? isApi ? "测试通过" : responseTest ? "已响应" : "可用"
+                  ? isApi ? "测试通过" : responseTest ? "已响应" : agent.kind === "antigravity_cli" ? "已检测到" :
+                    agent.kind === "codex_cli" ? "已登录" : "已连通"
                   : agent.status === "needs_login"
                     ? "需登录"
                     : (agent.status === "unavailable" || agent.status === "error")
@@ -688,6 +689,7 @@ export function AgentsPanel({
                     <div className="detect-info">
                       <b>{displayName}</b>
                       {summary && <small>{summary}</small>}
+                      {agent.checkedAt && <small>上次检查 {new Date(agent.checkedAt).toLocaleString()}</small>}
                       {(agent.kind === "antigravity_desktop" || responseTest) && !needsSetup &&
                         <small title={detail}>{detail}</small>}
                     </div>

@@ -89,14 +89,16 @@ export function checkStagedFiles(workspace: string, paths: string[]) {
     throw Error("不能修改存在暂存变更或无法核验的文件");
 }
 
-export function writtenFiles(workspace: string, before: FileBaseline, revision = false): TeamFile[] {
+// A dependency-only recheck may retain every file. The task reducer also
+// verifies the prior digests, updated inputs and the worker's justification.
+export function writtenFiles(workspace: string, before: FileBaseline, revision: boolean | "dependency" = false): TeamFile[] {
   const files = before.map(({path, digest}) => {
     const output = readOutput(workspace, path);
     if (!output?.content.trim() || (!revision && output.revision.digest === digest))
       throw Error("未检测到应交付的文件改动：" + path);
     return output.revision;
   });
-  if (revision && files.length && files.every((f,i) => f.digest === before[i].digest))
+  if (revision === true && files.length && files.every((f,i) => f.digest === before[i].digest))
     throw Error("返修未更新任何交付文件");
   return files;
 }

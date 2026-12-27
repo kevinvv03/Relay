@@ -364,6 +364,120 @@ const oneApproval = {...approve, checks:[checks[0]]};
 const acceptClaim = {claimed:true,reason:"This fits my brief"};
 const declineClaim = {claimed:false,reason:"Unavailable this week"};
 
+it("reassigns an explicit refusal after inspecting the actual text and accepts only the replacement's result", async () => {
+  const f = await fixture(async i => [
+    oneTask,acceptClaim,declineClaim,{memberId:"Research",reason:"Can take over the notice"},
+    acceptClaim,{result:"周二发送通知"},oneApproval,
+  ][i-1],"",{manualClaims:true});
+  try {
+    const runId = (f.send("/分工 @Lead 写活动通知").run as Data).id;
+    await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+    expect(f.requests).toHaveLength(7);
+    expect(f.requests[3]).toContain(declineClaim.reason);
+    expect(f.requests[4]).toContain("@Research");
+    expect(f.requests[6]).toContain("周二发送通知");
+    expect(f.messages().some(m=>String(m.content).includes("认领后无法完成"))).toBe(true);
+    f.call("accept",{runId,version:f.state().version});
+  } finally { f.close(); }
+});
+
+it("returns the selected tasks and dependent work, preserving unrelated outputs and rejecting stale controls", async () => {
+  let reviews = 0;
+  const f = await fixture(async (_,raw) => {
+    if (raw.includes("【团队规划】")) return {summary:"准备通知",delegations:[
+      {memberId:"Research",task:"确定日期"},
+      {memberId:"Design",task:"写日程",dependsOn:[1]},
+      {memberId:"Research",task:"整理费用"},
+    ]};
+    if (raw.includes("【逐项复核】")) {
+      const version = ++reviews;
+      return {decision:"approve",revisions:[],summary:version === 1 ? "周一开会，费用10元" : "周二开会，费用10元",
+        checks:[1,2,3].map(task=>({task,version:task === 3 ? 1 : version,status:"pass",evidence:"已核对第" + task + "项"}))};
+    }
+    if (raw.includes("整理费用")) return {result:"费用10元"};
+    if (raw.includes("写日程")) return {result:raw.includes("日期是周二") ? "日程为周二" : "日程为周一"};
+    return {result:raw.includes("用户退回") ? "日期是周二" : "日期是周一"};
+  });
+  try {
+    const runId = (f.send("/分工 @Lead 安排会议").run as Data).id;
+    await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+    const {version,controlEpoch:epoch,teamTasks} = f.state();
+    expect(teamTasks).toMatchObject([{id:1,task:"确定日期"},{id:2,task:"写日程"},{id:3,task:"整理费用"}]);
+    expect((f.call("state",{_remoteWrite:true}).activeRun as Data).teamTasks).toBeUndefined();
+    const cmd = {runId,version,epoch,action:"teamReturn",tasks:[1],detail:"会议改在周二"};
+    for (const invalid of [{version:"old"},{epoch:0},{detail:" "},{tasks:[0]},{tasks:[1,1]},{tasks:[]},{tasks:[4]},
+      {tasks:["1"]},{_remoteWrite:true},{_remoteWrite:false}])
+      expect(()=>f.call("reviewControl",{...cmd,...invalid})).toThrow();
+    expect(f.state()).toMatchObject({state:"awaiting_accept",version,controlEpoch:epoch});
+    f.call("reviewControl",cmd);
+    expect(()=>f.call("reviewControl",cmd)).toThrow();
+    await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+    expect(f.state().version).not.toBe(version);
+    expect(f.state().round).toBe(2);
+    expect(f.claims).toHaveLength(5);
+    expect(f.requests.at(-1)).toContain("日程为周二");
+    expect(f.requests.at(-1)).not.toContain("日程为周一");
+    expect(f.requests.at(-1)).toContain("费用10元");
+    expect(f.messages().find(m=>m.id===version)?.content).toContain("周一开会");
+    expect(()=>f.call("reviewControl",cmd)).toThrow("刷新");
+    expect(()=>f.call("accept",{runId,version})).toThrow("版本");
+    expect(()=>f.call("accept",{runId})).toThrow("版本");
+    f.call("accept",{runId,version:f.state().version});
+    expect(f.state().state).toBe("accepted");
+  } finally { f.close(); }
+});
+
+it("pauses for more calls when returning at the budget, then supports ending the new delivery", async () => {
+  const f = await fixture(async i => [oneTask,{result:"旧版"},oneApproval,{result:"新版"},
+    {...oneApproval,checks:[{...checks[0],version:2}]}][i-1]);
+  try {
+    const runId = (f.call("send",{content:"/分工 @Lead 写通知",mode:"team",teamCallLimit:4}).run as Data).id;
+    await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+    const {version,controlEpoch:epoch} = f.state();
+    f.call("reviewControl",{runId,version,epoch,action:"teamReturn",tasks:[1],detail:"请增加日期"});
+    expect(f.state()).toMatchObject({state:"paused",teamCalls:{used:4,limit:4,exhausted:true}});
+    expect(f.claims).toHaveLength(1);
+    f.call("resume",{runId,teamCallLimit:7});
+    await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+    expect(f.state().version).not.toBe(version);
+    f.call("stop",{runId});
+    expect(f.state().state).toBe("stopped");
+    expect(f.messages().at(-1)?.content).toContain("已结束团队任务");
+    expect(()=>f.call("accept",{runId,version:f.state().version})).toThrow();
+  } finally { f.close(); }
+});
+
+it("verifies unchanged dependent files on actual disk and refuses to return a changed delivery", {timeout:20000}, async () => {
+  const workspace = mkdtempSync(join(tmpdir(),"relay-return-file-"));
+  const path = join(workspace,"guide.md");
+  const reason = "新版仅日期改变，指南只列北区地址";
+  const f = await fixture(async i => {
+    if (i === 1) return {summary:"分工",delegations:[
+      {memberId:"Research",task:"确定日期和地点"},{memberId:"Design",task:"写地点指南",files:["guide.md"],dependsOn:[1]},
+    ]};
+    if (i === 2 || i === 5) return {result:i === 2 ? "周一在北区" : "周二在北区"};
+    if (i === 3) { writeFileSync(path,"活动在北区"); return {result:"写入地点指南"}; }
+    if (i === 6) return {result:"地点仍准确",unchangedReason:reason};
+    return {...approve,checks:checks.map(c=>({...c,version:i === 4 ? 1 : 2}))};
+  },workspace);
+  try {
+    const runId = (f.send("/分工 @Lead 写入 guide.md").run as Data).id;
+    await expect.poll(()=>f.state().state,{timeout:10000}).toBe("awaiting_accept");
+    const back = () => f.call("reviewControl",{runId,version:f.state().version,epoch:f.state().controlEpoch,
+      action:"teamReturn",tasks:[1],detail:"改为周二"});
+    back();
+    await expect.poll(()=>f.state().state,{timeout:10000}).toBe("awaiting_accept");
+    expect(f.requests[5]).toContain("周二在北区");
+    expect(f.requests[5]).toContain("unchangedReason");
+    expect(f.requests[6]).toContain(reason);
+    expect(f.requests[6]).toContain("活动在北区");
+    writeFileSync(path,"外部更改");
+    expect(back).toThrow("变化");
+    expect(f.state().state).toBe("awaiting_accept");
+    expect(()=>f.call("accept",{runId,version:f.state().version})).toThrow("变化");
+  } finally { f.close(); rmSync(workspace,{recursive:true,force:true}); }
+});
+
 it("layers current global and group rules only into the specialist's own steps", async () => {
   const f = await fixture(async index => [
     {description:"Event editor"}, oneTask, acceptClaim, {result:"Final copy"}, oneApproval,

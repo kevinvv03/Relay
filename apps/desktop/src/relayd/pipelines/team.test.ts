@@ -219,7 +219,7 @@ describe("independent claims and bounded reassignment", () => {
     expect(apply(s, claim)).toContain("已认领任务 1");
     s = JSON.parse(JSON.stringify(s));
     expect(next(s)).toMatchObject({kind:"team_delegate", memberId:reviewer.id});
-    expect(() => apply(s, decline)).toThrow("未完成");
+    expect(() => apply(s, {...decline, result:"partial"})).toThrow();
     expect(next(s).kind).toBe("team_delegate");
     expect(apply(s, {result:"new submission"})).toContain("已完成任务 1");
     expect(s.round).toBe(1);
@@ -256,6 +256,33 @@ describe("independent claims and bounded reassignment", () => {
     expect(s.approved).toBeUndefined();
     apply(s,{...approval,checks:[{...checks[0],version:2},checks[1]]});
     expect(s.approved?.content).toContain("Verified");
+  });
+
+  it("reassigns only explicit refusals on text-only work and preserves all exhausted candidates", () => {
+    const s = startTeam(false);
+    apply(s,single);
+    apply(s,claim);
+    const original = next(s);
+    for (const invalid of [{claimed:false},{claimed:"false",reason:"no"},{...decline,result:"partial"}]) {
+      expect(() => apply(s,invalid)).toThrow();
+      expect(next(s)).toEqual(original);
+    }
+    expect(apply(s,decline)).toContain("认领后无法完成");
+    expect(next(s).kind).toBe("team_reassign");
+    expect(next(s).prompt).toContain(decline.reason);
+    expect(() => apply(s,{...replacement,memberId:dev.id})).toThrow("候选成员");
+    apply(s,replacement);
+    apply(s,claim);
+    expect(() => apply(s,{result:"late"},original)).toThrow();
+    apply(s,decline);
+    expect(() => next(s)).toThrow("无符合条件的替补");
+    for (const job of [{tools:["read"]},{files:["draft.md"]}]) {
+      const file = startTeam(false);
+      apply(file,{...single,delegations:[{...single.delegations[0],...job}]});
+      apply(file,claim);
+      expect(() => apply(file,decline)).toThrow("未完成");
+      expect(next(file).kind).toBe("team_delegate");
+    }
   });
 
   it("renews the original owner's claim on revision and preserves all past refusals", () => {

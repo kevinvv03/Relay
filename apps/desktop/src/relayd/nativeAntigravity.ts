@@ -498,7 +498,7 @@ export async function runAntigravityDesktopTurn(opts: Turn) {
     return {
       // The host is done, so releasing the writer is safe. A clipped
       // answer is display evidence only and must never satisfy a handoff.
-      ok: !truncated,
+      ok: !truncated, truncated,
       reply,
       error: truncated ? "Antigravity 仅返回了部分答复，内容已截断。请在原应用核对完整答复，本轮未继续交接。" : "",
       conversationId: sid,

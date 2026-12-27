@@ -33,6 +33,7 @@ function versionOf(state: TeamWork, task: number): TeamVersion {
   const digest = createHash("sha256").update(JSON.stringify([
     task, version, job.memberId, job.task, job.files, job.tools, job.dependsOn ?? [],
     draft.feedback, draft.pages, draft.result, draft.files, draft.inputs ?? [],
+    ...(draft.unchangedReason ? [draft.unchangedReason] : []),
   ])).digest("hex");
   return {task, version, digest};
 }
@@ -73,6 +74,8 @@ export function submissionPayload(state: TeamWork, inputs: TeamVersion[], files:
     return {
       task, version, owner:job.memberName, assignment:job.task, feedback:review && draft.feedback || undefined,
       dependsOn:review ? draft.inputs?.map(({task,version}) => ({task,version})) : undefined,
+      unchanged:review && draft.unchangedReason ? {reason:draft.unchangedReason,
+        original: draft.files.map(({path,digest}) => ({path,digest}))} : undefined,
       pages:draft.pages, result:draft.result, files:draft.files.map(file => {
         const actual = files.find(f => f.path === file.path);
         if (!actual || createHash("sha256").update(actual.content).digest("hex") !== file.digest)
@@ -99,6 +102,7 @@ export function revisionQueue(state: TeamWork, revisions: {task:number; detail:s
     const upstream = job.dependsOn?.filter(id => stale.has(id)) ?? [];
     const refresh = upstream.length ? "任务 " + upstream.join("、") + " 返修，请依据最新成果重新交付本项。" : "";
     const feedback = [reasons.get(task), refresh].filter(Boolean).join(" ");
-    return [{task, feedback, phase:"claim", refreshInputs:Boolean(refresh), declines:state.drafts[task].declines}];
+    return [{task, feedback, phase:"claim", refreshInputs:Boolean(refresh), declines:state.drafts[task].declines,
+      allowUnchanged:upstream.length > 0 && !reasons.has(task) && job.files.length > 0}];
   });
 }

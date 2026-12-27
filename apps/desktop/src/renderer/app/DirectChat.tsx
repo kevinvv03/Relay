@@ -88,7 +88,9 @@ export function DirectChat({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const nearBottomRef = useRef(true);
 
+  const canAttachImage = ["codex_desktop","openai_compat"].includes(thread.agentKind);
   const addImageFiles = async (files: File[]) => {
+    if (!canAttachImage) { onNotify("该连接仅支持文本私聊"); return; }
     for (const file of files) {
       if (images.length >= 4) {
         onNotify("单条消息最多附加 4 张图片");
@@ -499,7 +501,7 @@ export function DirectChat({
                 ref={textareaRef}
                 rows={2}
                 aria-label="私聊消息"
-                placeholder={`发送消息给 ${thread.agentName || "AI"}，支持粘贴或拖入图片…`}
+                placeholder={`发送消息给 ${thread.agentName || "AI"}${canAttachImage ? "，支持粘贴或拖入图片" : ""}…`}
                 value={input}
                 onPaste={(e) => {
                   const pasted = extractImageFilesFromClipboard(e.clipboardData);
@@ -538,7 +540,7 @@ export function DirectChat({
                     type="button"
                     className="composer-tool-btn"
                     title="附加图片（支持粘贴或拖拽，≤ 5 MB）"
-                    aria-label="附加图片"
+                    aria-label="附加图片" disabled={!canAttachImage}
                     onClick={() => imageInputRef.current?.click()}
                   >
                     <ImagePlus size={17} />

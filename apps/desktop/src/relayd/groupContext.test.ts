@@ -548,9 +548,11 @@ it("bounds shared excerpts by round without allowing a partial cohort or a withd
   f.memory({action:"sharing",scope,enabled:true});
   const huge = "ab🔐汉字".repeat(2500);
   f.replies.push("first"+huge+"last","second"+huge+"end");
-  const shared = await f.send("@Lead @Research fact");
+  const constraint = "必须保留 config.local.json 的 v1.2 字段。";
+  const shared = await f.send("@Lead @Research "+"a".repeat(900)+"。"+constraint+"b".repeat(900));
   await f.send("@Research @Lead another");
   const compact = materials(f.calls.at(-2)?.prompt ?? '');
+  expect(compact.较早对话摘录[0].限制原文摘录).toEqual([constraint]);
   expect(compact.较早对话摘录[0].replies).toMatchObject([
     {member:"Lead",text:expect.stringMatching(/^first.*last$/u)},
     {member:"Research",text:expect.stringMatching(/^second.*end$/u)},
@@ -641,4 +643,29 @@ it("keeps constraints across cosmetic saves but rotates scope on a real role cha
   const members = unchanged.members as Data[];
   updateGroup(f.dir,{...unchanged,members:[{...members[0],role:"architect"},...members.slice(1)]});
   expect(f.memory().decisions).toEqual([]);
+});
+
+it("sends only confirmed constraints across modes without expanding the invited roster",async()=>{
+  const f = await fixture();
+  const {scope} = f.memory();
+  const saved = f.memory({action:"pin",scope,text:"必须保留 @Lead 的原始要求"});
+  f.memory({action:"add",scope,text:"other-background"});
+  const pinIds = [(saved.decisions as Data[])[0].id];
+  const args = {mode:"team",content:"/讨论 @Design @Research 下一步",pinIds,_desktop:true};
+  expect(()=>f.call("send",{...args,_remoteWrite:true})).toThrow("不支持");
+  expect(()=>f.call("send",{...args,pinIds:["invalid"]})).toThrow("重新选择");
+  await f.send(args.content,args);
+  expect(f.calls).toHaveLength(2);
+  for(const request of f.calls) {
+    expect(request.prompt).toContain("必须保留 @Lead");
+    expect(request.prompt).not.toContain("other-background");
+  }
+});
+
+it("continues independent read-only invitations and marks the turn as incomplete",async()=>{
+  const f = await fixture();
+  f.replies.push(new Error("unavailable"),"second opinion");
+  await f.send("@Research @Design 只读讨论",{},"failed");
+  expect(f.calls).toHaveLength(2);
+  expect(f.messages()).toMatchObject([{status:"failed"},{status:"succeeded",content:"second opinion"}]);
 });

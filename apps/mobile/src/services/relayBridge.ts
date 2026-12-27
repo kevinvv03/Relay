@@ -1,6 +1,6 @@
 import type {
   PairedHostConfig,
-  RemoteConversations,
+  RemoteConversations, RemoteGroupSummary, RemoteReviewScope,
   RemoteDirectMessage,
   RemoteMessage,
   RemoteMode,
@@ -148,13 +148,13 @@ export async function fetchDirectHistory(
 export async function fetchRemoteChatState(
   host: PairedHostConfig,
   groupId: string,
-  page: {before?:number;after?:number;refresh?:string[];historyRevision?:number} = {},
-): Promise<{ messages: RemoteMessage[]; activeRun: RemoteRun | null; hasOlder:boolean;allowRemoteWrite:boolean;historyRevision?:number }> {
+  page: {before?:number;after?:number;refresh?:string[];historyRevision?:number;receiptId?:string} = {},
+): Promise<{ scopeRevision?:number; members?: RemoteGroupSummary["members"]; receipt?:boolean; messages: RemoteMessage[]; activeRun: RemoteRun | null; hasOlder:boolean;allowRemoteWrite:boolean;historyRevision?:number }> {
   return callRemoteRpc(host, "chat.state", { groupId, limit: 60, ...page });
 }
 
 export async function remoteReviewScope(host:PairedHostConfig, groupId:string) {
-  return callRemoteRpc<{digest:string;size:number}>(host,"chat.preview",{groupId});
+  return callRemoteRpc<RemoteReviewScope>(host,"chat.preview",{groupId,choices:true});
 }
 
 export async function sendRemoteGroupMessage(
@@ -163,9 +163,12 @@ export async function sendRemoteGroupMessage(
   content: string,
   mode: RemoteMode,
   commandId: string,
+  mentionIds: string[],
+  expectedScope?:number,
   version?: string,
-): Promise<unknown> {
-  return callRemoteRpc(host, "chat.send", { groupId, content, mode, commandId, version });
+  sections?:number[],
+): Promise<{run:{id:string;state:string}|null}> {
+  return callRemoteRpc(host, "chat.send", { groupId, content, mode, commandId, mentionIds, expectedScope, version, sections });
 }
 
 export async function controlRemoteRun(
