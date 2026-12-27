@@ -15,12 +15,12 @@ import {
 import { DEFAULT_USER_PROFILE, type UserProfile } from "./userProfile";
 
 function conversationHint(member: GroupMember, project: string) {
-  if (member.agentKind === "openai_compat") return "由 Relay 提供上下文，可在「群记忆」中管理。";
+  if (member.agentKind === "openai_compat") return "由 Relay 接续对话";
   if (member.agentKind === "antigravity_desktop" && member.roleAccessMode === "read_only")
-    return project ? "Antigravity 无法保证项目只读，请换用支持只读的连接。" :
-      "无项目的只读对话每轮新开会话，历史由 Relay 按授权提供。";
+    return project ? "请换用支持项目只读的连接。" :
+      "每轮新开会话，由 Relay 提供历史";
   if (!member.agentKind) return "请先选择连接。";
-  return member.sessionId ? "已绑定。单独 @ 此成员时会尝试续用原会话。" : "尚未绑定应用会话。";
+  return member.sessionId ? "单独 @ 时优先续聊" : "暂无可续聊的会话";
 }
 
 export function GroupMemberPanel({
@@ -151,11 +151,11 @@ export function GroupMemberPanel({
                         </>
                       )}
                     </dl>
-                    {m.agentKind && m.agentKind !== "openai_compat" && <details>
+                    {m.sessionId && m.agentKind && m.agentKind !== "openai_compat" &&
+                      !(m.agentKind === "antigravity_desktop" && m.roleAccessMode === "read_only") && <details>
                       <summary>何时另开会话？</summary>
                       <small>
-                        在桌面「对话」中，多人点名或本次跳过历史时会分开处理。团队任务、修复工作树和独立审查不沿用普通对话。
-                        可在回复旁点「查看输入」核对「续聊」标记。
+                        多人点名、跳过历史、团队分工和审查会另开会话。可在「查看输入」中确认是否续聊。
                       </small>
                     </details>}
                     {m.agentKind === "claude_desktop" && m.sessionId && (

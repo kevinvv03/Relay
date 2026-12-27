@@ -104,11 +104,11 @@ export function ConversationRow({item, selected, pinned, pin, busy, choose, chil
 }
 
 const instructions = {
-  archive:"从左栏收起，保留全部历史。可在「已归档」中恢复。",
+  archive:"保留聊天记录，可从「已归档」恢复。",
   restore:"会话将回到原列表。",
-  delete:"永久删除 Relay 中的会话、消息与成员绑定。不会删除项目文件或连接。",
-  clear:"清空 Relay 中的全部消息，保留会话与指令。原生会话将解除绑定。此操作无法撤销。",
-  instructions:"仅影响此私聊之后的回复，保留全部历史。若已绑定原生会话，下次发送时将新建会话。",
+  delete:"永久删除这段聊天和全部消息，不影响项目文件。",
+  clear:"永久清空消息，保留会话指令。下次将重新开始对话。",
+  instructions:"仅对之后的私聊生效。原记录保留，下次可能会新开对话。",
 };
 
 export function ConversationDialog({selection,close,changed}: {
@@ -185,17 +185,15 @@ export function ConversationDialog({selection,close,changed}: {
             disabled={saving} onChange={e=>setSync(e.target.checked)} />
             同时在 Codex {verb}关联会话（{preview.eligible.length}）
           </label>
-          <small>{preview.eligible.join("、")}。执行前会核对项目和会话状态。
-            {action === "archive" && "同步归档也会尝试归档子会话。"}
-            {action === "restore" && "不勾选时，仍在 Codex 归档的会话会解除绑定。"}
-            {action === "delete" && "同步删除会永久删除这些会话和子会话。"}</small>
+          {sync && <small>{preview.eligible.join("、")}
+            {action === "archive" && "。子会话也将尝试归档。"}
+            {action === "delete" && "。这些会话及其子会话将被永久删除。"}
+          </small>}
+          {!sync && action === "restore" && <small>仅恢复到 Relay 时，已归档的 Codex 会话将不再续聊。</small>}
         </>}
-        {preview.excluded.length > 0 && <small>
-          <strong>仅在 Relay {verb}</strong><br/>{preview.excluded.join("\n")}
-        </small>}
-        {group && <details>
-          <summary>哪些会话可以同步？</summary>
-          <p>可选范围限于 Relay 创建、仅由本群成员单独使用的 Codex 绑定会话。多人点名、团队任务、修复工作树和独立审查使用的临时会话不在同步范围内。</p>
+        {preview.excluded.length > 0 && <details>
+          <summary>仅在 Relay {verb}{group && `（${preview.excluded.length} 位成员）`}</summary>
+          <small>{preview.excluded.join("\n")}</small>
         </details>}
       </div>}
       <div className="actions">

@@ -648,20 +648,20 @@ export function GroupChat({
         {pendingWriter && (
           <div className="run-banner paused" role="status">
             <div className="run-banner-meta">
-              <strong>{pendingWriter.settling ? "等待宿主停止" : "请核对写入结果"}</strong>
+              <strong>{pendingWriter.settling ? "正在停止任务" : "请核对文件改动"}</strong>
               <small title={pendingWriter.root}>{pendingWriter.antigravity
                 ? ({
-                    reply: "Antigravity 已有迟到回复，尚未采纳。请核对会话和文件。",
-                    truncated: "Antigravity 已结束，宿主记录的答复被截断。请在原应用核对答复和文件。",
-                    pending: "Antigravity 已接收本轮输入，尚未确认结束。请勿重复派发。",
-                    unknown: "暂时无法确认 Antigravity 的执行状态，目录仍受保护。",
-                    conflict: "Antigravity 会话有其他输入，请先核对实际写入。",
+                    reply: "Antigravity 已回复，请到应用中核对。",
+                    truncated: "答复不完整，请到 Antigravity 查看。",
+                    pending: "Antigravity 可能仍在执行，请勿重发。",
+                    unknown: "无法确认 Antigravity 是否已停止，已暂停写入。",
+                    conflict: "Antigravity 中有新消息，请核对后再继续。",
                   })[pendingWriter.antigravity]
                 : "已暂时限制此目录的写入"}</small>
             </div>
             {!pendingWriter.settling && (
               <button className="run-btn" onClick={async () => {
-                if (!window.confirm(`请确认宿主已停止写入，并已核对目录中的改动。\n${pendingWriter.root}\n\n确认解除写入限制？`)) return;
+                if (!window.confirm(`请确认 Agent 已停止写入，并已核对以下目录的改动。\n${pendingWriter.root}\n\n确认解除写入限制？`)) return;
                 try {
                   await window.relay.chatReconcile(group.id, pendingWriter.runId);
                   await refresh();
@@ -670,7 +670,7 @@ export function GroupChat({
             )}
           </div>
         )}
-        {activeRun &&
+        {activeRun && !(activeRun.state === "failed" && pendingWriter?.runId === activeRun.id) &&
           ["running", "paused", "awaiting_accept", "failed"].includes(
             activeRun.state,
           ) && (
@@ -699,8 +699,9 @@ export function GroupChat({
                 )}
               </div>
               {activeRun.state === "failed" && <details className="run-failure">
-                <summary>{failure?.error || failure?.content || "执行未完成"} · 查看记录</summary>
-                <p>{failure?.content} 请核对连接、项目改动和错误信息后重新提交。</p>
+                <summary>查看失败原因</summary>
+                <p>{failure?.error || failure?.content || "请核对连接和项目改动。"}</p>
+                {failure?.error && failure.content && failure.error !== failure.content && <p>{failure.content}</p>}
               </details>}
               <div className="run-banner-actions">
                 {activeRun.state === "running" && (

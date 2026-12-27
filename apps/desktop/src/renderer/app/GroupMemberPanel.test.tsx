@@ -20,15 +20,16 @@ function details(overrides: Partial<GroupMember>, workspacePath = "") {
 
 it("distinguishes an ordinary binding from isolated turns without displaying the session ID", () => {
   const connected = details({sessionId:"private-session"}, "/project");
-  expect(connected).toContain("单独 @ 此成员时会尝试续用原会话");
-  expect(connected).toContain("修复工作树和独立审查不沿用普通对话");
+  expect(connected).toContain("单独 @ 时优先续聊");
+  expect(connected).toContain("团队分工和审查会另开会话");
   expect(connected).not.toContain("private-session");
-  expect(details({})).toContain("尚未绑定应用会话");
+  expect(details({})).toContain("暂无可续聊的会话");
 });
 
 it("does not promise native resumption for read-only Antigravity or API history", () => {
   const reader = {roleAccessMode:"read_only" as const, sessionId:"older-binding"};
-  expect(details(reader)).toContain("无项目的只读对话每轮新开会话");
-  expect(details(reader, "/project")).toContain("无法保证项目只读");
-  expect(details({agentKind:"openai_compat"})).toContain("由 Relay 提供上下文");
+  expect(details(reader)).not.toContain("何时另开会话");
+  expect(details(reader)).toContain("每轮新开会话");
+  expect(details(reader, "/project")).toContain("请换用支持项目只读的连接");
+  expect(details({agentKind:"openai_compat"})).toContain("由 Relay 接续对话");
 });

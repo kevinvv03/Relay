@@ -34,7 +34,7 @@ it("shows ordered, complete, inert input text with explicit capture limits", () 
   expect(html).not.toMatch(/<img|<a /);
   expect(html).toContain("&lt;img src=x&gt;");
   expect(html).toContain(input.messages[4].content);
-  for (const text of ["Antigravity", "test-model", "续聊", "已脱敏", "不含宿主", "图片 2 张", "[REDACTED]"]) {
+  for (const text of ["Antigravity", "test-model", "续聊", "已脱敏", "不含应用自行添加的历史", "分享前请检查敏感信息", "图片 2 张", "[REDACTED]"]) {
     expect(html).toContain(text);
   }
   expect(inputText(input)).toEqual([
