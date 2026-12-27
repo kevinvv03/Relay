@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { inspectZcodeDesktop, runZcodeTurn } from "./nativeZcode.js";
 
 const dirs: string[] = [];
@@ -118,10 +118,14 @@ it("validates fragmented snapshots and deltas even without a stream callback", a
 });
 
 it("restores only the supplied session and reasserts writer file tools", async () => {
-  const opts = { ...fixture("resume"), readOnly: false, noTools: false };
+  const onInput = vi.fn();
+  const opts = { ...fixture("resume"), readOnly: false, noTools: false, onInput };
   expect((await runZcodeTurn({ ...opts, sessionId: "other" })).ok).toBe(false);
-  expect((await runZcodeTurn({ ...fixture("wrong"), sessionId: "sess_fixture" })).ok).toBe(false);
+  expect((await runZcodeTurn({ ...fixture("wrong"), sessionId: "sess_fixture", onInput })).ok).toBe(false);
+  expect(onInput).not.toHaveBeenCalled();
   expect(await runZcodeTurn({ ...opts, sessionId: "sess_fixture" })).toMatchObject({ ok: true, reply: "AB" });
+  expect(onInput.mock.calls).toEqual([[{resumed:true, model:"example",
+    messages:[{role:"user",content:"role\n\n--arg"}]}]]);
 });
 
 it("keeps the writer reserved after an interrupted desktop command", async () => {

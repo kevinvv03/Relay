@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { crc32 } from "node:zlib";
 import { randomUUID } from "node:crypto";
 import type { AgentRunResult } from "./adapters/types.js";
+import type { InputRecorder } from "./agentInput.js";
 
 export const ZCODE_DESKTOP_MODEL_HINT =
   "ZCode 桌面引擎未提供可用模型。桌面登录不一定授权外部调用，请在 ZCode「设置 → 模型设置」配置可用服务商并选择默认模型";
@@ -76,6 +77,7 @@ interface Options {
   maxMs: number;
   onSpawn?: (proc: ChildProcess | undefined) => void;
   onDelta?: (text: string) => void;
+  onInput?: InputRecorder;
 }
 
 // https://github.com/zai-org/ZCode/blob/main/docs/zcode-protocol.md
@@ -190,6 +192,10 @@ export function runZcodeAppServer(opts: Options): Promise<AgentRunResult> {
         if (routing.mode && routing.mode !== "startNow")
           return finish("ZCode 会话还有待处理的任务，请等任务结束后再试");
         sequence = frame.toSeq;
+        opts.onInput?.({
+          model: String(modelSelection.modelId), resumed: Boolean(opts.sessionId),
+          messages: [{role:"user", content:text}],
+        });
         dispatched = true;
         return send({ id: 3, method: "v4/command", params: {
           clientId, commandId, issuedAt: Date.now(), sessionId, type: "sendText",

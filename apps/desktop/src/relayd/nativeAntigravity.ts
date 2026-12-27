@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import type { InputRecorder } from "./agentInput.js";
 import { automatic, beginAutomatic, ensureProject, waitForPrivate } from "./antigravityAuto.js";
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -338,6 +339,7 @@ type Turn = {
   desktopProject?: string;
   beforeSend?: (sid: string, offset: number, digest: string) => void;
   onConversationCreated?: (sid: string) => void;
+  onInput?: InputRecorder;
   onDelta?: (text: string) => void;
   idleTimeoutMs?: number;
   maxTimeoutMs?: number;
@@ -453,6 +455,7 @@ async function waitForReply(
 
 export async function runAntigravityDesktopTurn(opts: Turn) {
   let sid = opts.conversationId.trim().toLowerCase();
+  const resumed = Boolean(sid);
   let attempted = false;
   try {
     opts.signal.throwIfAborted();
@@ -481,6 +484,7 @@ export async function runAntigravityDesktopTurn(opts: Turn) {
       opts.beforeSend?.(sid, start, hash(opts.prompt));
       if (!opts.conversationId) opts.onConversationCreated?.(sid);
       clearCancelMarker(opts.dataDir, sid);
+      opts.onInput?.({resumed, messages:[{role:"user",content:opts.prompt}]});
       attempted = true;
     });
     const reply = await waitForReply(opts, sid, start, opts.prompt);

@@ -3,6 +3,7 @@ import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { AgentRunResult } from "./adapters/types.js";
+import type { InputRecorder } from "./agentInput.js";
 import type { Data } from "./db.js";
 import { findBinary, readPlistVersion } from "./nativeCodex.js";
 import { runAcpSession } from "./transports/acp.js";
@@ -236,6 +237,7 @@ export async function runDeepseekTurn(opts: {
   timeoutMs?: number;
   onSpawn?: (proc: ChildProcess | undefined) => void;
   onDelta?: (text: string) => void;
+  onInput?: InputRecorder;
 }): Promise<AgentRunResult> {
   if (opts.signal.aborted) {
     return Promise.resolve({ ok: false, reply: "", error: "任务已取消" });
@@ -268,7 +270,7 @@ export async function runDeepseekTurn(opts: {
     const result = await runAcpSession({
       command: bin, args: ["--profile", "acp"], cwd,
       prompt: combinedPrompt, sessionId: safeSession, signal: opts.signal,
-      onSpawn: opts.onSpawn, onDelta: opts.onDelta,
+      onSpawn: opts.onSpawn, onDelta: opts.onDelta, onInput: opts.onInput,
       idleTimeoutMs: opts.idleTimeoutMs, maxTimeoutMs: opts.maxTimeoutMs, timeoutMs: opts.timeoutMs,
       // The host enforces its sandbox. No role may auto-approve escalation.
       readOnly: true,
@@ -288,6 +290,7 @@ export async function runDeepseekTurn(opts: {
     sessionId: safeSession || undefined,
     useStdin: true,
   });
+  opts.onInput?.({resumed:Boolean(safeSession), messages:[{role:"user",content:combinedPrompt}]});
 
   const idleMs = opts.idleTimeoutMs ?? opts.timeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const maxMs = opts.maxTimeoutMs ?? Math.max(idleMs, DEFAULT_MAX_TIMEOUT_MS);

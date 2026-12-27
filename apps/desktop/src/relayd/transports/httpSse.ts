@@ -1,4 +1,5 @@
 import { assertSafeHttpUrl } from "../net/safeFetch.js";
+import type { InputRecorder } from "../agentInput.js";
 import {
   buildAnthropicMessagesUrl,
   buildChatCompletionsUrl,
@@ -25,6 +26,7 @@ export interface HttpSseChatOptions {
   maxTokens?: number;
   signal: AbortSignal;
   onDelta?: (fullText: string, fullReasoning?: string) => void;
+  onInput?: InputRecorder;
   idleTimeoutMs?: number;
   maxRetries?: number;
 }
@@ -105,9 +107,29 @@ async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
 
 const DATA_IMAGE_PARTS_RE = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i;
 
-function serializeOpenAiMessages(
-  messages: ChatTurnMessage[],
-): Array<{ role: string; content: unknown }> {
+type WireMessage = {
+  role: ChatTurnMessage["role"];
+  content: string | Array<Record<string, unknown>>;
+};
+
+// Both protocols may discard attachments. Project only the parts actually
+// serialized, without passing the request or image data to the recorder.
+function inputMessages(messages: WireMessage[], system?: string) {
+  const result: Parameters<InputRecorder>[0]["messages"] = [];
+  if (system) result.push({role:"system",content:system});
+  for (const {role,content} of messages) {
+    if (typeof content === "string") {
+      result.push({role,content});
+    } else {
+      const text = content.find(part=>part.type==="text")?.text;
+      const imageCount = content.filter(part=>part.type==="image" || part.type==="image_url").length;
+      result.push({role,content:typeof text === "string" ? text : "",imageCount});
+    }
+  }
+  return result;
+}
+
+function serializeOpenAiMessages(messages: ChatTurnMessage[]): WireMessage[] {
   return messages.map((m) => {
     const imgs = (m.images ?? []).filter((u) => DATA_IMAGE_PARTS_RE.test(u));
     if (m.role !== "user" || imgs.length === 0) {
@@ -122,9 +144,7 @@ function serializeOpenAiMessages(
   });
 }
 
-function serializeAnthropicMessages(
-  messages: ChatTurnMessage[],
-): Array<{ role: string; content: unknown }> {
+function serializeAnthropicMessages(messages: ChatTurnMessage[]): WireMessage[] {
   return messages
     .filter((m) => m.role !== "system")
     .map((m) => {
@@ -220,10 +240,11 @@ export async function callOpenAiCompatibleStream(
       }, idleTimeoutMs);
     };
     try {
+      const serialized = serializeOpenAiMessages(messages);
       const payload: Record<string, unknown> = {
         model: opts.model,
         stream: Boolean(opts.onDelta),
-        messages: serializeOpenAiMessages(messages),
+        messages: serialized,
       };
       if (typeof opts.temperature === "number") {
         payload.temperature = opts.temperature;
@@ -234,6 +255,7 @@ export async function callOpenAiCompatibleStream(
         payload.max_tokens = opts.maxTokens;
       }
 
+      if (attempt === 0) opts.onInput?.({model:opts.model, messages:inputMessages(serialized)});
       const res = await fetch(url, {
         method: "POST",
         headers,
@@ -468,6 +490,7 @@ export async function callAnthropicMessagesStream(
         payload.temperature = opts.temperature;
       }
 
+      if (attempt === 0) opts.onInput?.({model:opts.model, messages:inputMessages(chatMessages,systemText)});
       const res = await fetch(url, {
         method: "POST",
         headers,

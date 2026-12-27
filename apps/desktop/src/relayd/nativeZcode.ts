@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { runZcodeAppServer, ZCODE_DESKTOP_MODEL_HINT } from "./zcodeAppServer.js";
 import type { AgentRunResult } from "./adapters/types.js";
+import type { InputRecorder } from "./agentInput.js";
 import type { Data } from "./db.js";
 import { findBinary, readPlistVersion } from "./nativeCodex.js";
 
@@ -239,6 +240,7 @@ export function runZcodeTurn(opts: {
   timeoutMs?: number;
   onSpawn?: (proc: ChildProcess | undefined) => void;
   onDelta?: (text: string) => void;
+  onInput?: InputRecorder;
 }): Promise<AgentRunResult> {
   if (opts.signal.aborted) {
     return Promise.resolve({ ok: false, reply: "", error: "任务已取消" });
@@ -286,6 +288,8 @@ export function runZcodeTurn(opts: {
       sessionId: safeSession || undefined,
     }),
   ];
+  // -p includes the protective space for flag-like prompts.
+  opts.onInput?.({resumed:Boolean(safeSession), messages:[{role:"user",content:args[args.indexOf("-p")+1]}]});
 
   const idleMs = opts.idleTimeoutMs ?? opts.timeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const maxMs = opts.maxTimeoutMs ?? Math.max(idleMs, DEFAULT_MAX_TIMEOUT_MS);

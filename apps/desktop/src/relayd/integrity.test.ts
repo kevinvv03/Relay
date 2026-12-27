@@ -64,7 +64,9 @@ function transport() {
 it("binds early events to the requested turn and carries explicit resume settings", async () => {
   const dir = setup(),
     calls = transport();
+  const onInput = vi.fn();
   const res = await runCodexDesktopTurn({
+    onInput,
     socketPath: "local",
     workspacePath: dir,
     prompt: "input",
@@ -77,11 +79,29 @@ it("binds early events to the requested turn and carries explicit resume setting
   });
   expect(res.reply).toBe("current");
   expect(calls.find(c=>c.method==="turn/start")?.params.outputSchema).toEqual({type:"object"});
+  expect(calls[0].params).not.toHaveProperty("developerInstructions");
+  expect(onInput.mock.calls).toEqual([[{resumed:true,messages:[
+    {role:"user",content:"input"},{role:"schema",content:'{"type":"object"}'},
+  ]}]]);
   expect(calls[0].params).toMatchObject({
     cwd: dir,
     sandbox: "read-only",
     threadId: "thread",
   });
+});
+it.each([true,false])("records the exact Codex instructions and image count for ephemeral=%s", async ephemeral => {
+  const workspacePath = setup(), calls = transport(), onInput = vi.fn();
+  const res = await runCodexDesktopTurn({
+    socketPath:"local", workspacePath, readOnly:true, threadId:"thread", threadTitle:"private title",
+    signal:new AbortController().signal, model:"example", onInput,
+    ephemeral, systemPrompt:" first\nrole ", prompt:"check\nthis", images:["data:image/png;base64,AA=="],
+  });
+  expect(res.ok).toBe(true);
+  expect(calls[0].method).toBe(ephemeral ? "thread/start" : "thread/resume");
+  expect(onInput.mock.calls).toEqual([[{model:"example", resumed:!ephemeral, messages:[
+    {role:"developer", content:calls[0].params.developerInstructions},
+    {role:"user", content:"check\nthis", imageCount:1},
+  ]}]]);
 });
 it("resumes one direct conversation with model and image, then drops binding on clear", async () => {
   const dir = setup(),
@@ -203,6 +223,44 @@ it.each(["openai_chat", "anthropic_messages"] as const)(
       expect(r.reply).toBe("piece");
       expect(r.ok).toBe(reason === "stop");
     }
+  },
+);
+
+it.each(["openai_chat","anthropic_messages"] as const)(
+  "records the serialized %s role order and filtered image counts once across retries",
+  async protocol => {
+    const open = protocol === "openai_chat";
+    const onInput = vi.fn();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response("",{status:503}))
+      .mockResolvedValueOnce(Response.json(open ?
+        {choices:[{message:{content:"done",reasoning_content:"not input"}}]} :
+        {content:[{type:"thinking",thinking:"not input"},{type:"text",text:"done"}]}));
+    vi.stubGlobal("fetch",fetch);
+    const image = "data:image/png;base64,AA==";
+    const result = await callOpenAiCompatibleStream({
+      protocol, endpoint:"http://localhost:12345", apiKey:"fixture-credential", model:"fixture-model",
+      prompt:"ignored", systemPrompt:"unused", images:[image], onInput, signal:new AbortController().signal,
+      messages:[
+        {role:"system",content:"  first",images:[image]},
+        {role:"user",content:"  earlier ",images:[image,"not an image",image]},
+        {role:"assistant",content:"answer",images:[image]},
+        {role:"system",content:"second  "},
+        {role:"user",content:"",images:[image]},
+      ],
+    });
+    expect(result.ok).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const payload = JSON.parse(fetch.mock.calls[0][1].body);
+    expect(payload.messages.map((m:Data)=>m.role)).toEqual(open ?
+      ["system","user","assistant","system","user"] : ["user","assistant","user"]);
+    expect(onInput.mock.calls).toEqual([[{model:"fixture-model",messages:[
+      {role:"system",content:open ? "  first" : "first\n\nsecond"},
+      {role:"user",content:"  earlier ",imageCount:2},
+      {role:"assistant",content:"answer"},
+      ...(open ? [{role:"system",content:"second  "}] : []),
+      {role:"user",content:"",imageCount:1},
+    ]}]]);
   },
 );
 

@@ -1,3 +1,4 @@
+import { AgentInputButton } from "./AgentInputButton";
 import { flushSync } from "react-dom";
 import { memberLabel } from "./memberLabel";
 import { retainedScope, ScopeList } from "./ScopeList";
@@ -968,8 +969,8 @@ export function GroupChat({
                         )}
 
                         <div className="agent-msg-col">
-                          {!collapsed && (
-                            <div className="msg-head agent">
+                          <div className="msg-head agent">
+                            {!collapsed && <>
                               <span className="msg-name" title={member ? memberLabel(member, isRunningMsg) : undefined}>{displayName}</span>
                               {roleLabel && roleLabel !== displayName && (
                                 <span className="msg-role">{roleLabel}</span>
@@ -977,16 +978,11 @@ export function GroupChat({
                               <span className="msg-time">
                                 {formatTime(msg.createdAt)}
                               </span>
-                              {msg.status === "failed" && (
-                                <span className="msg-status-tag error">
-                                  失败
-                                </span>
-                              )}
-                              {msg.status === "cancelled" && (
-                                <span className="msg-status-tag">已停止</span>
-                              )}
-                            </div>
-                          )}
+                            </>}
+                            {msg.status === "failed" && <span className="msg-status-tag error">失败</span>}
+                            {msg.status === "cancelled" && <span className="msg-status-tag">已停止</span>}
+                            <AgentInputButton kind="group" ownerId={group.id} messageId={msg.id} />
+                          </div>
 
                           {quote && (
                             <QuoteMessage

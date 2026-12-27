@@ -1,3 +1,4 @@
+import type { InputRecorder } from "../agentInput.js";
 import { RELAY_VERSION } from "../version.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { JsonRpcStreamClient } from "./jsonrpc.js";
@@ -33,6 +34,7 @@ export interface AcpSessionOptions {
   sessionId?: string;
   readOnly?: boolean;
   signal: AbortSignal;
+  onInput?: InputRecorder;
   onDelta?: (text: string) => void;
   onSpawn?: (proc: ChildProcess | undefined) => void;
   idleTimeoutMs?: number;
@@ -450,12 +452,15 @@ export async function runAcpSession(
 
       if (opts.profile && (init as {protocolVersion?:unknown})?.protocolVersion !== 1)
         throw new Error("Unsupported ACP version");
+      let model: string | undefined;
+      let resumed = false;
       if (opts.profile && opts.sessionId) {
         if (!capabilities.resumeSession || !opts.profile.sessionId.test(opts.sessionId))
           throw new Error("Cannot resume ACP session");
         await rpc.request("session/resume", {
           sessionId: opts.sessionId, cwd: opts.cwd || process.cwd(), mcpServers: [],
         }, 15_000);
+        resumed = true;
       } else if (opts.sessionId && capabilities.loadSession) {
         await rpc.request(
           "session/load",
@@ -467,6 +472,7 @@ export async function runAcpSession(
           15_000,
         );
         activeSessionId = opts.sessionId;
+        resumed = true;
       } else {
         const created = (await rpc.request(
           "session/new",
@@ -487,6 +493,7 @@ export async function runAcpSession(
             if (!Array.isArray(selected?.configOptions) ||
                 !selected.configOptions.some(option => option?.id === "model" && option.currentValue === value))
               throw new Error("Model selection was not confirmed");
+            model = value;
           }
         }
       }
@@ -504,6 +511,7 @@ export async function runAcpSession(
       }
 
       if (opts.signal.aborted) throw new Error("Cancelled");
+      opts.onInput?.({ model, resumed, messages: [{ role: "user", content: opts.prompt }] });
       prompting = true;
       const completion = await rpc.request(
         "session/prompt",

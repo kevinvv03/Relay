@@ -91,6 +91,22 @@ try {
   await button("发送消息").click();
   await button("保存 PPTX").waitFor();
   verifyTurns();
+  // Verify the exact per-message request after the same leader has handled multiple turns.
+  const agentRows = page.locator(".chat-row.agent");
+  const triggers = agentRows.getByRole("button", {name:"查看输入", exact:true});
+  assert.equal(await triggers.count(), await agentRows.count());
+  const inspector = page.getByRole("dialog", {name:"查看输入", exact:true});
+  const prompt = inspector.locator(".agent-input-part[data-role='user'] pre").last();
+  await triggers.first().click();
+  assert.match(await prompt.textContent(), /【团队规划】/);
+  await button("关闭输入").click();
+  await inspector.waitFor({state:"hidden"});
+  await triggers.last().click();
+  const review = await prompt.textContent();
+  assert.match(review, /【逐项复核】/);
+  assert.match(review, /请在 3 月 10 日前报名/);
+  await button("关闭输入").click();
+  await inspector.waitFor({state:"hidden"});
   if (process.env.RELAY_UI_SHOTS)
     await page.screenshot({path:join(process.env.RELAY_UI_SHOTS, "presentation.png")});
   await page.locator(".rp-files-list .attachment-name").filter({hasText:title + ".pptx"}).click();

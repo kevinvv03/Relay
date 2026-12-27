@@ -242,17 +242,19 @@ describe("Scoped native conversation", () => {
       args[0] === "new-conversation" ? sid : metadata([]),
     );
     await startWorker(home, project, api);
-    const created = vi.fn(),
+    const created = vi.fn(), onInput = vi.fn(),
       opts = options(home, project);
     expect(
       await runAntigravityDesktopTurn({
         ...opts,
         conversationId: "",
+        onInput,
         onConversationCreated: created,
       }),
     ).toMatchObject({ ok: false, conversationId: "" });
     expect(JSON.stringify(api.mock.calls)).not.toContain(opts.prompt);
     expect(created).not.toHaveBeenCalled();
+    expect(onInput).not.toHaveBeenCalled();
   });
   it("sends once, ignores the bootstrap and old transcript, and returns a completed reply", async () => {
     const { home, project } = fixture();
@@ -270,11 +272,12 @@ describe("Scoped native conversation", () => {
     });
     await startWorker(home, project, api);
     const opts = options(home, project),
-      created = vi.fn();
+      created = vi.fn(), onInput = vi.fn();
     expect(
       await runAntigravityDesktopTurn({
         ...opts,
         conversationId: "",
+        onInput,
         onConversationCreated: created,
       }),
     ).toMatchObject({ ok: true, reply: "current" });
@@ -285,13 +288,21 @@ describe("Scoped native conversation", () => {
     expect((await bindConversation(home, sid, project)).conversationId).toBe(
       sid,
     );
+    expect(await runAntigravityDesktopTurn({...opts,onInput,prompt:"another task"}))
+      .toMatchObject({ok:true,reply:"current"});
+    expect(onInput.mock.calls).toEqual([
+      [{resumed:false,messages:[{role:"user",content:opts.prompt}]}],
+      [{resumed:true,messages:[{role:"user",content:"another task"}]}],
+    ]);
   });
   it("rejects changes to the role binding while waiting for the host", async () => {
     const { home, project } = fixture();
     const api = vi.fn(() => metadata([pathToFileURL(project).href]));
     await startWorker(home, project, api);
+    const onInput = vi.fn();
     const result = await runAntigravityDesktopTurn({
       ...options(home, project),
+      onInput,
       beforeSend() {
         throw Error("changed");
       },
@@ -302,6 +313,7 @@ describe("Scoped native conversation", () => {
       error: "changed",
     });
     expect(api).toHaveBeenCalledTimes(1);
+    expect(onInput).not.toHaveBeenCalled();
   });
   it("does not accept a foreign input or retry an uncertain write", async () => {
     const { home, project } = fixture();

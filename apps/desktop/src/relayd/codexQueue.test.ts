@@ -30,7 +30,7 @@ function setup(change?: (method: string, answer: Data, index: number) => void) {
   });
   vi.spyOn(CodexWsClient, "connect").mockResolvedValue({rpc, close() {}} as unknown as CodexWsClient);
   const options = {threadId:"main", socketPath:"local", messageId:"request", workspace:process.cwd(),
-    text:"hello", beforeSend:vi.fn(), signal:controller.signal, timeoutMs:4000};
+    text:"hello", beforeSend:vi.fn(), onInput:vi.fn(), signal:controller.signal, timeoutMs:4000};
   return { options, calls, rpc, entry, thread, controller };
 }
 it("observes one correlated turn after a transient interrupted read without taking ownership", async () => {
@@ -40,6 +40,9 @@ it("observes one correlated turn after a transient interrupted read without taki
   });
   expect(await deliverCodexMessage(t.options)).toMatchObject({ok:true, reply:"done"});
   expect(t.options.beforeSend).toHaveBeenCalledOnce();
+  expect(t.options.onInput).toHaveBeenCalledExactlyOnceWith({
+    resumed:true, messages:[{role:"user",content:t.entry.input[0].text}],
+  });
   expect(t.calls).toEqual(["thread/read","thread/queue/list","thread/queue/add",
     "thread/read","thread/queue/list","thread/read","thread/queue/list"]);
 });
@@ -52,6 +55,7 @@ it.each(["cwd","busy","pending","replaced"])("blocks %s before dispatch", async 
   if (fault === "replaced") t.options.beforeSend.mockImplementation(() => {throw Error("changed");});
   expect(await deliverCodexMessage(t.options)).toMatchObject({ok:false,unconfirmed:false});
   expect(t.calls).not.toContain("thread/queue/add");
+  expect(t.options.onInput).not.toHaveBeenCalled();
 });
 it.each(["lost","receipt","takeover","input","clientId","queue","timeout"])("never replays or accepts %s", async fault => {
   const t = setup((method, answer, index) => {

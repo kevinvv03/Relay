@@ -88,6 +88,20 @@ describe("Claude Code and desktop handoff", () => {
     expect(read.args[read.args.indexOf("--tools") + 1]).toBe("");
   });
 
+  it("records the actual stdin text once and distinguishes resumed and temporary sessions", async () => {
+    const onInput = vi.fn();
+    const opts = {model:"test",onInput,sessionId:randomUUID()};
+    await run("invalid",{...opts,sessionId:"--continue"});
+    expect((await run("current", {...opts,kind:"claude_desktop",systemPrompt:" role "})).ok).toBe(true);
+    expect((await run("new task",{...opts,ephemeral:true})).ok).toBe(true);
+    const [resumed,fresh] = calls();
+    expect(resumed.input).toBe(" role \n\ncurrent");
+    expect(onInput.mock.calls).toEqual([
+      [{model:"test",resumed:true,messages:[{role:"user",content:resumed.input}]}],
+      [{model:"test",resumed:false,messages:[{role:"user",content:fresh.input}]}],
+    ]);
+  });
+
   it("fails on invalid IDs, failed results, denied tools and process errors without exposing diagnostics", async () => {
     expect((await run("invalid", { sessionId: "--continue" })).ok).toBe(false);
     expect((await run("invalid", { model: "--continue" })).ok).toBe(false);

@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import type { AgentRunResult } from "./adapters/types.js";
+import type { InputRecorder } from "./agentInput.js";
 import { findBinary } from "./nativeCodex.js";
 
 export type ClaudeKind = "claude_cli" | "claude_desktop";
@@ -88,7 +89,7 @@ type Turn = {
   kind: ClaudeKind; endpoint: string; workspacePath: string;
   prompt: string; systemPrompt?: string; model?: string;
   write?: boolean; ephemeral?: boolean; sessionId?: string;
-  signal: AbortSignal; maxTimeoutMs?: number;
+  signal: AbortSignal; maxTimeoutMs?: number; onInput?: InputRecorder;
 };
 
 export async function runClaudeTurn(opts: Turn): Promise<AgentRunResult & { unconfirmed?: boolean }> {
@@ -112,6 +113,7 @@ export async function runClaudeTurn(opts: Turn): Promise<AgentRunResult & { unco
     args.push("--model", opts.model);
   }
   const input = [opts.systemPrompt, opts.prompt].filter(Boolean).join("\n\n");
+  opts.onInput?.({model:opts.model, resumed:Boolean(resume), messages:[{role:"user",content:input}]});
   return new Promise(resolve => {
     const child = spawn(bin, args, {
       cwd: opts.workspacePath, env: cliEnv(), stdio: "pipe", detached: true,
