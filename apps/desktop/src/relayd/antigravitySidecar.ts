@@ -9,8 +9,8 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  readdirSync,
   realpathSync,
+  renameSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -19,15 +19,15 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const protocol = "relay.antigravity/1";
+export const protocol = "relay.antigravity/1";
 const socketName = "relay.sock";
 const limit = 256 * 1024;
 export const conversationIdPattern =
   /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-const digest = (s: string) =>
+export const digest = (s: string) =>
   createHash("sha256").update(s).digest("hex").slice(0, 16);
 const prefix = (dataDir: string) => "relay-" + digest(dataDir) + "-";
-const root = () => join(homedir(), ".gemini/config/sidecars");
+export const sidecarRoot = () => join(homedir(), ".gemini/config/sidecars");
 
 export function workspaceUri(path: string) {
   if (!path) return "";
@@ -39,7 +39,11 @@ export function workspaceUri(path: string) {
 }
 
 export function sidecarPath(dataDir: string, path: string) {
-  return join(root(), prefix(dataDir) + digest(workspaceUri(path)));
+  const suffix = digest(workspaceUri(path));
+  // Retain IDs registered by an older client through a profile alias.
+  const original = join(sidecarRoot(), prefix(dataDir) + suffix);
+  if (existsSync(original) || !existsSync(dataDir)) return original;
+  return join(sidecarRoot(), prefix(realpathSync.native(dataDir)) + suffix);
 }
 
 function checkDir(dir: string) {
@@ -54,41 +58,84 @@ function checkDir(dir: string) {
     throw new Error("Sidecar 套接字路径过长");
 }
 
-export function prepareSidecar(dataDir: string, path: string) {
-  const uri = workspaceUri(path);
-  const dir = sidecarPath(dataDir, path);
-  const name =
-    "Relay · " +
-    (path ? basename(fileURLToPath(uri)) : "私聊") +
-    " · " +
-    basename(dir).slice(-6);
+const local = {
+  command: process.execPath,
+  worker: fileURLToPath(new URL("./antigravitySidecar.js", import.meta.url)),
+};
+
+function manifestText(uri: string, name: string, runtime = local) {
   const spec = {
     display_name: name,
-    command: process.execPath,
-    args: [
-      fileURLToPath(new URL("./antigravitySidecar.js", import.meta.url)),
-      uri || "-",
-    ],
+    command: runtime.command,
+    args: [runtime.worker, uri || "-"],
     env: { ELECTRON_RUN_AS_NODE: "1" },
     restart_policy: "on-failure",
     ...(uri ? { agent_permissions: { workspace_uris: [uri] } } : {}),
   };
+  return JSON.stringify(spec, null, 2) + "\n";
+}
+
+function label(id: string, uri: string, legacy = false) {
+  const scope = uri ? basename(fileURLToPath(uri)) : "私聊";
+  return "Relay · " + scope + " · " + (legacy ? "" : id.slice(6, 14) + "-") + id.slice(-6);
+}
+
+function readManifest(dir: string) {
+  checkDir(dir);
+  const file = join(dir, "sidecar.json");
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.mode & 0o077 || stat.size > 32768)
+    throw new Error("Sidecar 清单权限无效");
+  return readFileSync(file, "utf8");
+}
+
+// A display name, a directory prefix or a live socket alone is not a grant.
+// Recognize only Relay's exact launch template, including the complete permissions.
+export function registration(id: string) {
+  if (!/^relay-[0-9a-f]{16}-[0-9a-f]{16}$/.test(id)) return;
+  try {
+    const dir = join(sidecarRoot(), id);
+    const text = readManifest(dir);
+    const spec = JSON.parse(text);
+    const uri = spec.args[1] === "-" ? "" : spec.args[1];
+    if (typeof uri !== "string" || !id.endsWith("-" + digest(uri))) return;
+    const name = spec.display_name;
+    if (name !== label(id, uri) && name !== label(id, uri, true)) return;
+    const runtime = ["/Applications", join(homedir(), "Applications")].map((base) => ({
+      command: join(base, "Relay.app/Contents/MacOS/Relay"),
+      worker: join(base, "Relay.app/Contents/Resources/relayd/antigravitySidecar.js"),
+    })).find(({ command, worker }) =>
+      spec.command === command && spec.args[0] === worker && existsSync(command) && existsSync(worker),
+    );
+    if (text !== manifestText(uri, name, runtime ?? local)) return;
+    return {
+      id, dir, name: String(name), uri, installed: !!runtime,
+      current: spec.command === local.command && spec.args[0] === local.worker,
+    };
+  } catch {
+    return;
+  }
+}
+
+export function prepareSidecar(dataDir: string, path: string) {
+  const uri = workspaceUri(path);
+  const dir = sidecarPath(dataDir, path);
+  const id = basename(dir);
+  const name = label(id, uri);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   checkDir(dir);
   const manifest = join(dir, "sidecar.json");
-  const contents = JSON.stringify(spec, null, 2) + "\n";
-  const checkExisting = () => {
-    const current = lstatSync(manifest, { throwIfNoEntry: false });
-    if (!current?.isFile() || readFileSync(manifest, "utf8") !== contents)
-      throw new Error(
-        "Sidecar 清单已变更，请先在 Antigravity 停用并核对 " + basename(dir),
-      );
-  };
-  if (existsSync(manifest)) {
-    checkExisting();
-  } else {
-    // A host watcher can open sidecar.json the moment it appears. Publish
-    // only a complete file and never replace another creator's manifest.
+  const contents = manifestText(uri, name);
+  const legacy = manifestText(uri, label(id, uri, true));
+  const changed = () => new Error(
+    "Sidecar 清单已变更，请先在 Antigravity 停用并核对 " + id,
+  );
+  const existing = lstatSync(manifest, { throwIfNoEntry: false });
+  const previous = existing && readManifest(dir);
+  if (existing && previous !== contents && previous !== legacy) throw changed();
+  if (previous !== contents) {
+    // Publish only a complete file. A new registration must never clobber
+    // a competing creator. Upgrade only an unmodified, legacy Relay label.
     const staged = join(dir, ".manifest-" + randomUUID() + ".tmp");
     const fd = openSync(staged, "wx", 0o600);
     try {
@@ -97,20 +144,23 @@ export function prepareSidecar(dataDir: string, path: string) {
       } finally {
         closeSync(fd);
       }
-      try {
-        linkSync(staged, manifest);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-        checkExisting();
+      if (existing) {
+        if (lstatSync(manifest).ino !== existing.ino || readManifest(dir) !== legacy)
+          throw changed();
+        renameSync(staged, manifest);
+      } else {
+        try {
+          linkSync(staged, manifest);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+          if (readManifest(dir) !== contents) throw changed();
+        }
       }
     } finally {
-      unlinkSync(staged);
+      if (existsSync(staged)) unlinkSync(staged);
     }
   }
-  return {
-    name,
-    detail: "在 Antigravity 的 Automations 中核对并启用「" + name + "」。Relay 会自动检查连接。",
-  };
+  return { name };
 }
 
 export type Action =
@@ -313,46 +363,6 @@ export function connectSidecar(dir: string, uri: string): Channel {
         }
       });
     });
-}
-
-export async function hasSidecar(dataDir: string, workspace?: string) {
-  if (workspace !== undefined) {
-    const uri = workspaceUri(workspace);
-    const dir = sidecarPath(dataDir, workspace);
-    try {
-      checkDir(dir);
-      return (await connectSidecar(dir, uri)({ op: "probe" })) === protocol;
-    } catch {
-      return false;
-    }
-  }
-  let ids: string[];
-  try {
-    ids = readdirSync(root()).filter((id) => id.startsWith(prefix(dataDir)));
-  } catch {
-    // A missing or inaccessible host directory must not block other local agents.
-    return false;
-  }
-  const ready = await Promise.all(
-    ids.map(async (id) => {
-      const dir = join(root(), id);
-      try {
-        checkDir(dir);
-        if (!existsSync(join(dir, socketName))) return false;
-        const manifest = join(dir, "sidecar.json");
-        if (!lstatSync(manifest).isFile()) return false;
-        const spec = JSON.parse(readFileSync(manifest, "utf8"));
-        const uri = spec.agent_permissions?.workspace_uris?.[0] ?? "";
-        return (
-          id === prefix(dataDir) + digest(uri) &&
-          (await connectSidecar(dir, uri)({ op: "probe" })) === protocol
-        );
-      } catch {
-        return false;
-      }
-    }),
-  );
-  return ready.some(Boolean);
 }
 
 if (import.meta.main) {

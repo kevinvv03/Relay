@@ -2813,6 +2813,31 @@ dialog.modal::backdrop {
 }
 .connection-help a { color: var(--accent-ink); }
 .host-setup .actions { flex-wrap: wrap; justify-content: flex-start; }
+.ag-setup, .ag-scope {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  min-width: 0;
+}
+.ag-setup strong { color: var(--text-primary); }
+.ag-setup [role="alert"] { color: var(--status-danger); }
+.ag-scope { border-top: 1px solid var(--line); padding-top: 10px; }
+.ag-scope summary { cursor: pointer; color: var(--accent-ink); }
+.ag-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+.ag-option > div { min-width: 0; flex: 1 1 160px; }
+.ag-scope details .ag-option { margin-top: 8px; }
 .detect-row.is-missing {
   opacity: 0.72;
 }

@@ -81,15 +81,20 @@ try {
     assert.equal(await row.locator(".detect-col-status").innerText(), "已检测到");
     assert.ok(await row.locator(".detect-col-action button").count());
   }
-  const host = page.locator(".detect-row").filter({ hasText: "Antigravity" }).filter({ hasText: "Automations" });
+  const host = page.locator(".detect-row").filter({ hasText: "Antigravity" }).filter({ has: page.locator(".ag-setup") });
   if (await host.count()) {
     await host.getByText("设置项目连接").waitFor();
-    await host.getByText(/设置私聊连接|私聊已连接/).waitFor();
+    const direct = host.getByRole("button", { name:/^(设置|管理)私聊连接$/ });
+    await direct.waitFor();
+    assert.ok(await direct.isEnabled());
+    assert.equal(await host.locator(".ag-scope").count(), 0);
     assert.equal(await host.getByText("未就绪").count(), 0);
     await shot("host-setup");
     console.log("Antigravity setup actions verified");
+  } else if (await page.locator(".detect-row").filter({ hasText: /Antigravity.*宿主直连/ }).count()) {
+    console.log("Antigravity managed by host");
   } else {
-    assert.equal(await page.locator(".detect-row:not(.is-missing)").filter({ hasText: /^Antigravity桌面/ }).count(), 0);
+    assert.equal(await page.locator(".detect-row:not(.is-missing) .detect-info b").filter({ hasText: /^Antigravity$/ }).count(), 0);
     console.log("Antigravity not detected in test environment");
   }
   await button("手机远程控制").click();

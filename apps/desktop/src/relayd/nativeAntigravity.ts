@@ -3,14 +3,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   agentApi,
   conversationIdPattern,
-  connectSidecar,
-  hasSidecar,
   perform,
-  prepareSidecar,
-  sidecarPath,
   workspaceUri,
   type Channel,
 } from "./antigravitySidecar.js";
+import {
+  inspectScope,
+  projectConnected,
+  pinSessions,
+  sidecarChannel,
+  type ScopeStatus,
+} from "./antigravityConnections.js";
 import {
   chmodSync,
   existsSync,
@@ -22,7 +25,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { ensureDataDir, type Data } from "./db.js";
-import { findBinary, readPlistVersion } from "./nativeCodex.js";
+import { findBinary, isDesktopAppRunning, readPlistVersion } from "./nativeCodex.js";
 
 const CANCEL_REGISTRY_NAME = "antigravity_cancel.json";
 
@@ -115,8 +118,9 @@ export async function inspectAntigravityDesktop(
   const { path, version } = findAntigravityApp();
   const api = resolveAgentApi();
   const managed = Boolean(api && process.env.ANTIGRAVITY_LS_ADDRESS?.trim());
-  const direct = await hasSidecar(dataDir, "");
-  const connected = direct || await hasSidecar(dataDir);
+  const chat = await inspectScope(dataDir, "", true);
+  const direct = chat.ready;
+  const connected = direct || await projectConnected(dataDir);
   const scope = direct ? "私聊已连接" : "项目已连接 · 私聊需单独授权";
   const label = version ? "Antigravity " + version : "Antigravity";
   return {
@@ -130,14 +134,15 @@ export async function inspectAntigravityDesktop(
       : connected
       ? label + " · " + scope
       : path || api
-        ? label + " · 请选择要授权的用途"
+        ? label + " · " + (chat.name || chat.selected ? chat.detail : "请选择要授权的用途")
         : "未检测到 Antigravity.app",
     endpoint: path ?? api ?? "/Applications/Antigravity.app",
     diagnostics: {
       appInstalled: Boolean(path),
       appPath: path ?? "",
       appVersion: version,
-      appRunning: connected || managed,
+      appRunning: connected || managed || isDesktopAppRunning(path),
+      daemonStatus: chat.state,
       directConnected: direct,
       socketState: connected ? "present" : "missing",
       handshakeOk: connected,
@@ -149,37 +154,24 @@ export async function inspectAntigravityDesktop(
 }
 
 // A poll must never recreate a manifest the user removed during setup.
-export async function checkAntigravityScope(dataDir: string, workspace: string, checkOnly: boolean) {
-  const scope = workspace ? "当前项目" : "私聊";
+export async function checkAntigravityScope(
+  dataDir: string, workspace: string, checkOnly: boolean, selection?: string,
+): Promise<ScopeStatus> {
   if (process.env.ANTIGRAVITY_LS_ADDRESS?.trim() && resolveAgentApi())
     return { ready: true, detail: "已进入宿主直连环境，发送时核对授权范围。" };
-  if (await hasSidecar(dataDir, workspace))
-    return { ready: true, detail: scope + "已连接，无需再次启用。" };
-  if (checkOnly) return { ready: false, detail: scope + "尚未连接" };
-  return { ready: false, ...prepareSidecar(dataDir, workspace) };
+  return inspectScope(dataDir, workspace, checkOnly, selection);
 }
 
 async function channel(dataDir: string, workspace: string): Promise<Channel> {
-  const uri = workspaceUri(workspace);
-  if (process.env.ANTIGRAVITY_LS_ADDRESS?.trim()) {
-    const binary = resolveAgentApi();
-    if (!binary) throw new Error("未找到 agentapi");
-    return async (req, beforeWrite) => {
+  const binary = process.env.ANTIGRAVITY_LS_ADDRESS?.trim() && resolveAgentApi();
+  if (binary) {
+    const uri = workspaceUri(workspace);
+    return pinSessions(dataDir, "managed", true, async (req, beforeWrite) => {
       beforeWrite?.();
       return perform(agentApi(binary), uri, req);
-    };
+    });
   }
-  const call = connectSidecar(sidecarPath(dataDir, workspace), uri);
-  try {
-    await call({ op: "probe" });
-  } catch {
-    throw new Error(
-      "请在管理连接中配置" +
-        (workspace ? "该项目" : "私聊") +
-        "的 Sidecar，并在 Antigravity → Automations 中启用",
-    );
-  }
-  return call;
+  return sidecarChannel(dataDir, workspace);
 }
 
 export async function bindConversation(
@@ -341,7 +333,7 @@ async function openForTurn(opts: Turn) {
       throw error;
     await channel(dataDir, opts.sourceProject);
     opts.signal.throwIfAborted();
-    const setup = prepareSidecar(dataDir, workspacePath);
+    const setup = await inspectScope(dataDir, workspacePath, false);
     opts.onDelta?.("独立工作树需要单独授权。" + setup.detail);
     const end = Date.now() + 120000;
     while (Date.now() < end) {

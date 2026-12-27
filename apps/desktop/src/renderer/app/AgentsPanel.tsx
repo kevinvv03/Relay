@@ -1,5 +1,6 @@
 import { validProviderUrl } from "../../relayd/providerPresets";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { antigravityDetail, AntigravitySetup } from "./AntigravitySetup";
 import {
   CheckCircle2,
   Cpu,
@@ -337,55 +338,13 @@ export function AgentsPanel({
     setTab("connected");
   };
 
-  const [sidecarHint, setSidecarHint] = useState("");
-  const [pendingScope, setPendingScope] = useState<string | null>(null);
-  const [preparing, setPreparing] = useState(false);
-  const refreshDetection = useEffectEvent(onDetect);
-  useEffect(() => {
-    if (pendingScope === null || tab !== "detect") return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const until = Date.now() + 120_000;
-    const check = async () => {
-      try {
-        const result = await window.relay.prepareAntigravity(pendingScope, true);
-        if (cancelled) return;
-        if (result.ready) {
-          setPendingScope(null);
-          setSidecarHint(result.detail);
-          void refreshDetection();
-          return;
-        }
-      } catch {
-        if (cancelled) return;
-      }
-      if (Date.now() >= until) {
-        setPendingScope(null);
-        setSidecarHint("尚未连接。请在 Antigravity 核对授权后重新检测。");
-      } else timer = setTimeout(check, 2000);
-    };
-    timer = setTimeout(check, 1500);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [tab, pendingScope]);
+  const [managing, setManaging] = useState("");
+  const host = detected.find(item => item.kind === "antigravity_desktop");
 
-  const prepareAntigravity = async (project: boolean) => {
-    setPreparing(true);
-    try {
-      const workspace = project ? await window.relay.pickWorkspace() : "";
-      if (project && !workspace) return;
-      setPendingScope(null);
-      const setup = await window.relay.prepareAntigravity(workspace);
-      setSidecarHint(setup.detail);
-      if (setup.ready) void onDetect();
-      else setPendingScope(workspace);
-    } catch (err) {
-      setSidecarHint(String(err).replace(/^.*Error: /, ""));
-    } finally {
-      setPreparing(false);
-    }
-  };
-
+  const [scan, setScan] = useState(0);
   const openDetect = () => {
+    setScan(value => value + 1);
+    setManaging("");
     cancel();
     setTab("detect");
     void onDetect();
@@ -416,7 +375,7 @@ export function AgentsPanel({
         </div>
         <div className="actions">
           {tab === "detect" ? (
-            <button disabled={busy || detecting} onClick={() => void onDetect()}>
+            <button disabled={busy || detecting} onClick={openDetect}>
               <RefreshCw size={14} className={detecting ? "spin" : undefined} />
               {detecting ? "检测中…" : "重新检测"}
             </button>
@@ -682,6 +641,8 @@ export function AgentsPanel({
                 (agent.kind.startsWith("zcode_") && /模型设置|未选模型|\/model/.test(agent.detail)) ||
                 (agent.kind.startsWith("deepseek_") && /模型凭据|登录或检查模型授权/.test(agent.detail))
               );
+              const canManage = agent.kind === "antigravity_desktop" && !host?.diagnostics?.lsAddressPresent;
+              const detail = agent.kind === "antigravity_desktop" ? antigravityDetail(agent.detail) : agent.detail;
               const displayName = cleanAgentName(agent.name);
               const modelCount = agent.models?.length ?? (agent.model ? 1 : 0);
               const isApi = agent.kind === "openai_compat";
@@ -689,6 +650,7 @@ export function AgentsPanel({
               const responseTest = agent.kind.startsWith("claude_") || ["zcode_cli", "zcode_desktop", "deepseek_cli", "deepseek_desktop"].includes(agent.kind);
               const statusText =
                 needsSetup ? "待配置" :
+                canManage && agent.status === "unverified" ? "待连接" :
                 agent.status === "detected" ? "已检测到" :
                 agent.status === "available"
                   ? isApi ? "测试通过" : responseTest ? "已响应" : "可用"
@@ -726,7 +688,7 @@ export function AgentsPanel({
                       <b>{displayName}</b>
                       {summary && <small>{summary}</small>}
                       {(agent.kind === "antigravity_desktop" || responseTest) && !needsSetup &&
-                        <small title={agent.detail}>{agent.detail}</small>}
+                        <small title={detail}>{detail}</small>}
                     </div>
                   </div>
                   <div className="detect-col-status">
@@ -734,7 +696,14 @@ export function AgentsPanel({
                     <span>{statusText}</span>
                   </div>
                   <div className="detect-col-action">
-                    <button disabled={busy} onClick={() => void onTest(agent.id)}
+                    {canManage && <button type="button" aria-label="管理 Antigravity 连接" aria-expanded={managing === agent.id}
+                      onClick={() => setManaging(managing === agent.id ? "" : agent.id)}>
+                      {managing === agent.id ? "收起管理" : "管理连接"}
+                    </button>}
+                    <button disabled={busy} onClick={() => {
+                      if (managing === agent.id) setManaging("");
+                      void onTest(agent.id);
+                    }}
                       title={responseTest ? "发送一条无项目内容的测试消息，会使用模型额度" : undefined}>
                       {responseTest ? "验证对话" : "测试"}
                     </button>
@@ -748,6 +717,10 @@ export function AgentsPanel({
                       <Trash2 size={14} />
                     </button>
                   </div>
+                  {canManage && managing === agent.id && <AntigravitySetup
+                    busy={busy} directConnected={agent.status === "available" && host?.diagnostics?.directConnected}
+                    onRefresh={() => onTest(agent.id)}
+                  />}
                   {needsSetup && (
                     <div className="host-setup connection-help">
                       {agent.kind === "deepseek_desktop"
@@ -793,9 +766,11 @@ export function AgentsPanel({
           const shortDetail = formatDetectDetail(item.detail);
           const isAvailable = canAdd(item);
           const unverified = item.status === "detected";
+          const setupStatus = item.diagnostics?.daemonStatus === "waiting" ? "等待响应"
+            : item.diagnostics?.daemonStatus === "unknown" ? "待核对" : "待启用";
           return (
             <div
-              className={`detect-row ${!isAvailable && !exists ? "is-missing" : ""}`.trim()}
+              className={`detect-row ${!isAvailable && !exists && !canConfigure(item) ? "is-missing" : ""}`.trim()}
               key={item.kind}
             >
               <div className="detect-col-main">
@@ -807,13 +782,13 @@ export function AgentsPanel({
                 />
                 <div className="detect-info">
                   <b>{displayName}</b>
-                  {shortDetail && <small>{canConfigure(item) || item.kind.startsWith("claude_")
-                    ? item.detail : unverified ? "已找到程序，添加后可验证对话" : shortDetail}</small>}
+                  {shortDetail && <small>{item.kind === "antigravity_desktop" ? antigravityDetail(item.detail) :
+                    item.kind.startsWith("claude_") ? item.detail : unverified ? "已找到程序，添加后可验证对话" : shortDetail}</small>}
                 </div>
               </div>
               <div className="detect-col-status">
                 <span className={`detect-dot ${isAvailable && !unverified ? "ok" : "off"}`} />
-                <span>{isAvailable ? unverified ? "已检测到" : "可用" : canConfigure(item) ? "待启用" : item.found ? "未就绪" : "未安装"}</span>
+                <span>{isAvailable ? unverified ? "已检测到" : "可用" : canConfigure(item) ? setupStatus : item.found ? "未就绪" : "未安装"}</span>
               </div>
               <div className="detect-col-action">
                 {item.kind === "codex_desktop" &&
@@ -848,15 +823,10 @@ export function AgentsPanel({
                   {exists ? "已接入" : isAvailable ? "接入" : "未就绪"}
                 </button>}
               </div>
-              {canConfigure(item) && !item.diagnostics?.lsAddressPresent && <div className="host-setup">
-                <p>首次连接由 Antigravity 管理权限。项目只授权所选目录，私聊不关联项目。请在 Automations 核对对应名称。</p>
-                <div className="actions">
-                  <button disabled={busy || preparing} onClick={() => void prepareAntigravity(true)}>设置项目连接</button>
-                  <button disabled={busy || preparing || item.diagnostics?.directConnected} onClick={() => void prepareAntigravity(false)}>{item.diagnostics?.directConnected ? "私聊已连接" : "设置私聊连接"}</button>
-                  <button disabled={detecting} onClick={openDetect}>重新检测应用</button>
-                </div>
-                {sidecarHint && <p role="status">{sidecarHint}</p>}
-              </div>}
+              {canConfigure(item) && !item.diagnostics?.lsAddressPresent && <AntigravitySetup
+                key={scan} busy={busy || Boolean(detecting)} directConnected={item.diagnostics?.directConnected}
+                onRefresh={onDetect}
+              />}
             </div>
           );
         };

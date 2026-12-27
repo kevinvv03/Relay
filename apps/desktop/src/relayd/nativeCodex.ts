@@ -59,7 +59,7 @@ export function findCodexDesktopApp(): { path: string | null; version: string } 
   return { path: null, version: "" };
 }
 
-function isDesktopAppRunning(appPath: string | null): boolean {
+export function isDesktopAppRunning(appPath: string | null): boolean {
   if (!appPath) return false;
   try {
     const res = spawnSync("pgrep", ["-f", join(appPath, "Contents/MacOS")], {

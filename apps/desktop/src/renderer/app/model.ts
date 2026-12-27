@@ -153,6 +153,14 @@ export type RoleSpec = {
   updatedAt?: string;
 };
 
+export type AntigravityConnection = {
+  ready: boolean;
+  detail: string;
+  name?: string;
+  selected?: string;
+  choices?: {id: string; name: string; ready: boolean; installed: boolean}[];
+};
+
 export type AgentDiagnostics = {
   appInstalled?: boolean;
   appPath?: string;
@@ -404,7 +412,7 @@ declare global {
         clearSecret?: boolean;
       }): Promise<{ agent: AgentConnection }>;
       removeAgent(id: string): Promise<{ removed: boolean; id: string }>;
-      testAgent(id: string): Promise<{ agent: AgentConnection }>;
+      testAgent(id: string, verifyResponse?: boolean): Promise<{ agent: AgentConnection }>;
       openClaude(params: { kind: "group" | "direct"; id: string; member?: string }):
         Promise<{ manual: boolean; session?: string }>;
       startCodexDaemon(): Promise<{
@@ -415,7 +423,7 @@ declare global {
           diagnostics: AgentDiagnostics;
         };
       }>;
-      prepareAntigravity(workspacePath: string, checkOnly?: boolean): Promise<{ ready: boolean; name?: string; detail: string }>;
+      prepareAntigravity(workspacePath: string, checkOnly?: boolean, selection?: string): Promise<AntigravityConnection>;
       bindAntigravitySession(
         conversationId: string,
         workspacePath: string,
