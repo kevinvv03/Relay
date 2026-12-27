@@ -14,6 +14,12 @@ function authoredText(content: string) {
   }).join("\n").replace(/\x60[^\x60\n]*\x60/g, " ");
 }
 
+// Preserve the original fallback order in groups without a designated Leader.
+export function defaultTeamLeader<T extends {role?: unknown}>(members: T[]) {
+  return members.find(m => m.role === "leader") ?? members.find(m => m.role === "architect") ??
+    members.find(m => m.role === "general") ?? members[0];
+}
+
 // Resolve once on the authored body so that quoted text, pasted code and
 // attachments never decide who receives an invitation.
 export function teamDelivery<T extends {id?: unknown; displayName?: unknown; role?: unknown}>(body: string, members: T[]) {
@@ -37,8 +43,7 @@ export function teamDelivery<T extends {id?: unknown; displayName?: unknown; rol
         return {discussion:false, targets:[], error:"请填写分工要求"};
     }
     if (members.length < 2) return {discussion:false, targets:[], error:"请先为负责人添加其他团队成员"};
-    const leader = invited[0] ?? members.find(m => m.role === "architect") ??
-      members.find(m => m.role === "general") ?? members[0];
+    const leader = invited[0] ?? defaultTeamLeader(members);
     return {discussion:false, targets:[leader]};
   }
   // An unresolved addressee must not accidentally broaden the audience.

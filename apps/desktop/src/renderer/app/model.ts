@@ -131,6 +131,7 @@ export const roleLabels: Record<string, string> = {
   reviewer: "代码评审者",
   tester: "测试工程师",
   general: "通用成员",
+  leader: "Leader",
 };
 
 export type RoleSpec = {

@@ -65,18 +65,23 @@ export function planFiles(workspace: string, paths: string[], body: string, snap
         throw Error("修改已有文件前，请在需求中明确写出相对路径：" + path);
     }
   }
-  // Also block ignored files and staged changes. Neither appears in the
-  // unstaged file entries of contentMap.
-  const existing = baseline.filter(f => f.digest).map(f => f.path);
-  if (snapshot && existing.length) {
-    for (const args of [["ls-files","--error-unmatch"], ["diff","--quiet","HEAD"]]) {
-      const result = spawnSync("git", ["--literal-pathspecs", ...args, "--", ...existing], {
-        cwd:workspace, stdio:"ignore", timeout:10000,
-      });
-      if (result.status !== 0) throw Error("存在未跟踪、已暂存或无法核验的交付文件，请先核对");
-    }
+  if (snapshot) {
+    checkStagedFiles(workspace, paths);
+    const existing = baseline.filter(f => f.digest).map(f => f.path);
+    if (existing.length && spawnSync("git", ["--literal-pathspecs", "ls-files", "--error-unmatch", "--", ...existing],
+      { cwd:workspace, stdio:"ignore", timeout:10000 }).status !== 0)
+      throw Error("不能覆盖未跟踪或被忽略的文件");
   }
   return baseline;
+}
+
+// A staged deletion has no worktree digest. Check every assigned path,
+// including missing files, both at planning and after a claim or a pause.
+export function checkStagedFiles(workspace: string, paths: string[]) {
+  if (paths.length && spawnSync("git",
+    ["--literal-pathspecs", "diff", "--cached", "--quiet", "HEAD", "--", ...paths],
+    { cwd:workspace, stdio:"ignore", timeout:10000 }).status !== 0)
+    throw Error("不能修改存在暂存变更或无法核验的文件");
 }
 
 export function writtenFiles(workspace: string, before: FileBaseline, revision = false): TeamFile[] {

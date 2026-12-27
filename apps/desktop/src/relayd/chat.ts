@@ -1,7 +1,7 @@
 import { parseMentions, presentationRequest, teamDelivery } from "./mentions.js";
 export { parseMentions };
 import { applyTurn, nextTurn, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
-import { beforeWriting, checkFileScope, planFiles, verifiedFiles, writtenFiles } from "./pipelines/teamFiles.js";
+import { beforeWriting, checkFileScope, checkStagedFiles, planFiles, verifiedFiles, writtenFiles } from "./pipelines/teamFiles.js";
 import { deliverCodexMessage } from "./codexQueue.js";
 import { availableRoot, releaseWriter, reserveWriter } from "./workspaceWriters.js";
 import { createRunWorktree } from "./worktree.js";
@@ -9,6 +9,7 @@ import { assessmentPrompt, describePosition, nextPosition, parsePosition, positi
 import { assertVersion, baseline, contentMap, reconcileFindings, reviewSchema, type Finding, resolvedAll, selectSections, snapshot, type ReviewSnapshot } from "./reviewEvidence.js";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -41,7 +42,8 @@ import {
   serializeArtifacts,
   type PipelineArtifact,
 } from "./pipelines/artifacts.js";
-import { MAX_TEAM_DELEGATIONS, type TeamMemberDescriptor } from "./pipelines/team.js";
+import { describeMember, needsProfile, parseProfile, profileTurn, teamInstructions } from "./teamRoster.js";
+import { canAssign, MAX_TEAM_DELEGATIONS, type TeamMemberDescriptor } from "./pipelines/team.js";
 
 const DEFAULT_ROUNDS = 1 + 2; // Initial delivery plus two automatic retries.
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -1504,18 +1506,20 @@ function readCheckpoint(dir: string, id: string): Checkpoint {
   return JSON.parse(row.payload);
 }
 
-function binding(dir: string, group: Data): string {
+function binding(dir: string, group: Data, teamLeader?: string): string {
   const members = (group.members as Data[]).map(m => {
     const agent = loadAgentForMember(dir, String(m.agentId));
     const role = memberRoleSpec(dir, m);
     return [m.id, agent.id, agent.kind, agent.endpoint, agent.model, agent.protocol,
-      role.id, role.accessMode, role.effectivePrompt, role.structuredVerdict];
+      role.id, role.accessMode, role.effectivePrompt, role.structuredVerdict,
+      ...(teamLeader ? [role.name, role.description, agent.status,
+        m.id === teamLeader && role.id !== "leader" ? resolveRole(dir, "leader").effectivePrompt : ""] : [])];
   });
   return createHash("sha256").update(JSON.stringify([group.workspacePath, members])).digest("hex");
 }
 
 function assertBinding(dir: string, group: Data, point: Checkpoint) {
-  if (group.revision !== point.revision || point.binding !== binding(dir, group))
+  if (group.revision !== point.revision || point.binding !== binding(dir, group, point.team?.profiles ? point.targets[0] : undefined))
     throw new Error("群组、角色或连接已变化，请重新确认并发起任务");
 }
 
@@ -1658,20 +1662,29 @@ async function verifyBlockers(
 async function runTeam(opts: PipelineOptions, members: Data[], requirement: string) {
   const {dataDir, runId, groupId, point, workspacePath, ctx, mode, images, secrets} = opts;
   const state = point.team;
-  if (!state) throw Error("旧团队任务没有逐项复核记录，请核对后重新发起");
-  const roster: TeamMemberDescriptor[] = members.map(member => ({
-    id:String(member.id), displayName:String(member.displayName), role:String(member.role),
-    roleName:String(member.roleName ?? member.role),
-    writable:!state.slides && !point.remoteReadOnly && Boolean(workspacePath) &&
-      memberRoleSpec(dataDir, member).accessMode === "workspace_write",
-  }));
-  const leader = roster.find(m => m.id === opts.targets[0]?.id);
-  if (!leader) throw Error("请重新指定负责人");
-  const specialists = roster.filter(m => m !== leader);
+  const profiles = state?.profiles;
+  if (!state || !profiles) throw Error("旧团队任务缺少独立认领记录，请核对后重新发起");
+  const context = {project:Boolean(workspacePath), slides:state.slides,
+    remoteReadOnly:Boolean(point.remoteReadOnly), images:Boolean(images?.length)};
+  const roster = new Map<string, TeamMemberDescriptor>();
+  const custom = new Set<string>();
+  for (const member of members) {
+    const role = memberRoleSpec(dataDir, member);
+    const descriptor = describeMember(member, role, context);
+    if (!descriptor) continue;
+    if (needsProfile(role)) custom.add(descriptor.id);
+    if (Object.hasOwn(profiles, descriptor.id)) descriptor.description = profiles[descriptor.id];
+    roster.set(descriptor.id, descriptor);
+  }
+  const leader = roster.get(String(opts.targets[0]?.id));
+  if (!leader) throw Error("负责人连接不可用或无法隔离只读任务，请检查连接和附件支持");
+  const specialists = [...roster.values()].filter(m => m !== leader);
+  if (!specialists.length) throw Error("没有能独立认领的成员，请检查其他成员的连接和只读能力");
   const limit = Number(getRun(dataDir, runId)?.maxRounds);
   const parallel = (index: number) => {
-    const task = state.pending[index]?.task;
-    const assignment = state.plan?.delegations[task - 1];
+    const item = state.pending[index];
+    if (!item || item.phase === "reassign" || item.phase !== state.pending[0].phase) return false;
+    const assignment = state.plan?.delegations[item.task - 1];
     if (!assignment || assignment.files.length || state.slides) return false;
     const member = members.find(m => m.id === assignment.memberId);
     return member && ["openai_compat","codex_desktop"].includes(String(member.agentKind));
@@ -1679,21 +1692,35 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
 
   while (!ctx.paused && !ctx.controller.signal.aborted && !state.approved) {
     const files = verifiedFiles(workspacePath, teamFiles(state));
+    // Only the owner sees its full instructions. A per-run routing summary
+    // is frozen with the roster, never reused across groups or executions.
+    const missing = specialists.filter(m => custom.has(m.id) && !Object.hasOwn(profiles, m.id));
+    const pendingSteps = state.pending.reduce((n, item) =>
+      n + (item.phase === "reassign" ? 3 : item.phase === "claim" ? 2 : 1), 0);
+    const maxSteps = state.step + (state.plan ? pendingSteps + 1 : missing.length + 2 * MAX_TEAM_DELEGATIONS + 2);
     let count = 1;
     while (count < 3 && parallel(0) && parallel(count)) count++;
-    const turns = Array.from({length:count}, (_,i) => nextTurn(state, requirement, leader, specialists, files, i));
-    const maxSteps = state.plan ? state.step + state.pending.length + 1 : MAX_TEAM_DELEGATIONS + 2;
+    const turns = missing.length ? [profileTurn(missing[0])] :
+      Array.from({length:count}, (_,i) => nextTurn(state, requirement, leader, specialists, files, i));
     const outcomes = await Promise.allSettled(turns.map(async turn => {
       const member = members.find(m => m.id === turn.memberId);
       if (!member) throw Error("原成员已移除");
       const role = memberRoleSpec(dataDir, member);
-      const job = turn.task ? state.plan?.delegations[turn.task - 1] : undefined;
-      const paths = job?.files ?? [];
+      const descriptor = roster.get(turn.memberId);
+      if (!descriptor) throw Error("当前成员连接不可用");
+      const task = turn.kind === "team_profile" ? undefined : turn.task;
+      const job = task ? state.plan?.delegations[task - 1] : undefined;
+      if (turn.kind === "team_claim" || turn.kind === "team_delegate") {
+        if (!job || job.memberId !== descriptor.id || !canAssign(descriptor, job, state.slides))
+          throw Error("任务所需工具或权限与成员不符");
+      }
+      // A claim or reassignment never acquires the writer or consumes a baseline.
+      const paths = turn.kind === "team_delegate" ? job?.files ?? [] : [];
       const readOnly = !paths.length;
       if (!readOnly && (state.slides || point.remoteReadOnly || !workspacePath || role.accessMode !== "workspace_write"))
         throw Error("当前成员无文件写入权限");
       const before = beforeWriting(workspacePath, paths);
-      const previous = turn.task ? state.drafts[turn.task] : undefined;
+      const previous = task ? state.drafts[task] : undefined;
       const expected = previous?.files ?? state.baseline;
       if (before.some(file => !expected?.some(f => f.path === file.path && f.digest === file.digest)))
         throw Error("计划中的文件已经变化，请核对后重新发起");
@@ -1707,18 +1734,30 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         });
         const stepId = startRunStep(dataDir, {
           groupId, runId, stepIndex, ...actor, kind:turn.kind, title:turn.title,
-          inputSummary:state.pending.find(p => p.task === turn.task)?.feedback || job?.task || requirement,
+          inputSummary:turn.kind === "team_profile" ? turn.title :
+            state.pending.find(p => p.task === task)?.feedback || job?.task || requirement,
         });
         return {msg, stepId};
       });
       const beforeSnap = snapshotWorkspaceChanges(workspacePath);
-      if (!readOnly) checkFileScope(workspacePath, beforeSnap);
-      const instruction = state.slides ? "本轮只读制作演示文稿。不要操作文件或工具。" :
-        readOnly ? "本轮只读，禁止写入。" : "只允许修改本任务清单内的文件。";
+      if (!readOnly) {
+        checkFileScope(workspacePath, beforeSnap);
+        if (beforeSnap) checkStagedFiles(workspacePath, paths);
+      }
+      const leaderPrompt = descriptor === leader && role.id !== "leader"
+        ? resolveRole(dataDir, "leader").effectivePrompt : undefined;
+      // Codex defaults to the daemon's cwd when no directory is passed.
+      // Planning, claims and text-only work never need the project as cwd.
+      const isolated = String(member.agentKind).startsWith("codex_") &&
+        (turn.kind !== "team_delegate" || !job?.tools.length)
+        ? mkdtempSync(join(tmpdir(), "relay-team-turn-")) : undefined;
       const result = await executeMember({
-        dataDir, runId, ctx, member, workspacePath, images, secrets, readOnly, ephemeral:true,
-        systemPrompt:role.effectivePrompt + "\n" + instruction + "仅输出任务指定的单个 JSON 对象。",
+        dataDir, runId, ctx, member, workspacePath:isolated ?? workspacePath,
+        images:turn.kind === "team_profile" ? undefined : images, secrets, readOnly, ephemeral:true,
+        systemPrompt:teamInstructions(role, descriptor, leaderPrompt, state.slides, !readOnly, turn.kind),
         prompt:turn.prompt,
+      }).finally(() => {
+        if (isolated) rmSync(isolated, {recursive:true, force:true});
       });
       if (ctx.controller.signal.aborted) return;
       if (!result.ok) throw Error(result.error || "团队任务执行失败");
@@ -1731,7 +1770,15 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
           throw Error(readOnly ? "只读期间工作区变化" : "存在分工清单之外的工作区变化");
       }
       const outputs = writtenFiles(workspacePath, before, Boolean(previous));
-      const content = applyTurn(state, result.reply, specialists, limit, turn.task, outputs);
+      let content: string;
+      if (turn.kind === "team_profile") {
+        const description = parseProfile(result.reply, role);
+        descriptor.description = description;
+        Object.defineProperty(profiles, descriptor.id, {value:description, enumerable:true});
+        content = "职责与限制 · " + description;
+      } else {
+        content = applyTurn(state, result.reply, specialists, limit, turn, outputs);
+      }
       if (turn.kind === "team_plan") {
         const paths = state.plan!.delegations.flatMap(item => item.files);
         state.baseline = planFiles(workspacePath, paths, state.brief ?? "", beforeSnap);
@@ -2564,7 +2611,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
     mode === "repair_review"
       ? DEFAULT_ROUNDS * 2
       : mode === "team"
-        ? discussion ? targets.length : MAX_TEAM_DELEGATIONS + 2
+        ? discussion ? targets.length : 2 * MAX_TEAM_DELEGATIONS + 2
         : 0;
   withTx(dataDir, (db) => {
     ensureChatTables(db);
@@ -2590,7 +2637,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   });
 
   const point: Checkpoint = {
-    binding: binding(dataDir, group), pendingEpoch: 1,
+    binding: binding(dataDir, group, mode === "team" && !discussion ? String(targets[0].id) : undefined), pendingEpoch: 1,
     desktopThread, discussion,
     team: mode === "team" && !discussion ? startTeam(Boolean(presentation), body) : undefined,
     confirmOnRestart: Boolean(desktopThread) || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||

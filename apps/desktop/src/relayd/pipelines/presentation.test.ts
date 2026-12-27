@@ -12,7 +12,9 @@ const approve = {checks, decision: "approve", summary: "OK", title: "Approved", 
 const note = {task: 1, feedback: "Revise"};
 const revise = {checks, decision: "revise", summary: "Fix", revisions: [note]};
 const initial = () => startTeam(true);
-const apply = (s: TeamWork, response: unknown) => applyTurn(s, JSON.stringify(response), [writer], 3);
+const claim = {claimed:true, reason:"I can draft slides"};
+const apply = (s: TeamWork, response: unknown) =>
+  applyTurn(s, JSON.stringify(response), [writer], 3, nextTurn(s,"brief",lead,[writer]));
 
 describe("presentation routing", () => {
   it("requires an exact leader immediately after the command and an authored brief", () => {
@@ -40,6 +42,8 @@ describe("presentation routing", () => {
   it("requires a real claim and bounded editable text on every submission", () => {
     const state = initial();
     apply(state, plan);
+    expect(() => apply(state, draft)).toThrow();
+    apply(state, claim);
     for (const value of [{...draft, claimed: false}, {...draft, pages: []}, {...draft, pages: Array(5).fill(draft.pages[0])},
       ...["", "a".repeat(81), "bad\u0001", "\ud800", {}].map(p => ({claimed: true, pages:[{title:"A", points:[p]}]}))])
       expect(() => apply(state, value)).toThrow();
@@ -50,8 +54,9 @@ describe("presentation routing", () => {
   it("rejects ambiguous verdicts, conflicting approval and invalid feedback targets", () => {
     const state = initial();
     apply(state, plan);
+    apply(state, claim);
     apply(state, draft);
-    expect(() => applyTurn(state, "approve", [writer], 3)).toThrow();
+    expect(() => applyTurn(state, "approve", [writer], 3, nextTurn(state, "brief", lead, [writer]))).toThrow();
     for (const reply of [{...approve, decision: "unknown"}, {...approve, revisions: [note]},
       ...[[], [note, note], [{...note, task: 2}], [{...note, task: 0}], [{...note, feedback: ""}]]
         .map(revisions => ({...revise, revisions}))]) {
@@ -65,8 +70,10 @@ describe("presentation routing", () => {
     apply(state, plan);
     for (let i = 1; i <= 3; i++) {
       expect(state.round).toBe(i);
-      expect(nextTurn(state, "brief", lead, [writer]).memberId).toBe(writer.id);
-      apply(state, draft);
+      expect(nextTurn(state, "brief", lead, [writer])).toMatchObject({memberId:writer.id, kind:"team_claim"});
+      apply(state, claim);
+      expect(nextTurn(state, "brief", lead, [writer]).kind).toBe("team_delegate");
+      apply(state, {pages:draft.pages});
       expect(nextTurn(state, "brief", lead, [writer]).memberId).toBe(lead.id);
       if (i < 3) apply(state, revise);
       else expect(() => apply(state, revise)).toThrow("上限");

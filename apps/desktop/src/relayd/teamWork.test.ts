@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -8,6 +8,7 @@ import { saveAgent } from "./agents.js";
 import { chatDispatch } from "./chat.js";
 import { type Data, closeDatabase } from "./db.js";
 import { createGroup } from "./groups.js";
+import { configureBuiltinRole } from "./roles.js";
 
 const plan = {summary: "Two sections", delegations: [
   {memberId: "Research", task: "Evidence"}, {memberId: "Design", task: "Launch"},
@@ -17,13 +18,18 @@ const pages = (title: string) => ({claimed: true, pages: [{title, points:["A & B
 const revise = {checks, decision: "revise", summary: "Needs work", revisions: [{task: 2, feedback: "Add dates"}]};
 const approve = {checks, decision: "approve", summary: "Complete", title:"Approved deck", revisions: []};
 
-async function fixture(response: (index:number, request:string) => Promise<unknown>, workspacePath = "") {
+async function fixture(response: (index:number, request:string) => Promise<unknown>, workspacePath = "",
+  options: {manualClaims?:boolean; apiOnly?:boolean; custom?:boolean} = {}) {
   const dir = mkdtempSync(join(tmpdir(), "relay-team-"));
   const requests: string[] = [];
+  const claims: string[] = [];
   const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
-    const output = await response(requests.push(raw),raw);
+    const claim = raw.includes("【任务认领】");
+    if (claim) claims.push(raw);
+    const output = claim && !options.manualClaims ? {claimed:true,reason:"I can do it"}
+      : await response(requests.push(raw),raw);
     res.writeHead(200, {"content-type":"application/json"});
     res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(output)}}]}));
   });
@@ -31,14 +37,30 @@ async function fixture(response: (index:number, request:string) => Promise<unkno
   const addr = server.address();
   if (!addr || typeof addr === "string") throw Error("missing port");
   const agent = await saveAgent(dir, {kind:"openai_compat", name:"API", model:"local", endpoint:"http://127.0.0.1:" + addr.port});
+  let writer = agent;
+  if (workspacePath && !options.apiOnly) {
+    // File scenarios exercise the CLI sandbox flags. The text-only API
+    // cannot stand in for a writer just because it has a developer role.
+    const endpoint = join(dir, "test-codex");
+    writeFileSync(endpoint, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] !== "exec") { console.log("logged in"); process.exit(0); }
+const body = JSON.stringify({prompt:args.at(-1), cwd:args[args.indexOf("-C")+1], sandbox:args[args.indexOf("--sandbox")+1]});
+fetch("http://127.0.0.1:${addr.port}", {method:"POST",body}).then(r=>r.json()).then(data=>
+  require("node:fs").writeFileSync(args[args.indexOf("-o")+1],data.choices[0].message.content));
+`, {mode:0o755});
+    writer = await saveAgent(dir, {kind:"codex_cli", name:"File tools", endpoint});
+  }
   const group = createGroup(dir, {name:"Group", workspacePath, members:["Research","Lead","Design"].map(displayName => ({
-    displayName, role:displayName === "Design" ? "developer" : "general", agentId:agent.id,
+    displayName, role:displayName === "Design" ? "developer" : "general",
+    agentId:displayName === "Design" ? writer.id : agent.id,
+    ...(options.custom && displayName === "Design" ? {promptMode:"override", promptText:"specialist-private-rule"} : {}),
   }))});
   const call = (method:string, args:Data = {}) => chatDispatch(dir,"chat." + method, {groupId:group.id, ...args});
   const send = (content="/PPT @Lead 示例 @Research @Design") => call("send", {mode:"team", commandId:"brief", content});
   const state = () => call("state").activeRun as Data;
   const messages = (args:Data = {}) => call("state",args).messages as Data[];
-  return {requests, call, send, state, messages, close: () => {
+  return {requests, claims, dir, call, send, state, messages, close: () => {
     server.closeAllConnections();
     server.close();
     closeDatabase(dir);
@@ -70,9 +92,10 @@ it("resumes a paused review, reassigns only task 2, preserves version 1 of task 
     expect(() => f.call("accept",{runId})).toThrow();
     f.call("resume",{runId});
     await expect.poll(()=>f.state().state).toBe("awaiting_accept");
-    expect(f.state()).toMatchObject({round:2, maxRounds:3, currentStep:6, maxSteps:6});
-    expect((f.state().steps as Data[]).map(s=>s.memberName)).toEqual(["Lead","Research","Design","Lead","Design","Lead"]);
+    expect(f.state()).toMatchObject({round:2, maxRounds:3, currentStep:9, maxSteps:9});
+    expect((f.state().steps as Data[]).map(s=>s.memberName)).toEqual(["Lead","Research","Research","Design","Design","Lead","Design","Design","Lead"]);
     expect(f.requests).toHaveLength(6);
+    expect(f.claims).toHaveLength(3);
     expect(f.requests.every(r => r.includes("只读制作") && r.includes("/PPT @Lead 示例"))).toBe(true);
     expect(f.requests[4]).toContain("Add dates");
     expect(f.requests[4]).toContain("Old draft");
@@ -89,8 +112,8 @@ it("resumes a paused review, reassigns only task 2, preserves version 1 of task 
   } finally { release(); f.close(); }
 });
 
-it("fails closed on refusal, with no approval or attachment", async () => {
-  const f = await fixture(async index => index === 1 ? plan : {claimed:false});
+it("rejects an unexplained refusal without approval or attachment", async () => {
+  const f = await fixture(async index => index === 1 ? plan : {claimed:false}, "", {manualClaims:true});
   try {
     const runId = (f.send().run as Data).id;
     await expect.poll(()=>f.state().state).toBe("failed");
@@ -132,9 +155,10 @@ it("submits full text to the named leader, revises only the rejected item and re
     const sent = f.send("/分工 @Lead 请 @Research 查证并由 @Design 起草");
     expect(sent.targets).toEqual(["Lead"]);
     await expect.poll(()=>f.state().state).toBe("awaiting_accept");
-    expect(f.state()).toMatchObject({round:2, maxRounds:3, currentStep:6, maxSteps:6});
-    expect((f.state().steps as Data[]).map(s=>s.memberName)).toEqual(["Lead","Research","Design","Lead","Design","Lead"]);
+    expect(f.state()).toMatchObject({round:2, maxRounds:3, currentStep:9, maxSteps:9});
+    expect((f.state().steps as Data[]).map(s=>s.memberName)).toEqual(["Lead","Research","Design","Research","Design","Lead","Design","Design","Lead"]);
     expect(f.requests).toHaveLength(6);
+    expect(f.claims).toHaveLength(3);
     for (const i of [3,5]) expect(f.requests[i]).toContain("尾部证据");
     expect(f.requests[4]).toContain("Add dates");
     expect(f.requests[4]).toContain("old copy");
@@ -174,6 +198,10 @@ it.each(["missing", "extra", "revised", "stale"])("checks real workspace outputs
       return;
     }
     await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+    expect(JSON.parse(f.claims[0]).sandbox).toBe("read-only");
+    expect(JSON.parse(f.claims[0]).cwd).toContain("relay-team-turn-");
+    expect(JSON.parse(f.requests[1]).sandbox).toBe("workspace-write");
+    expect(realpathSync(JSON.parse(f.requests[1]).cwd)).toBe(realpathSync(dir));
     expect(f.requests[2]).toContain("真实初稿");
     expect(f.state().artifacts).toMatchObject([{kind:"file",path:"报告.md"}]);
     if (scenario === "revised") {
@@ -243,13 +271,13 @@ it.each(["pause", "stop", "refuse"])("never approves partial or changed file wor
   }
 });
 
-it.each(["no-base","untracked","staged","ignored","out-of-scope","tracked"])("checks Git workspace scope before file delivery (%s)", async scenario => {
+it.each(["no-base","untracked","staged","staged-delete","ignored","out-of-scope","tracked"])("checks Git workspace scope before file delivery (%s)", async scenario => {
   const dir = mkdtempSync(join(tmpdir(),"relay-team-git-"));
   const git = (...args: string[]) => execFileSync("git",args,{cwd:dir,stdio:"ignore"});
   git("init","-q");
   const report = join(dir,"report.md");
   if (scenario !== "no-base") {
-    if (scenario === "tracked") {
+    if (scenario === "tracked" || scenario === "staged-delete") {
       writeFileSync(report,"old");
       git("add","report.md");
     }
@@ -258,6 +286,7 @@ it.each(["no-base","untracked","staged","ignored","out-of-scope","tracked"])("ch
   if (scenario === "ignored") writeFileSync(join(dir,".gitignore"),"report.md");
   if (["untracked","ignored","staged"].includes(scenario)) writeFileSync(report,"user work");
   if (scenario === "staged") git("add","report.md");
+  if (scenario === "staged-delete") git("rm","report.md");
   const f = await fixture(async index => {
     if (index === 1) return {summary:"Plan",delegations:[{memberId:"Design",task:"Write",files:["report.md"]}]};
     if (index === 2) {
@@ -282,4 +311,99 @@ it.each(["no-base","untracked","staged","ignored","out-of-scope","tracked"])("ch
     f.close();
     rmSync(dir,{recursive:true,force:true});
   }
+});
+
+const oneTask = {summary:"One",delegations:[{memberId:"Design",task:"Write a notice"}]};
+const oneApproval = {...approve, checks:[checks[0]]};
+const acceptClaim = {claimed:true,reason:"This fits my brief"};
+const declineClaim = {claimed:false,reason:"Unavailable this week"};
+
+it("routes a private prompt through a short description and resumes a declined claim at reassignment", async () => {
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const f = await fixture(async index => {
+    if (index === 3) await hold;
+    return [{description:"Event editor"}, oneTask, declineClaim, {memberId:"Research", reason:"Can cover"},
+      acceptClaim, {result:"Final copy"}, oneApproval][index-1];
+  }, "", {manualClaims:true, custom:true});
+  try {
+    configureBuiltinRole(f.dir, {id:"leader", promptMode:"append", promptText:"global-lead-rule"});
+    const runId = (f.send("/分工 @Lead test-event-42").run as Data).id;
+    await expect.poll(()=>f.requests.length).toBe(3);
+    f.call("pause",{runId});
+    release();
+    await expect.poll(()=>f.messages().at(-1)?.content).toContain("拒绝认领");
+    expect(f.requests[0]).toContain("specialist-private-rule");
+    expect(f.requests[0]).not.toContain("test-event-42");
+    expect(f.requests[1]).toContain("Event editor");
+    expect(f.requests[2]).toContain("specialist-private-rule");
+    expect(f.requests[2]).toContain("【任务认领】");
+    f.call("resume",{runId});
+    await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+    expect(f.requests).toHaveLength(7);
+    expect(f.requests[3]).toContain("Unavailable this week");
+    expect(f.requests[4]).toContain("【任务认领】");
+    expect(f.requests[5]).toContain("【执行任务】");
+    expect(f.requests.map(r=>r.includes("global-lead-rule"))).toEqual([false,true,false,true,false,false,true]);
+    expect(f.requests.map(r=>r.includes("specialist-private-rule"))).toEqual([true,false,true,false,false,false,false]);
+    expect((f.state().steps as Data[]).map(s=>s.memberName))
+      .toEqual(["Design","Lead","Design","Lead","Research","Research","Lead"]);
+    f.call("accept",{runId});
+    expect(f.state().state).toBe("accepted");
+  } finally { release(); f.close(); }
+});
+
+it("requires a fresh plan after the acting leader's global instructions change", async () => {
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const f = await fixture(async () => { await hold; return oneTask; });
+  try {
+    const runId = (f.send("/分工 @Lead write").run as Data).id;
+    await expect.poll(()=>f.requests.length).toBe(1);
+    f.call("pause",{runId});
+    release();
+    await expect.poll(()=>f.messages().at(-1)?.status).toBe("succeeded");
+    configureBuiltinRole(f.dir, {id:"leader",promptMode:"override",promptText:"New approval criteria"});
+    expect(()=>f.call("resume",{runId})).toThrow("已变化");
+    expect(f.requests).toHaveLength(1);
+  } finally { release(); f.close(); }
+});
+
+it("never treats an API with the developer role as a local tool runner", async () => {
+  const dir = mkdtempSync(join(tmpdir(),"relay-no-tools-"));
+  const f = await fixture(async () => ({summary:"Write",delegations:[
+    {memberId:"Design",task:"generate notice",tools:["write"],files:["notice.md"]},
+  ]}),dir,{apiOnly:true});
+  try {
+    f.send("/分工 @Lead create notice.md");
+    await expect.poll(()=>f.state().state).toBe("failed");
+    expect(f.messages().at(-1)?.error).toContain("权限");
+    expect(f.requests).toHaveLength(1);
+    expect(f.claims).toHaveLength(0);
+  } finally { f.close(); rmSync(dir,{recursive:true,force:true}); }
+});
+
+it("retains the refusal and stops before writing if no other member has the required tools", async () => {
+  const dir = mkdtempSync(join(tmpdir(),"relay-no-replacement-"));
+  const f = await fixture(async i => i === 1 ? {summary:"Write",delegations:[
+    {memberId:"Design",task:"write",tools:["write"],files:["notice.md"]},
+  ]} : declineClaim,dir,{manualClaims:true});
+  try {
+    f.send("/分工 @Lead create notice.md");
+    await expect.poll(()=>f.state().state).toBe("failed");
+    expect(f.requests).toHaveLength(2);
+    expect(JSON.parse(f.requests[1]).sandbox).toBe("read-only");
+    expect(f.messages().at(-2)?.content).toContain(declineClaim.reason);
+    expect(f.messages().at(-1)?.error).toContain("无符合条件的替补");
+  } finally { f.close(); rmSync(dir,{recursive:true,force:true}); }
+});
+
+it("stops before sharing a verbatim member prompt as a public profile", async () => {
+  const f = await fixture(async () => ({description:" Specialist-PRIVATE-rule "}), "", {custom:true});
+  try {
+    f.send("/分工 @Lead test");
+    await expect.poll(()=>f.state().state).toBe("failed");
+    expect(f.requests).toHaveLength(1);
+    expect(JSON.stringify(f.messages())).not.toMatch(/specialist-private-rule/i);
+  } finally { f.close(); }
 });

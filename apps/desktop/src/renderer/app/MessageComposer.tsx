@@ -25,6 +25,20 @@ export interface AttachedSnippet {
   content: string;
 }
 
+export function teamCommandDraft(input: string, command: string, members: GroupMember[]) {
+  const body = input.trimStart().replace(/^\/(?:讨论|分工|ppt)(?:\s+|$)/iu, "");
+  if (command !== "/PPT" || body.startsWith("@")) {
+    return { next: command + " " + body, range: null };
+  }
+  // Keep /PPT explicit. Only prefill a named member or a configured Leader.
+  const target = teamDelivery("/分工 " + body, members).targets[0];
+  if (target && (target.role === "leader" || parseMentions(body, members)[0] === target)) {
+    return { next: "/PPT @" + target.displayName + " " + body, range: null };
+  }
+  const prefix = "/PPT @";
+  return { next: prefix + body, range: {start: prefix.length - 1, end: prefix.length, query: ""} };
+}
+
 export function MessageComposer({
   groupId,
   members,
@@ -191,16 +205,13 @@ export function MessageComposer({
   const team = mode === "team" ? teamDelivery(input, members) : null;
   const presentation = team && presentationRequest(input, members);
   const switchCommand = (command: string) => {
-    const body = input.trimStart().replace(/^\/(?:讨论|分工|ppt)(?:\s+|$)/iu, "");
-    const pickLeader = command === "/PPT" && !body.startsWith("@");
-    const prefix = command + " " + (pickLeader ? "@" : "");
-    const next = prefix + body;
+    const {next, range} = teamCommandDraft(input, command, members);
     onInputChange(next);
-    setMentionRange(pickLeader ? {start: prefix.length - 1, end: prefix.length, query: ""} : null);
+    setMentionRange(range);
     setMentionIdx(0);
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
-      if (pickLeader) textareaRef.current?.setSelectionRange(prefix.length, prefix.length);
+      if (range) textareaRef.current?.setSelectionRange(range.end, range.end);
     });
   };
   const orphan = Boolean(presentation ? presentation.error : team?.error) || input.trim() === "@" || Boolean(team &&

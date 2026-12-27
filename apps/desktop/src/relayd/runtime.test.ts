@@ -368,7 +368,7 @@ describe("relayd runtime helpers", () => {
   });
 });
 
-it("batches independent read-only tasks and resumes at synthesis", async () => {
+it("batches independent claims and resumes with the accepted work", async () => {
   const dir = makeTempDir();
   let count = 0;
   let pending = 0;
@@ -380,7 +380,7 @@ it("batches independent read-only tasks and resumes at synthesis", async () => {
     const content = call === 1 ? JSON.stringify({
       summary: "check",
       delegations: ["A","B"].map(task => ({memberId:"m2",task})),
-    }) : JSON.stringify(call === 4 ? {
+    }) : JSON.stringify(call <= 3 ? {claimed:true,reason:"I can do this"} : call === 6 ? {
       decision:"approve", summary:"Reviewed", revisions:[],
       checks:[{task:1, evidence:"A checked"},{task:2, evidence:"B checked"}],
     } : {claimed:true, result:"ok"});
@@ -425,7 +425,7 @@ it("batches independent read-only tasks and resumes at synthesis", async () => {
       await new Promise(r => setTimeout(r, 50));
       chatDispatch(dir,"chat.resume",{runId});
       await expect.poll(() => (chatDispatch(dir,"chat.state",{groupId:"g1"}).activeRun as {state:string}).state).toBe("awaiting_accept");
-      expect(count).toBe(4);
+      expect(count).toBe(6);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
