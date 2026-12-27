@@ -54,6 +54,7 @@ export type AgentKind =
   | "deepseek_cli"
   | "openai_compat";
 export type AgentStatus =
+  | "detected"
   | "available"
   | "needs_login"
   | "unavailable"
@@ -100,6 +101,7 @@ export const agentKindLabels: Record<AgentKind, string> = {
 
 export const agentStatusLabels: Record<AgentStatus, string> = {
   available: "可用",
+  detected: "已检测到",
   needs_login: "需登录",
   unavailable: "不可用",
   unverified: "未验证",
@@ -151,6 +153,8 @@ export type AgentDiagnostics = {
   daemonStatus?: string;
   daemonVersion?: string;
   handshakeOk?: boolean;
+  directConnected?: boolean;
+  lsAddressPresent?: boolean;
   canStartDaemon?: boolean;
 };
 
@@ -381,7 +385,7 @@ declare global {
           diagnostics: AgentDiagnostics;
         };
       }>;
-      prepareAntigravity(workspacePath: string): Promise<{ name: string; detail: string }>;
+      prepareAntigravity(workspacePath: string, checkOnly?: boolean): Promise<{ ready: boolean; name?: string; detail: string }>;
       bindAntigravitySession(
         conversationId: string,
         workspacePath: string,

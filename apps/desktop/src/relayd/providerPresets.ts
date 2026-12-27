@@ -85,7 +85,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   },
   {
     id: "custom",
-    label: "自定义中转",
+    label: "自定义 API",
     protocol: "openai_chat",
     baseUrl: "https://",
     defaultModels: [],

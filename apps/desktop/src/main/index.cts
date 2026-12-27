@@ -354,7 +354,9 @@ function connect() {
           raw._secret = secret;
         }
       }
-      return callBackend(method, raw, 30000);
+      // Explicit host response checks include startup and up to 60 s of inference.
+      const checkingReply = method === "agent.test" && raw.verifyResponse === true;
+      return callBackend(method, raw, checkingReply ? 80_000 : 30_000);
     }
     if (method === "direct.send" || method === "direct.regenerate") {
       const raw =
