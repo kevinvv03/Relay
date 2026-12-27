@@ -65,9 +65,9 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 
 | Goal | Mode | What happens |
 | --- | --- | --- |
-| Ask a member | 对话 · Chat | Use `@name` to invite a response. Mentions in quotes and code blocks are ignored. |
-| Hear different perspectives | 团队协作 · Team | A collective question can invite everyone. Use `/讨论` for individual replies and mentions to narrow the audience. In the preview, use `/分工` for your default lead or `/分工 @name` to appoint a member for this run. |
-| Check local changes | 仅审查 · Review | Preview and approve the current diff for a read-only review. |
+| Ask members in sequence | 对话 · Chat | Mention `@Lee, @Sam` in order. Sam sees completed replies from this turn. Quotes and code do not invite members. A writer may change project files. |
+| Discuss or deliver | 团队协作 · Team | Use `/讨论` for independent replies or `/会商` for a second round and a synthesis. Use `/分工` to assign work. Mention the lead first to select one. |
+| Check local changes | 仅审查 · Review | Name a reviewer and confirm the excerpts to share. Follow-ups on the same selection retain outstanding findings until resolved or withdrawn with evidence. A change of scope flags items left unreviewed. |
 | Implement and verify | 修复与复审 · Repair and review | Deliver in a separate worktree, resolve disputed findings and review each revision in a fresh read-only thread. |
 
 <p align="center">
@@ -79,11 +79,43 @@ Click Relay in the sidebar or press **⌘⇧H** to return home. Use **⌘K** to 
 
 ## Collaboration and context
 
+These desktop features are in development. The v0.4.0 installers predate this workflow.
+
+**Discuss a decision.** In Team mode, try `/会商 @Lee, @Sam One volunteer is available. Should we check tickets or set up signs first?` Everyone answers independently, then responds to the first round. The first person mentioned quotes each member and lists the decision and open questions. Two participants take five turns. For independent opinions alone, use `/讨论`. Both paths leave the project unchanged.
+
+**Produce a deliverable.** Try `/分工 @Lee Ask Alex to total the morning and afternoon attendance of 17 and 26 and choose an event code. Have Sam use Alex’s exact code and total in a one-sentence announcement. Check both before delivery.` In a group without a project, you can connect Lee to Codex Desktop, Alex to Codex CLI and Sam to DeepSeek Harness Desktop.
+
 **Choose a lead in the preview.** Open **设置 → 角色与提示词** to extend, replace or restore the built-in Leader prompt. Assign this role when creating a group. Without a mention, Relay looks for the first Leader, then a designer (方案设计者), then a general member, then the first group member. To switch for one run, try `/分工 @小禾 Coordinate this week’s research`. The first member you mention leads with their own instructions and the global Leader rules. The lead stays read-only.
 
 1. **Plan and assign.** The [scheduler](apps/desktop/src/relayd/chat.ts) considers each member’s responsibilities, available tools and permissions. Candidates with custom roles or changed prompts first summarize their effective instructions for the group and lead. Keep secrets out of role prompts. The lead breaks the request into one to six tasks, each with an owner and acceptance criteria.
 2. **Claim or decline.** Members explain whether they can take the assignment before doing any work. If someone declines, the lead keeps the task, tools and file list intact and picks another eligible member who has not declined it. Delivery stops if nobody qualifies. Profiles, claims and reassignments use additional model calls.
-3. **Review and accept.** The [team workflow](apps/desktop/src/relayd/pipelines/team.ts) gives the lead complete submissions and designated [artifacts](apps/desktop/src/relayd/pipelines/artifacts.ts) to check. Only owners of returned tasks receive their drafts and feedback and claim the revision. The lead can request up to two rounds of changes. Once all the latest submissions pass, the lead combines them for your acceptance.
+3. **Pass work downstream.** [Dependencies](apps/desktop/src/relayd/pipelines/team.ts) determine when a task is ready. Members see available versions before claiming and receive the text, slides or files of direct prerequisites when executing. A correction from 34 to 43 attendees invalidates the announcement and tasks built on it. An independent venue description can stand.
+4. **Review and accept.** The lead checks the current drafts and [artifacts](apps/desktop/src/relayd/pipelines/artifacts.ts) against each requirement, with up to two revision rounds. Missing evidence and conflicting structured verdicts stop delivery. You confirm acceptance.
+
+**Control usage.** Delegation and slide runs default to 48 dispatches, adjustable on the desktop up to 120. Profiles, plans, claims, reassignments, work and reviews count. At the limit, the run pauses for an explicit increase. One dispatch can involve several provider calls. Check provider records for billing. After a restart, resume only from verifiable records and reconcile uncertain writes with the host first.
+
+### Group context and follow-up work
+
+Open **群记忆与交付续作** in the desktop group header.
+
+- **Record decisions.** Save up to eight decisions totaling 4 KiB for later chat and delegation under the same group permissions. Discussions and independent reviews exclude these notes.
+- **Select a source.** Choose **引用原件** or **续作 PPT** on an accepted delivery. This attaches the selected text or slides, up to 160 KiB. Check preserved pages in the new deck. Project files are never read automatically by this action.
+- **Control history.** A single API member can reuse up to six recent plain-text exchanges within 16 KiB. Native continuation depends on the host. Multiple invitees share this turn’s public replies and authorized references. Skip history and decisions for one request or disconnect API history for the group. Revoking a decision disconnects prior API history. It cannot retract material already sent.
+- **Confirm scope.** Only the new message can invite members or authorize new work. List relative file paths in the current brief when attaching decisions or a previous delivery. The message, quotes and text attachments share an 8,000-byte UTF-8 limit.
+
+### Seven built-in roles
+
+| Role | Handoff |
+| --- | --- |
+| Leader | Assignment rationale, dependencies, review evidence and revision criteria |
+| Designer | Facts, assumptions, interfaces, implementation order and rollback |
+| Design reviewer | Counterexamples, impact and ways to verify a correction |
+| Developer | Minimal changes, affected paths and actual checks |
+| Code reviewer | Revision, locations, triggers and evidence for outstanding findings |
+| Test engineer | Reproducible inputs and expected versus observed results, distinguishing simulated and live tests |
+| General member | Sourced facts, inferences and missing information |
+
+Preview each member’s effective instructions and team stage rules in group settings. **沿用全局并追加** extends current global instructions. **追加群规则** starts from the original default. **本群替换** replaces instructions within that group. Prompts cannot grant tool access.
 
 File tasks require a project, a role with write access and a connection that can write files. Model API connections have no local file tools. Name the files to change in your request. Each response can contain up to 12,000 characters and the final draft up to 24,000. Reviewed UTF-8 files can total up to 64,000 bytes. Relay rechecks the contents at acceptance. For independent code review, use the repair pipeline. Findings stay tied to a revision and each change creates a fresh snapshot.
 
@@ -105,7 +137,7 @@ Choose the client you use, detect it in **设置 → Agent 连接**, then test a
 | --- | --- | --- |
 | Codex | Desktop and CLI | Desktop uses [App Server](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md). The CLI uses `codex exec`. Both support independent read-only review. |
 | Claude | Claude Code CLI and Claude Desktop (preview) | Automation requires [Claude Code](https://code.claude.com/docs/en/cli-reference). A desktop connection can hand off regular chats to the [Code tab](https://code.claude.com/docs/en/desktop). Use `/resume` when prompted on older clients. Subsequent activity stays in Claude. |
-| Antigravity | Desktop and CLI | Authorize desktop projects and worktrees in Automations. See the [setup guide](integrations/antigravity/README.md). |
+| Antigravity | Desktop and CLI | Authorize projects and worktrees separately in Automations. Local text delegation with no project or images requires a separate private chat grant. See the [setup guide](integrations/antigravity/README.md). |
 | ZCode | Desktop and CLI | The preview connects through the bundled [App Server](https://github.com/zai-org/ZCode/blob/main/docs/zcode-protocol.md). No separate CLI installation is needed. Check [model settings](https://zcode.z.ai/en/docs/configuration) if the app offers no model to the connection. |
 | DeepSeek Harness | Desktop and CLI | The preview uses the bundled [ACP service](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md). Harness manages access automatically. The standalone CLI uses its [headless profile](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md). |
 | ACP agents | Standard input and output | Supply a launch command. The handshake negotiates capabilities. |
