@@ -30,7 +30,7 @@ import {
   extractShortConclusion,
   findMentionQuery,
   formatDateDivider,
-  formatQuotePrefix,
+  groupMessageText,
   formatTime,
   parseReplyQuote,
   messageVerdict,
@@ -331,18 +331,7 @@ export function GroupChat({
     images: ImageAttachment[],
     native?: { desktopThread: string; desktopMember: string },
   ) => {
-    const parts: string[] = [];
-    if (replyTarget) {
-      parts.push(formatQuotePrefix(replyTarget.sender, replyTarget.snippet));
-    }
-    if (input.trim()) {
-      parts.push(input.trim());
-    }
-    for (const att of attachments) {
-      const ext = att.name.split(".").pop() || "txt";
-      parts.push(`\n\n附件：\`${att.name}\`\n\`\`\`${ext}\n${att.content}\n\`\`\``);
-    }
-    const content = parts.join("").trim();
+    const content = groupMessageText(input,replyTarget,attachments);
     if ((!content && images.length === 0) || sending) return false;
     setSending(true);
     try {

@@ -1,4 +1,4 @@
-import type { Finding } from "./reviewEvidence.js";
+import { hasReviewEvidence, type Finding } from "./reviewEvidence.js";
 
 export type Side = "developer" | "reviewer";
 const choices = {
@@ -38,10 +38,6 @@ export function positionSchema(side: Side, version: string, issues: string[]) {
   };
 }
 
-const meaningful = (s: unknown): s is string => typeof s === "string" &&
-  s.trim().length >= 4 && s.length <= 2000 &&
-  !/^(?:同意|不同意|无|同上|待定|暂无|yes|no|ok|n\/a|none|todo|null|unknown)[。.! ]*$/i.test(s.trim());
-
 // Native structured output, CLI and text endpoints use one validator. Reject
 // missing, duplicated and foreign IDs rather than silently taking the first.
 export function parsePosition(raw: string, side: Side, state: Agreement): Position[] | null {
@@ -55,10 +51,10 @@ export function parsePosition(raw: string, side: Side, state: Agreement): Positi
     for (const item of obj.items) {
       if (!item || !state.issues.includes(item.id) || parsed.has(item.id) ||
           !(choices[side] as readonly string[]).includes(item.decision) ||
-          !meaningful(item.evidence)) return null;
+          !hasReviewEvidence(item.evidence)) return null;
       const position: Position = {id:item.id, decision:item.decision, evidence:item.evidence.trim()};
       if (side === "developer") {
-        if (Object.keys(item).length !== 4 || !meaningful(item.plan)) return null;
+        if (Object.keys(item).length !== 4 || !hasReviewEvidence(item.plan)) return null;
         position.plan = item.plan.trim();
       } else if (Object.keys(item).length !== 3) return null;
       parsed.set(item.id, position);

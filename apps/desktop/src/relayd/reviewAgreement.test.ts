@@ -36,6 +36,8 @@ it.each([
   ["foreign",{version:"abc",items:[dev[0],{...dev[1],id:"B3"}]}],
   ["attitude",{version:"abc",items:[dev[0],{...dev[1],evidence:"同意"}]}],
   ["empty plan",{version:"abc",items:[dev[0],{...dev[1],plan:" "}]}],
+  ["placeholder evidence",{version:"abc",items:[dev[0],{...dev[1],evidence:"具体依据"}]}],
+  ["placeholder plan",{version:"abc",items:[dev[0],{...dev[1],plan:"具体处理方式和验证方法"}]}],
   ["self-close",{version:"abc",items:[dev[0],{...dev[1],decision:"withdraw"}]}],
   ["ambiguous",{version:"abc",items:dev,approved:true}],
 ])("rejects a %s response", (_,payload)=>{

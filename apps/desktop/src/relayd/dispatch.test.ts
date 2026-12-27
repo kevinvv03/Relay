@@ -8,6 +8,7 @@ import { chatDispatch, ensureChatTables, recoverStaleRuns } from "./chat.js";
 import { closeDatabase, openDatabase, type Data } from "./db.js";
 import { createGroup } from "./groups.js";
 import * as codex from "./nativeCodex.js";
+import * as antigravity from "./nativeAntigravity.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -145,7 +146,7 @@ it("spends the second retry only on the new finding and accepts the final verifi
   expect(t.turn.mock.calls[8][0].prompt).not.toContain("old blocker");
   expect(t.turn.mock.calls[8][0].prompt).toContain("amend line one");
   expect(t.turn.mock.calls[9][0].prompt).not.toContain("amend line one");
-  t.call("reviewControl", { runId, epoch: final.controlEpoch, action: "test", status: "passed", detail: "verified", version: final.version });
+  t.call("reviewControl", { runId, epoch: final.controlEpoch, action: "test", status: "passed", detail: "result.txt content verified", version: final.version });
   t.call("accept", { runId, version: final.version });
   expect(t.state().state).toBe("accepted");
 });
@@ -369,7 +370,7 @@ it.each(["error", "not_run"])("stores %s without authorizing a write or acceptan
   expect(() => t.call("accept", { runId, version: first.version })).toThrow();
   expect(() => t.call("reviewControl", { ...record, status: "passed" })).toThrow();
   expect(t.turn).toHaveBeenCalledTimes(2);
-  t.call("reviewControl", { ...record, epoch: waiting.controlEpoch, status: "passed", detail: "verified" });
+  t.call("reviewControl", { ...record, epoch: waiting.controlEpoch, status: "passed", detail: "result.txt content verified" });
   t.call("accept", { runId, version: first.version });
   expect(t.state().state).toBe("accepted");
 });
@@ -593,4 +594,164 @@ it("scopes desktop delivery to a single local message and deduplicates the comma
   expect(connect).toHaveBeenCalledOnce();
   expect(t.turn).not.toHaveBeenCalled();
   expect(t.db.prepare("SELECT * FROM workspace_writers").all()).toHaveLength(0);
+});
+
+it("requires evidence for every previous finding when supplementing a selected review", {timeout:15000}, async () => {
+  const t = fixture();
+  writeFileSync(join(t.repo, "a.txt"), "selected");
+  writeFileSync(join(t.repo, "b.txt"), "excluded");
+  const issue = "a.txt:1 missing range guard";
+  const resolve = (evidence: string) => ok(JSON.stringify({
+    verdict:"approved", summary:"Checked", blocking:[], resolved:[{id:"B1", evidence}],
+  }));
+  t.turn.mockResolvedValueOnce(rejection([issue])).mockResolvedValueOnce(approved())
+    .mockResolvedValueOnce(resolve("无")).mockResolvedValueOnce(resolve("a.txt:1 meets the clarified requirement"));
+  const runId = t.send({mode:"review_once", content:"@Review inspect", version:t.call("preview").digest, sections:[0]}).id;
+  let result = await t.idle();
+  const version = result.version;
+  for (const verdict of ["changes_required", "needs_info", "needs_info"]) {
+    expect(result).toMatchObject({latestVerdict:verdict, version, findings:[{id:"B1", text:issue, opened:version}]});
+    expect(() => t.call("accept", {runId, version})).toThrow();
+    t.call("reviewControl", {runId, epoch:result.controlEpoch, action:"return", detail:"range is inclusive"});
+    result = await t.idle();
+    expect(t.turn.mock.calls.at(-1)![0].prompt).toContain(issue);
+  }
+  expect(result).toMatchObject({latestVerdict:"approved", findings:[{id:"B1", closed:{version, reviewer:expect.any(String)}}]});
+  for (const [call] of t.turn.mock.calls) {
+    expect(call).toMatchObject({readOnly:true, ephemeral:true});
+    expect(call.prompt).not.toContain("excluded");
+  }
+  t.call("accept", {runId, version});
+});
+
+it("leaves findings and supplements for the original scope out of a new review selection", async () => {
+  const t = fixture();
+  writeFileSync(join(t.repo, "a.txt"), "first section");
+  writeFileSync(join(t.repo, "b.txt"), "new section");
+  const version = t.call("preview").digest;
+  const issue = "first section is missing a case";
+  t.turn.mockResolvedValueOnce(rejection([issue])).mockResolvedValueOnce(rejection([issue]));
+  const runId = t.send({mode:"review_once", content:"check", version, sections:[0]}).id;
+  t.call("reviewControl", {runId, epoch:(await t.idle()).controlEpoch, action:"return", detail:"old clarification"});
+  t.call("reviewControl", {runId, epoch:(await t.idle()).controlEpoch, action:"takeover"});
+  t.call("reviewControl", {runId, epoch:t.state().controlEpoch, action:"handback", version, sections:[1]});
+  const fresh = await t.idle();
+  expect(t.turn.mock.calls[2][0].prompt).toContain("new section");
+  expect(t.turn.mock.calls[2][0].prompt).not.toMatch(/first section|old clarification/);
+  expect(fresh).toMatchObject({latestVerdict:"approved", findings:[], blocking:[]});
+  expect(t.call("state").messages).toContainEqual(expect.objectContaining({content:expect.stringContaining("未复核")}));
+  t.call("accept", {runId,version:fresh.version});
+});
+
+it("keeps the named reviewer, role rules and original images throughout independent checks", {timeout:15000}, async () => {
+  const t = fixture();
+  t.db.prepare("UPDATE group_members SET prompt_mode='override', prompt_text='dev-only-rule' WHERE role='developer'").run();
+  t.db.prepare(`INSERT INTO group_members
+    (id, group_id, display_name, role, agent_id, prompt_mode, prompt_text, session_id, sort_order, created_at)
+    VALUES ('second', ?, 'Second', 'code_reviewer', 'r', 'append', 'second-only-rule', '', 2, '')`).run((t.call("state").group as Data).id);
+  const images = ["data:image/png;base64,AA=="];
+  reviews(t, [rejection(["Missing guard"]), ok(JSON.stringify({verdict:"approved", summary:"Checked",
+    blocking:[], resolved:[{id:"B1", evidence:"result.txt:1 guard verified"}]}))]);
+  t.send({content:"@Dev @Second inspect the attached screenshot", images});
+  const final = await t.idle();
+  expect(final).toMatchObject({latestVerdict:"approved", findings:[{closed:{reviewer:"second"}}]});
+  const calls = t.turn.mock.calls.map(([o]) => o);
+  expect(calls.map(o=>o.readOnly)).toEqual([false,true,true,true,false,true]);
+  for (const [i, call] of calls.entries()) {
+    const byReviewer = [1,3,5].includes(i);
+    expect(call.images).toEqual(images);
+    expect(call.systemPrompt).toContain(byReviewer ? "second-only-rule" : "dev-only-rule");
+    expect(call.systemPrompt).not.toContain(byReviewer ? "dev-only-rule" : "second-only-rule");
+  }
+});
+
+it.each([
+  ["d","openai_compat","available"], ["d","antigravity_cli","available"],
+  ["r","deepseek_desktop","available"], ["r","acp_stdio","available"], ["r","codex_desktop","unavailable"],
+])("checks %s on %s (%s) before creating a repair or attempting a write", (id, kind, status) => {
+  const t = fixture();
+  t.db.prepare("UPDATE agent_connections SET kind=?,status=? WHERE id=?").run(kind,status,id);
+  expect(() => t.send()).toThrow(/连接|开发者|审查/);
+  expect(t.turn).not.toHaveBeenCalled();
+  expect(t.db.prepare("SELECT id FROM group_runs").all()).toEqual([]);
+});
+
+it("checks image support for the selected reviewer before the first development turn", () => {
+  const t = fixture();
+  t.db.prepare("UPDATE agent_connections SET kind='codex_cli' WHERE id='r'").run();
+  expect(() => t.send({images:["data:image/png;base64,AA=="]})).toThrow("图片");
+  expect(t.turn).not.toHaveBeenCalled();
+});
+
+it("keeps Antigravity development separate from project-free assessment and Codex review", {timeout:15000}, async () => {
+  const t = fixture();
+  t.db.prepare("UPDATE agent_connections SET kind='antigravity_desktop' WHERE id='d'").run();
+  let writes = 0;
+  const developer = vi.spyOn(antigravity,"runAntigravityDesktopTurn").mockImplementation(async o => {
+    if (o.workspacePath) writeFileSync(join(o.workspacePath,"result.txt"),"revision " + ++writes);
+    const reply = o.workspacePath ? "done" : position(o.prompt, "repair").reply;
+    return {ok:true, reply, error:"", conversationId:"new", unconfirmed:false};
+  });
+  reviews(t, [rejection(["missing guard"]), ok(JSON.stringify({verdict:"approved", summary:"Checked",
+    blocking:[], resolved:[{id:"B1", evidence:"result.txt:1 guard verified"}]}))]);
+  t.send();
+  const result = await t.idle();
+  expect(result).toMatchObject({round:2, latestVerdict:"approved"});
+  expect(developer.mock.calls.map(([o])=>[o.workspacePath, o.conversationId])).toEqual([
+    [result.workspace,""], ["",""], [result.workspace,""],
+  ]);
+  expect(developer.mock.calls[1][0].prompt).toContain("missing guard");
+  expect(t.turn.mock.calls.map(([o])=>o.readOnly && o.ephemeral)).toEqual([true,true,true]);
+});
+
+it("rejects placeholder test results and waiver reasons before acceptance", async () => {
+  const t = fixture();
+  const runId = t.send().id;
+  const {controlEpoch:epoch, version} = await t.idle();
+  for (const status of ["passed","waived","failed"])
+    expect(() => t.call("reviewControl", {runId, epoch, version, action:"test", status, detail:"无。"})).toThrow("测试结果");
+  expect(() => t.call("accept", {runId, version})).toThrow("测试");
+  t.call("reviewControl", {runId, epoch, version, action:"test", status:"waived", detail:"仅修正说明文档中的错字"});
+  t.call("accept", {runId,version});
+  expect(t.state().state).toBe("accepted");
+});
+
+it("reopens legacy placeholder closures for a fresh review on the same fragments", async () => {
+  const t = fixture();
+  writeFileSync(join(t.repo, "a.txt"), "selected");
+  const version = t.call("preview").digest;
+  const runId = t.send({mode:"review_once", content:"check", version}).id;
+  const review = await t.idle();
+  const payload = t.db.prepare("SELECT payload FROM run_checkpoints WHERE run_id=?").get(runId)?.payload;
+  const point = JSON.parse(String(payload));
+  point.findings = [{id:"B1", text:"old blocker", opened:version, closed:{version, reviewer:"r", evidence:"无"}}];
+  t.db.prepare("UPDATE run_checkpoints SET payload=? WHERE run_id=?").run(JSON.stringify(point),runId);
+  expect(() => t.call("accept", {runId, version})).toThrow("核销");
+  t.call("reviewControl",{runId, epoch:review.controlEpoch, action:"takeover"});
+  writeFileSync(join(t.repo, "b.txt"), "unrelated");
+  const changed = t.call("preview").digest;
+  t.call("reviewControl",{runId, epoch:t.state().controlEpoch, action:"handback", version:changed, sections:[0]});
+  expect((await t.idle()).latestVerdict).toBe("needs_info");
+  const prompt = t.turn.mock.calls.at(-1)![0].prompt;
+  expect(prompt).toContain("old blocker");
+  expect(prompt).not.toContain("unrelated");
+});
+
+it("rechecks reviewer availability between agreement and a new write", {timeout:15000}, async () => {
+  const t = fixture();
+  let writes = 0;
+  t.turn.mockImplementation(async o => {
+    if (o.systemPrompt?.startsWith("阻塞项核验")) {
+      const developer = o.systemPrompt.includes("你是开发者");
+      if (!developer) t.db.prepare("UPDATE agent_connections SET status='unavailable' WHERE id='r'").run();
+      return position(o.prompt, developer ? "repair" : "accept");
+    }
+    if (o.readOnly) return rejection(["missing guard"]);
+    writeFileSync(join(o.workspacePath,"result.txt"),"revision " + ++writes);
+    return ok("done");
+  });
+  t.send();
+  expect((await t.idle()).state).toBe("failed");
+  expect(writes).toBe(1);
+  expect(t.call("state").messages).toContainEqual(expect.objectContaining({content:expect.stringContaining("连接不可用")}));
 });

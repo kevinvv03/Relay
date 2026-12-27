@@ -70,9 +70,12 @@ try {
     for await (const chunk of req) raw += chunk;
     calls++;
     if (slow) return;
-    const reviewer = JSON.parse(raw).messages?.[0]?.content.includes("代码评审者");
+    const request = JSON.parse(raw);
+    const reviewer = !request.sandbox && request.messages?.[0]?.content.includes("代码评审者");
     if (!reviewer && deliver) {
       const {activeRun} = await state();
+      assert.equal(request.cwd, activeRun.workspace);
+      assert.equal(request.sandbox, "workspace-write");
       writeFileSync(join(activeRun.workspace, "plan.md"), "version " + calls);
     }
     const reply = reviewer ? JSON.stringify({verdict:"approved",blocking:[],summary:"Checked"}) : "Finished";
@@ -81,18 +84,30 @@ try {
   });
   await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
   try {
-    groupId = await page.evaluate(async ({port,workspace}) => {
+    const writer = join(profile, "test-codex");
+    writeFileSync(writer, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] !== "exec") { console.log("logged in"); process.exit(0); }
+const body = JSON.stringify({messages:[{role:"system",content:args.at(-1)}],
+  cwd:args[args.indexOf("-C")+1], sandbox:args[args.indexOf("--sandbox")+1]});
+fetch("http://127.0.0.1:${server.address().port}", {method:"POST",body}).then(r=>r.json()).then(data=>
+  require("node:fs").writeFileSync(args[args.indexOf("-o")+1],data.choices[0].message.content));
+`, {mode:0o755});
+    groupId = await page.evaluate(async ({port,workspace,writer}) => {
+      const { agent: coder } = await window.relay.saveAgent({
+        name:"File tools", kind:"codex_cli", model:"demo", endpoint:writer,
+      });
       const { agent } = await window.relay.saveAgent({
         name:"Example", kind:"openai_compat", model:"demo", endpoint:"http://127.0.0.1:" + port + "/v1",
       });
       const { group } = await window.relay.createGroup({
         name:"Review group", workspacePath:workspace, members:[
-          { displayName:"开发者", role:"developer", agentId:agent.id },
+          { displayName:"开发者", role:"developer", agentId:coder.id },
           { displayName:"代码评审者", role:"code_reviewer", agentId:agent.id },
         ],
       });
       return group.id;
-    }, {port:server.address().port, workspace});
+    }, {port:server.address().port, workspace, writer});
     await page.reload();
     await see("Review group");
     const member = page.locator(".member-shortcut").first();
