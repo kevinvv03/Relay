@@ -4,6 +4,7 @@ import { StatusBar } from "expo-status-bar";
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   Linking,
   Image,
   KeyboardAvoidingView,
@@ -20,6 +21,8 @@ import {
 } from "react-native";
 import { routePairingScan } from "./services/pairingScan";
 import { useProviderChats } from "./useProviderChats";
+import { ConversationList, type Selection } from "./components/ConversationList";
+import { DirectHistory } from "./components/DirectHistory";
 import { QrScannerModal } from "./components/QrScannerModal";
 import {
   MOBILE_PROVIDER_PRESETS,
@@ -29,7 +32,7 @@ import {
   controlRemoteRun,
   disconnectRemoteTunnel,
   fetchRemoteChatState,
-  fetchRemoteGroups,
+  fetchRemoteConversations,
   pairWithDesktop,
   pairWithTunnelUri,
   sendRemoteGroupMessage,
@@ -47,7 +50,7 @@ import {
 import type {
   MobileProviderConfig,
   PairedHostConfig,
-  RemoteGroupSummary,
+  RemoteConversations,
   RemoteMessage,
   RemoteMode,
   RemoteRun,
@@ -78,9 +81,20 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
   const [toast, setToast] = useState("");
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Remote group state
-  const [groups, setGroups] = useState<RemoteGroupSummary[]>([]);
-  const [activeGroup, setActiveGroup] = useState<RemoteGroupSummary | null>(null);
+  const [conversations, setConversations] = useState<RemoteConversations | null>(null);
+  const [selected, setSelected] = useState<Selection | null>(null);
+  const [query, setQuery] = useState("");
+  const [listError, setListError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const [chatError, setChatError] = useState(false);
+  const [chatLoading, setChatLoading] = useState(false);
+  const activeGroup = selected?.kind === "group"
+    ? conversations?.groups.find(group => group.id === selected.id) : undefined;
+  const activeDirect = selected?.kind === "direct"
+    ? conversations?.direct?.find(thread => thread.id === selected.id) : undefined;
+  const remoteFeed = useRef<ScrollView>(null);
+  const scrollToLatest = useRef(false);
+  const fetchingList = useRef(false);
   const [remoteMessages, setRemoteMessages] = useState<RemoteMessage[]>([]);
   const [activeRun, setActiveRun] = useState<RemoteRun | null>(null);
   const [remoteInput, setRemoteInput] = useState("");
@@ -169,8 +183,12 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
       disconnectRemoteTunnel();
       await clearPairedHost();
       setHost(null);
-      setGroups([]);
-      setActiveGroup(null);
+      setConversations(null);
+      setSelected(null);
+      setQuery("");
+      setListError("");
+      fetchingList.current = false;
+      setRefreshing(false);
       setRemoteMessages([]);
       setActiveRun(null);
       if (onDisconnect) onDisconnect(reason);
@@ -179,25 +197,38 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
     [notify,onDisconnect],
   );
 
-  const refreshGroups = useCallback(async () => {
-    if (!host) return;
+  const refreshGroups = useCallback(async (manual = false) => {
+    if (!host || fetchingList.current) return;
+    fetchingList.current = true;
+    if (manual) setRefreshing(true);
     const request = ++groupRequest.current;
     try {
-      const list = await fetchRemoteGroups(host);
+      const list = await fetchRemoteConversations(host);
       if (request !== groupRequest.current) return;
-      setGroups(list);
-      setActiveGroup((prev) =>
-        list.find(g => g.id === prev?.id) ?? list[0] ?? null,
-      );
+      setListError("");
+      setConversations(list);
+      setSelected(previous => {
+        if (!previous) return null;
+        const rows = previous.kind === "group" ? list.groups : list.direct;
+        return rows?.some(row => row.id === previous.id) ? previous : null;
+      });
     } catch (err) {
       if (request !== groupRequest.current) return;
       if (err instanceof UnauthorizedError) {
         await handleUnpair("授权已失效，请重新配对");
         return;
       }
-      notify(err instanceof Error ? err.message : "无法连接桌面端");
+      setListError("暂时无法刷新会话，请检查电脑连接。");
+      // Do not retain private data after losing contact with the desktop.
+      setConversations(null);
+      setSelected(null);
+    } finally {
+      if (request === groupRequest.current) {
+        fetchingList.current = false;
+        setRefreshing(false);
+      }
     }
-  }, [host, handleUnpair, notify]);
+  }, [host, handleUnpair]);
 
   const refreshActiveChat = useCallback(
     async (groupId: string, force = false, older = false) => {
@@ -213,6 +244,8 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
           refresh:current.filter(m=>m.status === "running").map(m=>m.id),
         });
         if (seq !== pollSeqRef.current) return;
+        setChatError(false);
+        if (!current.length && st.messages.length) scrollToLatest.current = true;
         const entries = new Map(current.map(m=>[m.id,m]));
         for (const m of st.messages) entries.set(m.id,m);
         cache.current = [...entries.values()].sort((a,b)=>(a.cursor ?? 0)-(b.cursor ?? 0));
@@ -224,33 +257,57 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
         if (seq !== pollSeqRef.current) return;
         if (err instanceof UnauthorizedError) {
           await handleUnpair("设备授权已撤销，请重新配对");
+        } else {
+          setChatError(true);
+          void refreshGroups();
         }
       } finally {
         if (seq === pollSeqRef.current) {
+          setChatLoading(false);
           pollInFlightRef.current = false;
         }
       }
     },
-    [host, handleUnpair],
+    [host, handleUnpair, refreshGroups],
   );
 
   useEffect(() => {
-    if (host && tab === "remote") {
-      void refreshGroups();
-    }
-  }, [host, tab, refreshGroups]);
-
-  useEffect(() => {
-    // With no active conversation there is no chat poll to notice revocation.
-    if (!onDisconnect || !host || activeGroup) return;
+    if (!host || tab !== "remote" || activeGroup) return;
+    void refreshGroups();
     const id = setInterval(() => void refreshGroups(), 5000);
     return () => clearInterval(id);
-  }, [onDisconnect,host,activeGroup,refreshGroups]);
+  }, [host, tab, activeGroup?.id, refreshGroups]);
+
+  // Keep IDs, invitation fragments and conversation titles out of browser history.
+  const openConversation = (next: Selection) => {
+    if (onDisconnect && Platform.OS === "web") window.history.pushState({detail: true}, "");
+    setSelected(next);
+  };
+  const backToList = () => {
+    if (onDisconnect && Platform.OS === "web" && window.history.state?.detail) window.history.back();
+    else setSelected(null);
+  };
+  useEffect(() => {
+    if (tab !== "remote" || !selected) return;
+    if (onDisconnect && Platform.OS === "web") {
+      const back = () => setSelected(null);
+      window.addEventListener("popstate", back);
+      return () => window.removeEventListener("popstate", back);
+    }
+    if (Platform.OS === "android") {
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        setSelected(null);
+        return true;
+      });
+      return () => sub.remove();
+    }
+  }, [tab, selected, onDisconnect]);
 
   useEffect(() => {
-    if (!host || !activeGroup || tab !== "remote") return;
-    const gid = activeGroup.id;
     cache.current=[];
+    scrollToLatest.current = false;
+    setChatError(false);
+    setChatLoading(Boolean(activeGroup));
     setMode("chat");
     setCanWrite(false);
     setScope(null);
@@ -259,6 +316,8 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
     pollInFlightRef.current = false;
     setRemoteMessages([]);
     setActiveRun(null);
+    if (!host || !activeGroup || tab !== "remote") return;
+    const gid = activeGroup.id;
     void refreshActiveChat(gid, true);
     const id = setInterval(() => void refreshActiveChat(gid), 1500);
     return () => {
@@ -271,10 +330,10 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
   const connectTunnel = async (uri: string) => {
     const paired = pairWithTunnelUri({ uri, deviceName });
     try {
-      const list = await fetchRemoteGroups(paired);
+      const list = await fetchRemoteConversations(paired);
       await savePairedHost(paired);
-      setGroups(list);
-      setActiveGroup(list[0] ?? null);
+      setConversations(list);
+      setSelected(null);
       setHost(paired);
       setPairUri("");
       setTab("remote");
@@ -369,6 +428,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
       pending.current=null;
       setScope(null);
       setRemoteInput("");
+      scrollToLatest.current = true;
       await refreshActiveChat(activeGroup.id);
     } catch (err) {
       if (target !== selection.current) return;
@@ -633,35 +693,23 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
                   <Text style={styles.hint}>{pairMode==="cloud"?"端到端加密，请勿分享配对链接":"仅在可信网络内使用局域网配对"}</Text>
                 </View>
               </ScrollView>
+            ) : !activeGroup && !activeDirect ? (
+              <ConversationList data={conversations} query={query} setQuery={setQuery}
+                error={listError} refreshing={refreshing} refresh={() => void refreshGroups(true)} open={openConversation}/>
             ) : (
               <View style={styles.flex}>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  style={styles.groupStrip}
-                  contentContainerStyle={{ paddingHorizontal: 12, gap: 8 }}
-                >
-                  {groups.map((g) => (
-                    <Pressable
-                      key={g.id}
-                      style={[
-                        styles.chip,
-                        activeGroup?.id === g.id && styles.chipActive,
-                      ]}
-                      onPress={() => setActiveGroup(g)}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          activeGroup?.id === g.id && styles.chipTextActive,
-                        ]}
-                      >
-                        {g.name}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </ScrollView>
-
+                <View style={styles.chatTopBar}>
+                  <Pressable accessibilityRole="button" accessibilityLabel="返回会话列表" onPress={backToList}
+                    style={{flexDirection: "row", alignItems: "center", minHeight: 44, paddingHorizontal: 8}}>
+                    <Feather name="chevron-left" color={accent} size={22}/>
+                    <Text style={styles.chipTextActive}>会话</Text>
+                  </Pressable>
+                  <Text accessibilityRole="header" numberOfLines={1} style={[styles.cardTitle, styles.flex]}>
+                    {activeGroup?.name || activeDirect?.title || "未命名私聊"}
+                  </Text>
+                  <Text style={styles.hint}>{activeGroup ? `${activeGroup.members.length} 位成员` : "私聊"}</Text>
+                </View>
+                {activeDirect ? <DirectHistory key={activeDirect.id} host={host} thread={activeDirect} unpair={handleUnpair}/> : <>
                 {activeRun &&
                   ["running", "paused", "awaiting_accept"].includes(activeRun.state) && (
                     <View style={styles.runBar}>
@@ -724,12 +772,20 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
 
                 <ScrollView
                   style={styles.feed}
+                  ref={remoteFeed}
+                  onContentSizeChange={() => {
+                    if (!scrollToLatest.current) return;
+                    remoteFeed.current?.scrollToEnd({animated: false});
+                    scrollToLatest.current = false;
+                  }}
                   contentContainerStyle={{ padding: 14, gap: 10 }}
                 >
+                  {chatLoading && <ActivityIndicator color={accent}/>}
+                  {chatError && <Text accessibilityRole="alert" style={styles.errText}>无法读取群聊，正在重试…</Text>}
                   {hasOlder && activeGroup && <Pressable style={styles.smallBtn} onPress={()=>void refreshActiveChat(activeGroup.id,true,true)}>
                     <Text style={styles.smallBtnText}>加载更早消息</Text>
                   </Pressable>}
-                  {remoteMessages.length === 0 && <View style={styles.intro}>
+                  {!chatLoading && !chatError && remoteMessages.length === 0 && <View style={styles.intro}>
                     <Feather name="users" color={accent} size={28} />
                     <Text style={styles.cardTitle}>{activeGroup ? "发起对话" : "暂无群聊"}</Text>
                     <Text style={styles.hint}>{activeGroup ? "点选成员，输入你想讨论的问题" : "请先在桌面端创建群聊"}</Text>
@@ -789,6 +845,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
                     )}
                   </Pressable>
                 </View>
+                </>}
               </View>
             ))}
 
@@ -1146,12 +1203,6 @@ const createStyles = (dark:boolean) => StyleSheet.create({
     borderRadius: 8,
   },
   primaryBtnText: { color: "white", fontWeight: "600", fontSize: 14 },
-  groupStrip: {
-    maxHeight: 62,
-    borderBottomWidth: 1,
-    borderBottomColor: dark ? "#303039" : "#EAEAEF",
-    paddingVertical: 8,
-  },
   chatTopBar: {
     flexDirection: "row",
     alignItems: "center",

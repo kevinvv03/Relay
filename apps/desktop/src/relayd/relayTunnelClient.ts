@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import type { Data } from "./db.js";
 import { decryptEnvelope, decryptEnvelopeV2, encryptEnvelope, encryptEnvelopeV2, ReplayGuard } from "./e2ee.js";
+import { directSummaries, readDirectHistory } from "./remoteHistory.js";
 import { logInfo, logWarn } from "./logger.js";
 import {
-  REMOTE_RPC_ALLOWLIST,
+  remoteMethods,
   sanitizeRemoteResponse,
   remoteParams,
   validateRemoteChatSendMode,
@@ -24,6 +25,7 @@ export interface RelayTunnelOptions {
   roomKey: string;
   dataDir: string;
   allowRemoteWrite: boolean;
+  allowDirectHistory?: boolean;
   dispatch: (dataDir: string, method: string, params: Data) => Promise<Data>;
   onStatusChange?: (status: TunnelStatus) => void;
 }
@@ -201,7 +203,8 @@ export class RelayTunnelClient {
       return;
     }
 
-    if (!REMOTE_RPC_ALLOWLIST.has(req.method)) {
+    const direct = isV2 && this.opts.allowDirectHistory === true;
+    if (!remoteMethods(direct).has(req.method)) {
       this.sendEncrypted(ws, { id: req.id, ok: false, error: "方法不在远程白名单内" }, isV2);
       return;
     }
@@ -215,12 +218,19 @@ export class RelayTunnelClient {
       cleanParams.mode = check.mode;
     }
     try {
+      if (req.method === "direct.history") {
+        const result = readDirectHistory(this.opts.dataDir, cleanParams);
+        this.sendEncrypted(ws, { id: req.id, ok: true, result }, isV2);
+        return;
+      }
       const rawResult = await this.opts.dispatch(this.opts.dataDir, req.method, cleanParams);
       const result = sanitizeRemoteResponse(req.method, cleanParams, rawResult, {
         transport: "e2ee-wss",
         encrypted: true,
         allowRemoteWrite: this.opts.allowRemoteWrite,
       });
+      if (req.method === "group.list" && cleanParams.includeDirect === true)
+        result.direct = direct ? directSummaries(this.opts.dataDir) : null;
       this.sendEncrypted(ws, { id: req.id, ok: true, result }, isV2);
     } catch (err) {
       this.sendEncrypted(

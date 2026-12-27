@@ -36,6 +36,7 @@ export function RemoteControlPanel({
   const [connMode, setConnMode] = useState<"cloud" | "lan">("cloud");
   const [relayUrl, setRelayUrl] = useState("");
   const [allowRemoteWrite, setAllowRemoteWrite] = useState(false);
+  const [allowDirectHistory, setAllowDirectHistory] = useState(false);
   const [busy, setBusy] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [client,setClient] = useState<"app"|"browser">("app");
@@ -53,6 +54,7 @@ export function RemoteControlPanel({
       setStatus(st);
       if (st.enabled) {
         setAllowRemoteWrite(st.allowRemoteWrite);
+        setAllowDirectHistory(Boolean(st.allowDirectHistory));
         setConnMode(st.tunnel ? "cloud" : "lan");
       }
     } catch (e) {
@@ -106,6 +108,7 @@ export function RemoteControlPanel({
       setBusy(true);
       try {
         setStatus(await window.relay.remoteStop());
+        setAllowDirectHistory(false);
       } catch (error) {
         setPairError("连接未关闭，请重试。" + String(error));
         return;
@@ -122,12 +125,14 @@ export function RemoteControlPanel({
     mode: "cloud" | "lan",
     writeAllowed: boolean,
     customRelay = relayUrl,
+    directAllowed = allowDirectHistory,
   ): Promise<RemoteBridgeStatus> => {
     const next = await window.relay.remoteStart(
       mode === "cloud"
         ? {
             allowLan: false,
             allowRemoteWrite: writeAllowed,
+            allowDirectHistory: directAllowed,
             useCloudTunnel: true,
             relayUrl:
               customRelay.trim() ||
@@ -137,6 +142,7 @@ export function RemoteControlPanel({
         : {
             allowLan: true,
             allowRemoteWrite: writeAllowed,
+            allowDirectHistory: directAllowed,
             useCloudTunnel: false,
           },
     );
@@ -155,6 +161,7 @@ export function RemoteControlPanel({
         setQrOpen(false);
         const next = await window.relay.remoteStop();
         setStatus(next);
+        setAllowDirectHistory(false);
         onNotify?.("已关闭手机远程控制");
       }
     } catch (e) {
@@ -164,21 +171,24 @@ export function RemoteControlPanel({
     }
   };
 
-  const toggleRemoteWrite = async (checked: boolean) => {
+  const togglePermission = async (permission: "write" | "history", checked: boolean) => {
+    const setPermission = permission === "write" ? setAllowRemoteWrite : setAllowDirectHistory;
     if (!status?.enabled) {
-      setAllowRemoteWrite(checked);
+      setPermission(checked);
       return;
     }
     if (busy) return;
-    const prev = allowRemoteWrite;
     setBusy(true);
     try {
       await window.relay.remoteStop();
-      await startBridge(connMode, checked);
-      setAllowRemoteWrite(checked);
-      onNotify?.(checked ? "已允许手机端修改本地代码" : "已切换为仅查看与对话");
+      await startBridge(connMode, permission === "write" ? checked : allowRemoteWrite,
+        status.tunnel?.relayUrl || relayUrl, permission === "history" ? checked : allowDirectHistory);
+      setPermission(checked);
+      onNotify?.(permission === "history"
+        ? checked ? "请重新扫码查看桌面私聊" : "已停止共享桌面私聊"
+        : checked ? "已允许手机端修改本地代码" : "已切换为仅查看与对话");
     } catch (e) {
-      setAllowRemoteWrite(prev);
+      setAllowDirectHistory(false);
       void refresh();
       onNotify?.(String(e).replace(/^.*Error: /, ""));
     } finally {
@@ -235,6 +245,7 @@ export function RemoteControlPanel({
       if (temporary.current) {
         try {
           setStatus(await window.relay.remoteStop());
+          setAllowDirectHistory(false);
           temporary.current = false;
         } catch {
           setQrOpen(true);
@@ -416,6 +427,23 @@ export function RemoteControlPanel({
 
         <div className="remote-row">
           <div className="remote-row-copy">
+            <b>允许查看桌面私聊</b>
+            <small>本次新配对的设备可只读查看所有未归档私聊的标题和文本。局域网传输未加密。切换后请重新扫码。</small>
+          </div>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              aria-label="允许查看桌面私聊"
+              checked={allowDirectHistory}
+              disabled={busy}
+              onChange={(e) => void togglePermission("history", e.target.checked)}
+            />
+            <span className="toggle-track" />
+          </label>
+        </div>
+
+        <div className="remote-row">
+          <div className="remote-row-copy">
             <b>允许修改本地代码</b>
             <small>开启后手机端可发起修复与团队任务</small>
           </div>
@@ -425,7 +453,7 @@ export function RemoteControlPanel({
               aria-label="允许修改本地代码"
               checked={allowRemoteWrite}
               disabled={busy}
-              onChange={(e) => void toggleRemoteWrite(e.target.checked)}
+              onChange={(e) => void togglePermission("write", e.target.checked)}
             />
             <span className="toggle-track" />
           </label>
@@ -524,6 +552,7 @@ export function RemoteControlPanel({
               <select aria-label="手机可访问的本机地址" value={ip} onChange={e=>setNetwork(e.target.value)}>
                 {status.lanIps.map(value=><option key={value}>{value}</option>)}
               </select>}
+            {status?.allowDirectHistory && <small>本次配对允许查看所有未归档的桌面私聊。</small>}
             {pairError && <small role="alert">{pairError}</small>}
             <div className="remote-qr-frame">
               {paired ? <Check size={68} color="#008459" aria-label="已配对" /> : qrValue ? (

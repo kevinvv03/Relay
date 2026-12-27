@@ -48,8 +48,10 @@ try {
   };
   await desktop.getByText("本机已连接",{exact:true}).first().waitFor();
   const id=await desktop.evaluate(async()=>{
-    const {agent}=await window.relay.saveAgent({name:"Demo",kind:"openai_compat",model:"demo",endpoint:"http://127.0.0.1:9/v1"});
-    const {group}=await window.relay.createGroup({name:"Mobile check",workspacePath:"",
+    const {agent}=await window.relay.saveAgent({name:"助手",kind:"openai_compat",model:"demo",endpoint:"http://127.0.0.1:9/v1"});
+    const {thread}=await window.relay.createDirectThread({agentId:agent.id,title:"梳理验收清单"});
+    await window.relay.directSend({threadId:thread.id,content:"检查版本号和安装说明"});
+    const {group}=await window.relay.createGroup({name:"导出问题排查",workspacePath:"",
       members:["developer","code_reviewer"].map((role,i)=>({role,agentId:agent.id,displayName:i?"Review":"Dev"})),
     });
     return group.id;
@@ -64,6 +66,7 @@ try {
   const link=await readCode();
   const {origin}=new URL(link);
   assert.equal((await status()).allowRemoteWrite,false);
+  assert.equal((await status()).allowDirectHistory,false);
   browser=await chromium.launch({channel:"chrome",headless:true});
   const screen={viewport:{width:390,height:844},isMobile:true,hasTouch:true};
   const phone=await browser.newPage(screen);
@@ -75,7 +78,12 @@ try {
   assert.match(page.headers()["content-security-policy"],/connect-src 'self'/);
   assert.equal(page.headers()["referrer-policy"],"no-referrer");
   assert.equal(page.headers()["cache-control"],"no-store");
-  await phone.getByText("Mobile check",{exact:true}).waitFor();
+  await phone.getByText("桌面会话",{exact:true}).waitFor();
+  await phone.getByText(/私聊未共享/).waitFor();
+  assert.equal(await phone.getByText("梳理验收清单").count(),0);
+  assert.equal(await phone.getByPlaceholder("@ 成员，输入消息…").count(),0);
+  const openGroup=()=>phone.getByRole("button",{name:"打开群聊 导出问题排查"}).click();
+  await openGroup();
   assert.ok(phone.url()===origin+"/connect","The page must remove the invitation fragment");
   assert.equal(await phone.getByRole("tab").count(),0);
   assert.equal(await phone.getByText(/API Key|API 密钥/).count(),0);
@@ -88,6 +96,8 @@ try {
   const note="Checked on the mobile page";
   await phone.getByPlaceholder("@ 成员，输入消息…").fill(note);
   await phone.getByText("发送",{exact:true}).click();
+  // A matching draft in the textarea is not a delivery receipt.
+  await phone.getByText("我",{exact:true}).first().waitFor();
   await phone.getByText(note,{exact:true}).first().waitFor();
   const visible=await desktop.evaluate(async({id,note})=>{
     const state=await window.relay.chatState(id);
@@ -108,12 +118,27 @@ try {
   await button("取消本次配对").click();
   const cancelled=await status();
   assert.ok(cancelled.enabled && !cancelled.pendingPair);
+  await desktop.locator(".toggle-switch").filter({has:desktop.getByLabel("允许查看桌面私聊")}).click();
+  await desktop.waitForFunction(async()=> (await window.relay.remoteStatus()).allowDirectHistory);
+  assert.equal((await status()).allowRemoteWrite,false);
   await button("浏览器扫码").click();
   await radio("应用扫码").waitFor();
   await phone.goto("about:blank");
   await phone.goto(await readCode());
-  await phone.getByText("Mobile check",{exact:true}).waitFor();
+  await phone.getByText("导出问题排查",{exact:true}).waitFor();
+  await phone.getByText("梳理验收清单",{exact:true}).waitFor();
   await button("完成").click();
+  if (process.env.RELAY_UI_SHOTS)
+    await phone.screenshot({path:join(process.env.RELAY_UI_SHOTS,"mobile-conversations.png")});
+  await phone.getByRole("button",{name:"打开私聊 梳理验收清单"}).click();
+  await phone.getByText("检查版本号和安装说明",{exact:true}).waitFor();
+  assert.equal(await phone.locator("textarea").count(),0);
+  await phone.getByRole("button",{name:"返回会话列表"}).click();
+  await openGroup();
+  await phone.getByText(note,{exact:true}).first().waitFor();
+  await phone.goBack();
+  await phone.getByText("桌面会话",{exact:true}).waitFor();
+  assert.ok(await phone.evaluate(()=>!localStorage.length && !sessionStorage.length));
   await phone.getByRole("button",{name:"断开"}).click();
   await phone.getByText("已断开连接",{exact:true}).waitFor();
   await desktop.waitForFunction(async()=> (await window.relay.remoteStatus()).devices.length===0);

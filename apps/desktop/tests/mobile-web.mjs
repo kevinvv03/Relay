@@ -33,14 +33,21 @@ try {
     let attempts = 0;
     let seq = 0;
     let testStatus;
+    let groups = ["Alpha", "Beta"];
+    let direct;
+    const calls = [];
     await page.routeWebSocket("wss://relay.test/**", socket => {
       const offline = ++attempts === 1;
       socket.onMessage(frame => {
         if (offline) return socket.close({code:1000});
         const {plaintext} = decryptEnvelopeV2(key, JSON.parse(String(frame)), {roomId,dir:"c2h"});
-        const {id,method} = JSON.parse(plaintext);
+        const {id,method,params} = JSON.parse(plaintext);
+        calls.push({method,params});
         const result = method === "group.list"
-          ? {groups:["Alpha","Beta"].map(name=>({id:name,name,members:[{id:"1",displayName:"Dev"}]}))}
+          ? {groups:groups.map(name=>({id:name,name,members:[{id:"1",displayName:"Dev"}]})),direct}
+          : method === "direct.history"
+          ? {messages:params.before ? [{id:"d1",role:"user",cursor:1,content:"Earlier"}]
+            : [{id:"d2",role:"assistant",cursor:2,content:"Latest"}], hasOlder:!params.before}
           : {messages:[],allowRemoteWrite:Boolean(testStatus),activeRun:testStatus ? {
               id:"run", mode:"repair_review", state:"awaiting_accept",
               latestVerdict:"approved", testStatus, version:"current", steps:[],
@@ -66,11 +73,25 @@ try {
     assert.equal(await page.getByLabel("配对链接").inputValue(),uri);
     await connect.click();
     await visible("已配对");
+    await visible("桌面会话");
+    await visible("当前桌面版本仅共享群聊，请更新桌面端。");
+    const open = name => page.getByRole("button",{name:"打开群聊 "+name, exact:true}).click();
+    const back = () => page.getByRole("button",{name:"返回会话列表"}).click();
+    const refresh = () => page.getByRole("button",{name:"刷新会话"}).click();
+    const search = page.getByLabel("搜索会话或成员");
+    assert.ok(calls.every(call=>call.method === "group.list"));
+    await search.fill("Alpha");
+    await page.getByText("Beta",{exact:true}).waitFor({state:"hidden"});
+    await open("Alpha");
     await visible("只读连接 · 写入需在桌面授权");
     await page.getByText("@Dev",{exact:true}).click();
     const draft = page.getByPlaceholder("@ 成员，输入消息…");
     assert.equal((await draft.inputValue()).trim(),"@Dev");
-    await page.getByText("Beta",{exact:true}).click();
+    await back();
+    await visible("桌面会话");
+    assert.equal(await search.inputValue(),"Alpha");
+    await page.getByRole("button",{name:"清除搜索"}).click();
+    await open("Beta");
     await page.waitForFunction(()=>document.querySelector("textarea")?.value==="");
     assert.equal(await draft.inputValue(),"");
     assert.equal(attempts,2);
@@ -97,12 +118,37 @@ try {
     const before=attempts;
     await openInvite(uri.replace("wss://","ws://").replace("wss%3A","ws%3A"));
     await visible("此页面没有有效的配对信息");
+    groups = ["1"];
+    direct = null;
     await openInvite(uri);
     await page.getByText(/relay\.test/).first().waitFor();
     assert.equal(attempts,before);
     await connect.click();
     await visible("加密连接");
-    await visible("Alpha");
+    await visible("桌面会话");
+    await page.getByText(/私聊未共享/).waitFor();
+    assert.equal(await draft.count(),0);
+    await open("1");
+    await visible("发起对话");
+    assert.equal(page.url(),origin+"/");
+    await page.goBack();
+    await visible("桌面会话");
+    groups = [];
+    direct = [{id:"1",title:"Release notes",agentName:"Sam"}];
+    await refresh();
+    await visible("暂无群聊，请先在电脑上新建群聊。");
+    await page.getByRole("button",{name:"打开私聊 Release notes"}).click();
+    await visible("只读 · 回复和附件请在电脑查看");
+    await visible("Latest");
+    assert.equal(await draft.count(),0);
+    await page.getByRole("button",{name:"加载更早消息"}).click();
+    await visible("Earlier");
+    assert.ok(calls.some(c=>c.method==="direct.history" && c.params.before===2));
+    await back();
+    await visible("桌面会话");
+    direct = [];
+    await refresh();
+    await visible("暂无未归档的桌面私聊。");
     assert.equal(attempts,before+1);
     assert.equal(await page.getByRole("tab").count(),0);
     await page.getByRole("button",{name:"断开"}).click();

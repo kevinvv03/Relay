@@ -20,6 +20,12 @@ export const REMOTE_RPC_ALLOWLIST = new Set([
   "chat.reviewControl",
 ]);
 
+const WITH_DIRECT_HISTORY = new Set([...REMOTE_RPC_ALLOWLIST, "direct.history"]);
+
+export function remoteMethods(allowDirectHistory: boolean) {
+  return allowDirectHistory ? WITH_DIRECT_HISTORY : REMOTE_RPC_ALLOWLIST;
+}
+
 export const ALLOWED_REMOTE_MODES = new Set([
   "chat",
   "review_once",
@@ -73,7 +79,7 @@ export function remoteParams(raw:Data, method:string, write:boolean):Data {
   return params;
 }
 
-function publicText(value:unknown) {
+export function publicText(value:unknown) {
   return typeof value === "string" ? value.replace(/(?:\/Users\/|\/home\/|\/private\/|[A-Z]:\\)[^\s]+/g,"[本机路径]") : value;
 }
 

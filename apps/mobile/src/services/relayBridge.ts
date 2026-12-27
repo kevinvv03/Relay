@@ -1,6 +1,7 @@
 import type {
   PairedHostConfig,
-  RemoteGroupSummary,
+  RemoteConversations,
+  RemoteDirectMessage,
   RemoteMessage,
   RemoteMode,
   RemoteRun,
@@ -130,14 +131,18 @@ async function callRemoteRpc<T>(
   return data.result as T;
 }
 
-export async function fetchRemoteGroups(
+export async function fetchRemoteConversations(
   host: PairedHostConfig,
-): Promise<RemoteGroupSummary[]> {
-  const res = await callRemoteRpc<{ groups: RemoteGroupSummary[] }>(
-    host,
-    "group.list",
-  );
-  return res.groups ?? [];
+): Promise<RemoteConversations> {
+  return callRemoteRpc(host, "group.list", {includeDirect: true});
+}
+
+export async function fetchDirectHistory(
+  host: PairedHostConfig,
+  threadId: string,
+  before?: number,
+): Promise<{messages: RemoteDirectMessage[]; hasOlder: boolean}> {
+  return callRemoteRpc(host, "direct.history", {threadId, before});
 }
 
 export async function fetchRemoteChatState(

@@ -27,6 +27,7 @@ export interface RemoteGroupSummary {
   id: string;
   name: string;
   workspacePath: string;
+  pinned?: boolean;
   members: Array<{
     id: string;
     displayName: string;
@@ -70,4 +71,26 @@ export interface ChatMessageItem {
   content: string;
   reasoning?: string;
   error?: string;
+}
+
+export interface RemoteDirectSummary {
+  id: string;
+  title: string;
+  agentName: string;
+  pinned: boolean;
+}
+
+export interface RemoteConversations {
+  groups: RemoteGroupSummary[];
+  // Older desktops omit this field. A current desktop returns null without a grant.
+  direct?: RemoteDirectSummary[] | null;
+}
+
+export interface RemoteDirectMessage {
+  id: string;
+  cursor: number;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: string;
+  status: string;
 }
