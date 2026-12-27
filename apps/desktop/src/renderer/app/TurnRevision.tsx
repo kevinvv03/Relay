@@ -60,17 +60,14 @@ export function TurnActions({kind,ownerId,turn,content,onRevised,fresh}:Owner & 
       </div>
       <div className="modal-body">
         {editing && draft ? <>
-          <textarea autoFocus aria-label="编辑上一条消息" value={draft.text} disabled={busy} rows={6}
-            onChange={event=>setDraft({...draft,text:event.target.value})}/>
-          <p>仅重发框内文字，当前输入草稿和附件会保留。</p>
-          {kind==="group" && <p>按编辑后的 @ 点名重新发送，成员仍可使用当前授权的工具。{(fresh || draft.source.fresh) && "本次跳过群记忆。"}</p>}
+          <textarea autoFocus aria-label="编辑上一条消息" value={draft.text} disabled={busy} rows={4}
+            onChange={event=>{setError("");setDraft({...draft,text:event.target.value});}}/>
+          <p>{kind === "group" && (fresh || draft.source.fresh) && "本轮跳过群记忆。"}原有改动会保留，重发可能再次执行操作。</p>
         </> : <>
-          <p>确认撤回这条消息和本轮所有回复？</p>
           <blockquote>{draft?.text || "图片消息"}</blockquote>
-          {draft && !draft.source.editable && <p>涉及附件或特殊上下文。如需重发，请重新选择发送内容。</p>}
+          <p>撤回这条消息和全部回复？原记录仍可查看，已执行的操作不会撤销。</p>
+          {draft && !draft.source.editable && <p>重发时需重新选择附件或引用内容。</p>}
         </>}
-        <p>原消息和回复将保留在本机供查阅，不再作为对话历史发送。涉及的原生会话将断开续聊，可能需要补充早前上下文。</p>
-        <p>不会删除其他应用里的消息、恢复文件或撤销已经执行的操作。</p>
         {error && <p role="alert">{error}</p>}
       </div>
       <div className="modal-foot">

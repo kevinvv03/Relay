@@ -58,6 +58,9 @@ try {
     await action("编辑后重发");
     const edit = page.getByLabel("编辑上一条消息",{exact:true});
     assert.equal(await edit.inputValue(),prefix+"旧的日期");
+    const revision = page.locator(".turn-dialog[open]");
+    assert.match(await revision.innerText(), /重发可能再次执行操作/);
+    assert.equal(await revision.locator("p").count(),1);
     if (prefix) {
       await edit.fill("@没有此人 请改日期");
       await button("确认重发").click();
@@ -66,6 +69,7 @@ try {
       assert.equal(requests.length,start+2);
     }
     await edit.fill(prefix+"新的日期");
+    await revision.getByRole("alert").waitFor({state:"hidden"});
     if (process.env.RELAY_UI_SHOTS)
       await page.screenshot({path:join(process.env.RELAY_UI_SHOTS,prefix?"group-edit.png":"direct-edit.png")});
     await button("确认重发").click();
@@ -74,6 +78,9 @@ try {
     assert.ok(JSON.stringify(requests.at(-1)).includes("新的日期"));
     assert.ok(!JSON.stringify(requests.at(-1)).includes("旧的日期"));
     await action("撤回上一轮");
+    assert.match(await revision.innerText(), /原记录仍可查看，已执行的操作不会撤销/);
+    if (process.env.RELAY_UI_SHOTS)
+      await page.screenshot({path:join(process.env.RELAY_UI_SHOTS,prefix?"group-withdraw.png":"direct-withdraw.png")});
     await button("确认撤回").click();
     await page.locator(".turn-marker").filter({hasText:"已撤回一轮对话"}).waitFor();
     assert.equal(await input.inputValue(),"另一条草稿");
