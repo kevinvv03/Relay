@@ -74,7 +74,7 @@ function validateMembers(db: DatabaseSync, rawMembers: unknown, groupId?: string
     }
     let promptMode = String(item.promptMode ?? "").trim();
     if (promptMode === "inherit") promptMode = "";
-    if (promptMode && !VALID_PROMPT_MODES.has(promptMode)) {
+    if (promptMode && promptMode !== "inherit_append" && !VALID_PROMPT_MODES.has(promptMode)) {
       throw new Error(`成员「${displayName}」的提示词模式无效`);
     }
     const rawPrompt = String(item.promptText ?? "");
@@ -85,7 +85,7 @@ function validateMembers(db: DatabaseSync, rawMembers: unknown, groupId?: string
     if (Buffer.byteLength(promptText, "utf8") > 16000) {
       throw new Error(`成员「${displayName}」的提示词超过 16000 字节`);
     }
-    if ((promptMode === "append" || promptMode === "override") && !promptText) {
+    if (promptMode && promptMode !== "default" && !promptText) {
       throw new Error(`成员「${displayName}」的自定义提示词不能为空`);
     }
     if (promptMode === "" || promptMode === "default") {

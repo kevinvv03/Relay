@@ -19,7 +19,7 @@ const revise = {checks, decision: "revise", summary: "Needs work", revisions: [{
 const approve = {checks, decision: "approve", summary: "Complete", title:"Approved deck", revisions: []};
 
 async function fixture(response: (index:number, request:string) => Promise<unknown>, workspacePath = "",
-  options: {manualClaims?:boolean; apiOnly?:boolean; custom?:boolean} = {}) {
+  options: {manualClaims?:boolean; apiOnly?:boolean; custom?:boolean; inherit?:boolean} = {}) {
   const dir = mkdtempSync(join(tmpdir(), "relay-team-"));
   const requests: string[] = [];
   const claims: string[] = [];
@@ -54,7 +54,7 @@ fetch("http://127.0.0.1:${addr.port}", {method:"POST",body}).then(r=>r.json()).t
   const group = createGroup(dir, {name:"Group", workspacePath, members:["Research","Lead","Design"].map(displayName => ({
     displayName, role:displayName === "Design" ? "developer" : "general",
     agentId:displayName === "Design" ? writer.id : agent.id,
-    ...(options.custom && displayName === "Design" ? {promptMode:"override", promptText:"specialist-private-rule"} : {}),
+    ...(options.custom && displayName === "Design" ? {promptMode:options.inherit ? "inherit_append" : "override", promptText:"specialist-private-rule"} : {}),
   }))});
   const call = (method:string, args:Data = {}) => chatDispatch(dir,"chat." + method, {groupId:group.id, ...args});
   const send = (content="/PPT @Lead 示例 @Research @Design") => call("send", {mode:"team", commandId:"brief", content});
@@ -339,6 +339,35 @@ const oneTask = {summary:"One",delegations:[{memberId:"Design",task:"Write a not
 const oneApproval = {...approve, checks:[checks[0]]};
 const acceptClaim = {claimed:true,reason:"This fits my brief"};
 const declineClaim = {claimed:false,reason:"Unavailable this week"};
+
+it("layers current global and group rules only into the specialist's own steps", async () => {
+  const f = await fixture(async index => [
+    {description:"Event editor"}, oneTask, acceptClaim, {result:"Final copy"}, oneApproval,
+  ][index-1], "", {manualClaims:true, custom:true, inherit:true});
+  try {
+    configureBuiltinRole(f.dir, {id:"developer", promptMode:"override", promptText:"global-editor-rule"});
+    f.send("/分工 @Lead prepare event");
+    await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+    for (const rule of ["global-editor-rule", "specialist-private-rule"]) {
+      expect(f.requests.map(req => req.includes(rule))).toEqual([true,false,true,true,false]);
+    }
+    expect(f.requests[2]).toContain("只判断能否完成");
+    expect(f.requests[3]).toContain("只做已认领的工作");
+    expect(f.requests[4]).toContain("交叉检查数值");
+  } finally { f.close(); }
+});
+
+it.each(["append","override"])("blocks a profile quoting only inherited global %s rules", async promptMode => {
+  const f = await fixture(async () => ({description:"Global-editor-rule"}), "", {custom:true, inherit:true});
+  try {
+    configureBuiltinRole(f.dir, {id:"developer", promptMode, promptText:"global-editor-rule"});
+    f.send("/分工 @Lead prepare event");
+    await expect.poll(()=>f.state().state).toBe("failed");
+    expect(f.requests).toHaveLength(1);
+    expect(f.messages().at(-1)?.content).toContain("能力说明重复了成员提示词");
+    expect(JSON.stringify(f.messages())).not.toMatch(/global-editor-rule/i);
+  } finally { f.close(); }
+});
 
 it("routes a private prompt through a short description and resumes a declined claim at reassignment", async () => {
   let release!: () => void;

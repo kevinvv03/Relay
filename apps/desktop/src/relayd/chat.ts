@@ -33,7 +33,7 @@ import { runDeepseekTurn } from "./nativeDeepseek.js";
 import { runZcodeTurn } from "./nativeZcode.js";
 import {
   buildExecutionPrompt,
-  resolvePrompt,
+  memberPromptText,
   resolveRole,
   type RoleSpec,
 } from "./roles.js";
@@ -1446,15 +1446,18 @@ function memberRoleSpec(dataDir: string, member: Data): RoleSpec {
   const overrideText = String(member.promptText ?? "").trim();
   if (
     overrideMode === "default" ||
+    overrideMode === "inherit_append" ||
     overrideMode === "append" ||
     overrideMode === "override"
   ) {
-    const defaultPrompt = base.defaultPrompt || base.effectivePrompt || "";
     return {
       ...base,
       promptMode: overrideMode,
       promptText: overrideText,
-      effectivePrompt: resolvePrompt(defaultPrompt, overrideMode, overrideText),
+      // Keep inherited private rules separate for the public profile check.
+      inheritedPromptText: overrideMode === "inherit_append" || (base.source === "custom" && overrideMode !== "override")
+        ? base.promptText : undefined,
+      effectivePrompt: memberPromptText(base, overrideMode, overrideText),
     };
   }
   return base;

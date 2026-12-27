@@ -254,12 +254,14 @@ export type DirectMessage = {
   updatedAt: string;
 };
 
+export type GroupPromptMode = "" | PromptMode | "inherit_append";
+
 export type GroupMemberDraft = {
   id?: string;
   displayName: string;
   role: AgentRole;
   agentId: string;
-  promptMode?: "" | PromptMode;
+  promptMode?: GroupPromptMode;
   promptText?: string;
   sessionId?: string;
 };
@@ -272,7 +274,7 @@ export type GroupMember = {
   roleSource?: "builtin" | "custom";
   roleAccessMode?: RoleAccessMode;
   rolePromptMode?: PromptMode;
-  promptMode?: "" | PromptMode;
+  promptMode?: GroupPromptMode;
   promptText?: string;
   sessionId?: string;
   structuredVerdict?: boolean;

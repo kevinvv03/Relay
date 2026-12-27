@@ -151,6 +151,12 @@ try {
   assert.ok((await preview.innerText()).includes("Team note"));
   assert.ok(!(await preview.innerText()).includes("Global override"));
   assert.equal(await leaderDetails.locator("pre").innerText(),leaderRules);
+  await button("沿用全局并追加").click();
+  assert.ok((await preview.innerText()).includes("Global override"));
+  assert.ok((await preview.innerText()).includes("Team note"));
+  const stages = promptDetails.filter({hasText:"团队协作各阶段的附加规则"});
+  await stages.locator("summary").click();
+  assert.equal(await stages.locator("dt").count(), 6);
   await button("跟随角色").click();
   await label("成员 3 角色").selectOption({label:"Inspector"});
   const roleId = await label("成员 3 角色").inputValue();
