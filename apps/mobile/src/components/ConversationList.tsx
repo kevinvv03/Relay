@@ -93,7 +93,7 @@ const createStyles = (dark: boolean) => {
     heading: {color: ink, fontSize: 24, fontWeight: "700"},
     refresh: {width: 44, height: 44, alignItems: "center", justifyContent: "center"},
     search: {flexDirection: "row", gap: 9, alignItems: "center", backgroundColor: panel, borderRadius: 13, paddingLeft: 12},
-    input: {flex: 1, minHeight: 46, fontSize: 16, color: ink},
+    input: {flex: 1, minWidth: 0, minHeight: 46, fontSize: 16, color: ink},
     titleRow: {flexDirection: "row", gap: 8, alignItems: "center", paddingTop: 22, paddingBottom: 6},
     section: {fontWeight: "600", fontSize: 15, color: muted},
     count: {fontSize: 12, fontWeight: "600", paddingVertical: 3, paddingHorizontal: 7, borderRadius: 8, backgroundColor: panel, color: muted},

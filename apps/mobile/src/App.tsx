@@ -18,6 +18,7 @@ import {
   TextInput,
   View,
   useColorScheme,
+  useWindowDimensions,
 } from "react-native";
 import { routePairingScan } from "./services/pairingScan";
 import { useProviderChats } from "./useProviderChats";
@@ -62,6 +63,11 @@ type TabKey = "home" | "remote" | "chat" | "settings";
 
 export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void}={}) {
   const dark = useColorScheme() === "dark";
+  const {height, fontScale} = useWindowDimensions();
+  // On short screens keep the conversation header and composer available.
+  // Run actions and modes scroll with history instead of squeezing it out.
+  const [chatHeight,setChatHeight] = useState(height);
+  const compactGroup = chatHeight < 420 * Math.max(1, fontScale);
   const styles = useMemo(()=>{
     const base = createStyles(dark);
     if (!onDisconnect) return base;
@@ -94,6 +100,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
     ? conversations?.direct?.find(thread => thread.id === selected.id) : undefined;
   const remoteFeed = useRef<ScrollView>(null);
   const scrollToLatest = useRef(false);
+  const atLatest = useRef(true);
   const fetchingList = useRef(false);
   const [remoteMessages, setRemoteMessages] = useState<RemoteMessage[]>([]);
   const [activeRun, setActiveRun] = useState<RemoteRun | null>(null);
@@ -306,6 +313,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
   useEffect(() => {
     cache.current=[];
     scrollToLatest.current = false;
+    atLatest.current = true;
     setChatError(false);
     setChatLoading(Boolean(activeGroup));
     setMode("chat");
@@ -527,8 +535,82 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
     return <SafeAreaView style={styles.container}><ActivityIndicator color={accent}/></SafeAreaView>;
   }
 
+  const runActions = activeRun &&
+    ["running", "paused", "awaiting_accept"].includes(activeRun.state) && (
+      <View style={styles.runBar}>
+        <Text style={styles.runText}>
+          {activeRun.takeover ? "人工接管" : states[activeRun.state]} · {modes[activeRun.mode]} {activeRun.version?.slice(0,8)}
+          {activeRun.latestVerdict === "approved" ? " · 审查通过" : activeRun.latestVerdict === "needs_info" ? " · 待补充" : activeRun.latestVerdict === "changes_required" ? " · 需返修" : ""}
+          {activeRun.testStatus === "passed" ? " · 测试通过" : activeRun.testStatus === "waived" ? " · 免测" : activeRun.testStatus === "error" ? " · 环境故障，待处理" :
+            activeRun.testStatus === "not_run" ? " · 未执行，待验证" : activeRun.testStatus === "failed" ? " · 测试失败" :
+            activeRun.mode === "repair_review" && activeRun.latestVerdict === "approved" ? " · 请在电脑核对测试" : ""}
+        </Text>
+        <View style={styles.rowGap}>
+          {activeRun.state === "running" && (
+            <>
+              <Pressable
+                style={styles.smallBtn}
+                disabled={controlBusy}
+                onPress={() => void handleControl("pause")}
+              >
+                <Text style={styles.smallBtnText}>暂停</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.smallBtn, styles.dangerBtn]}
+                disabled={controlBusy}
+                onPress={() => void handleControl("stop")}
+              >
+                <Text style={styles.dangerText}>终止</Text>
+              </Pressable>
+            </>
+          )}
+          {activeRun.state === "paused" && !activeRun.takeover && (
+            <Pressable
+              style={styles.smallBtn}
+              disabled={controlBusy}
+              onPress={() => void handleControl("resume")}
+            >
+              <Text style={styles.smallBtnText}>恢复</Text>
+            </Pressable>
+          )}
+          {canWrite && activeRun.mode !== "chat" && activeRun.mode !== "team" && activeRun.state !== "running" &&
+            <Pressable style={styles.smallBtn} disabled={controlBusy} onPress={()=>void handleControl(activeRun.takeover?"handback":"takeover")}>
+              <Text style={styles.smallBtnText}>{activeRun.takeover ? "交还重审":"接管"}</Text>
+            </Pressable>}
+          {canWrite && !activeRun.takeover && activeRun.state === "awaiting_accept" && activeRun.mode !== "team" &&
+            <Pressable style={styles.smallBtn} disabled={controlBusy || !remoteInput.trim()} onPress={()=>void handleControl("return")}>
+              <Text style={styles.smallBtnText}>{remoteInput.trim()?"退回":"填写退回意见"}</Text>
+            </Pressable>}
+          {canWrite && !activeRun.takeover && activeRun.state === "awaiting_accept" && (activeRun.mode === "team" ||
+            (activeRun.latestVerdict === "approved" && (activeRun.mode !== "repair_review" || ["passed","waived"].includes(activeRun.testStatus ?? "")))) && (
+            <Pressable
+              style={styles.primarySmallBtn}
+              disabled={controlBusy}
+              onPress={() => void handleControl("accept")}
+            >
+              <Text style={styles.primaryBtnText}>验收通过</Text>
+            </Pressable>
+          )}
+        </View>
+      </View>
+    );
+  const permission = <Text style={styles.runText}>{scope ? "确认分享本机当前差异 · "+scope.size+" 字符 · "+scope.digest.slice(0,8) : canWrite ? "已允许远程写入" : "只读连接 · 写入需在桌面授权"}</Text>;
+  const modePicker = <View style={{paddingHorizontal:12,gap:8}}>
+    {(!compactGroup || !scope) && permission}
+    <View style={{flexDirection:"row",flexWrap:"wrap",gap:6}}>
+      {(Object.keys(modes) as RemoteMode[]).map(key=>{
+        const locked = !canWrite && ["repair_review","team"].includes(key);
+        return <Pressable key={key} disabled={locked || remoteBusy} accessibilityState={{selected:key===mode,disabled:locked}}
+          style={[styles.chip,key===mode && styles.chipActive,locked && {opacity:0.45}]}
+          onPress={()=>{setMode(key); setScope(null);}}>
+          <Text style={[styles.chipText,key===mode && styles.chipTextActive]}>{modes[key]}</Text>
+        </Pressable>;
+      })}
+    </View>
+  </View>;
+
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={[styles.container, Platform.OS === "web" && {maxHeight:height}]}>
       <StatusBar style={dark ? "light":"dark"} />
       {onDisconnect && <View style={styles.webHeader}>
         <Text style={styles.brand}>Relay</Text>
@@ -697,8 +779,8 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
               <ConversationList data={conversations} query={query} setQuery={setQuery}
                 error={listError} refreshing={refreshing} refresh={() => void refreshGroups(true)} open={openConversation}/>
             ) : (
-              <View style={styles.flex}>
-                <View style={styles.chatTopBar}>
+              <View style={styles.flex} onLayout={e=>setChatHeight(e.nativeEvent.layout.height)}>
+                <View style={[styles.chatTopBar, compactGroup && {paddingVertical:0}]}>
                   <Pressable accessibilityRole="button" accessibilityLabel="返回会话列表" onPress={backToList}
                     style={{flexDirection: "row", alignItems: "center", minHeight: 44, paddingHorizontal: 8}}>
                     <Feather name="chevron-left" color={accent} size={22}/>
@@ -707,72 +789,27 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
                   <Text accessibilityRole="header" numberOfLines={1} style={[styles.cardTitle, styles.flex]}>
                     {activeGroup?.name || activeDirect?.title || "未命名私聊"}
                   </Text>
-                  <Text style={styles.hint}>{activeGroup ? `${activeGroup.members.length} 位成员` : "私聊"}</Text>
+                  {activeGroup && compactGroup ?
+                    <Pressable accessibilityRole="button" accessibilityLabel="查看任务与切换模式"
+                      style={{minHeight:44,flexDirection:"row",alignItems:"center",gap:4}}
+                      onPress={()=>remoteFeed.current?.scrollTo({y:0,animated:false})}>
+                      <Feather name="sliders" color={accent} size={16}/>
+                      <Text style={styles.chipTextActive}>{runActions && activeRun ? states[activeRun.state] : modes[mode]}</Text>
+                    </Pressable> :
+                    <Text style={styles.hint}>{activeGroup ? `${activeGroup.members.length} 位成员` : "私聊"}</Text>}
                 </View>
                 {activeDirect ? <DirectHistory key={activeDirect.id} host={host} thread={activeDirect} unpair={handleUnpair}/> : <>
-                {activeRun &&
-                  ["running", "paused", "awaiting_accept"].includes(activeRun.state) && (
-                    <View style={styles.runBar}>
-                      <Text style={styles.runText}>
-                        {activeRun.takeover ? "人工接管" : states[activeRun.state]} · {modes[activeRun.mode]} {activeRun.version?.slice(0,8)}
-                        {activeRun.latestVerdict === "approved" ? " · 审查通过" : activeRun.latestVerdict === "needs_info" ? " · 待补充" : activeRun.latestVerdict === "changes_required" ? " · 需返修" : ""}
-                        {activeRun.testStatus === "passed" ? " · 测试通过" : activeRun.testStatus === "waived" ? " · 免测" : activeRun.testStatus === "error" ? " · 环境故障，待处理" :
-                          activeRun.testStatus === "not_run" ? " · 未执行，待验证" : activeRun.testStatus === "failed" ? " · 测试失败" :
-                          activeRun.mode === "repair_review" && activeRun.latestVerdict === "approved" ? " · 请在电脑核对测试" : ""}
-                      </Text>
-                      <View style={styles.rowGap}>
-                        {activeRun.state === "running" && (
-                          <>
-                            <Pressable
-                              style={styles.smallBtn}
-                              disabled={controlBusy}
-                              onPress={() => void handleControl("pause")}
-                            >
-                              <Text style={styles.smallBtnText}>暂停</Text>
-                            </Pressable>
-                            <Pressable
-                              style={[styles.smallBtn, styles.dangerBtn]}
-                              disabled={controlBusy}
-                              onPress={() => void handleControl("stop")}
-                            >
-                              <Text style={styles.dangerText}>终止</Text>
-                            </Pressable>
-                          </>
-                        )}
-                        {activeRun.state === "paused" && !activeRun.takeover && (
-                          <Pressable
-                            style={styles.smallBtn}
-                            disabled={controlBusy}
-                            onPress={() => void handleControl("resume")}
-                          >
-                            <Text style={styles.smallBtnText}>恢复</Text>
-                          </Pressable>
-                        )}
-                        {canWrite && activeRun.mode !== "chat" && activeRun.mode !== "team" && activeRun.state !== "running" &&
-                          <Pressable style={styles.smallBtn} disabled={controlBusy} onPress={()=>void handleControl(activeRun.takeover?"handback":"takeover")}>
-                            <Text style={styles.smallBtnText}>{activeRun.takeover ? "交还重审":"接管"}</Text>
-                          </Pressable>}
-                        {canWrite && !activeRun.takeover && activeRun.state === "awaiting_accept" && activeRun.mode !== "team" &&
-                          <Pressable style={styles.smallBtn} disabled={controlBusy || !remoteInput.trim()} onPress={()=>void handleControl("return")}>
-                            <Text style={styles.smallBtnText}>{remoteInput.trim()?"退回":"填写退回意见"}</Text>
-                          </Pressable>}
-                        {canWrite && !activeRun.takeover && activeRun.state === "awaiting_accept" && (activeRun.mode === "team" ||
-                          (activeRun.latestVerdict === "approved" && (activeRun.mode !== "repair_review" || ["passed","waived"].includes(activeRun.testStatus ?? "")))) && (
-                          <Pressable
-                            style={styles.primarySmallBtn}
-                            disabled={controlBusy}
-                            onPress={() => void handleControl("accept")}
-                          >
-                            <Text style={styles.primaryBtnText}>验收通过</Text>
-                          </Pressable>
-                        )}
-                      </View>
-                    </View>
-                  )}
-
+                {!compactGroup && runActions}
                 <ScrollView
                   style={styles.feed}
                   ref={remoteFeed}
+                  onScroll={({nativeEvent:e})=>{
+                    atLatest.current = e.contentSize.height - e.layoutMeasurement.height - e.contentOffset.y < 16;
+                  }}
+                  onLayout={()=>{
+                    if (atLatest.current && remoteMessages.length) remoteFeed.current?.scrollToEnd({animated:false});
+                  }}
+                  keyboardShouldPersistTaps="handled"
                   onContentSizeChange={() => {
                     if (!scrollToLatest.current) return;
                     remoteFeed.current?.scrollToEnd({animated: false});
@@ -780,6 +817,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
                   }}
                   contentContainerStyle={{ padding: 14, gap: 10 }}
                 >
+                  {compactGroup && <>{runActions}{modePicker}</>}
                   {chatLoading && <ActivityIndicator color={accent}/>}
                   {chatError && <Text accessibilityRole="alert" style={styles.errText}>无法读取群聊，正在重试…</Text>}
                   {hasOlder && activeGroup && <Pressable style={styles.smallBtn} onPress={()=>void refreshActiveChat(activeGroup.id,true,true)}>
@@ -811,19 +849,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
                   ))}
                 </ScrollView>
 
-                <View style={{paddingHorizontal:12,gap:8}}>
-                  <Text style={styles.runText}>{scope ? "确认分享本机当前差异 · "+scope.size+" 字符 · "+scope.digest.slice(0,8) : canWrite ? "已允许远程写入" : "只读连接 · 写入需在桌面授权"}</Text>
-                  <View style={{flexDirection:"row",flexWrap:"wrap",gap:6}}>
-                    {(Object.keys(modes) as RemoteMode[]).map(key=>{
-                      const locked = !canWrite && ["repair_review","team"].includes(key);
-                      return <Pressable key={key} disabled={locked || remoteBusy} accessibilityState={{selected:key===mode,disabled:locked}}
-                        style={[styles.chip,key===mode && styles.chipActive,locked && {opacity:0.45}]}
-                        onPress={()=>{setMode(key); setScope(null);}}>
-                        <Text style={[styles.chipText,key===mode && styles.chipTextActive]}>{modes[key]}</Text>
-                      </Pressable>;
-                    })}
-                  </View>
-                </View>
+                {compactGroup ? scope && <View style={{paddingHorizontal:12}}>{permission}</View> : modePicker}
                 <View style={styles.composer}>
                   <TextInput placeholderTextColor={muted}
                     style={[styles.input, styles.composerInput]}
@@ -1271,7 +1297,7 @@ const createStyles = (dark:boolean) => StyleSheet.create({
     borderTopColor: dark ? "#303039" : "#EAEAEF",
     alignItems: "flex-end",
   },
-  composerInput: { flex: 1, maxHeight: 100 },
+  composerInput: { flex: 1, minWidth: 0, maxHeight: 100 },
   toast: {
     position: "absolute",
     top: 56,

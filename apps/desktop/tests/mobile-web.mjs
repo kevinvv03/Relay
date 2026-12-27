@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { chromium } from "playwright-core";
+import {checkDirectChat, checkVisualKeyboard} from "./mobile-direct.mjs";
 import {
   buildTunnelPairUri, decryptEnvelopeV2, encryptEnvelopeV2, generateRoomId, generateRoomKey,
 } from "../dist/relayd/e2ee.js";
@@ -48,7 +49,8 @@ try {
           : method === "direct.history"
           ? {messages:params.before ? [{id:"d1",role:"user",cursor:1,content:"Earlier"}]
             : [{id:"d2",role:"assistant",cursor:2,content:"Latest"}], hasOlder:!params.before}
-          : {messages:[],allowRemoteWrite:Boolean(testStatus),activeRun:testStatus ? {
+          : {messages:testStatus ? [{id:"notice",senderKind:"agent",memberName:"Dev",
+              cursor:1,content:"Review summary"}] : [],allowRemoteWrite:Boolean(testStatus),activeRun:testStatus ? {
               id:"run", mode:"repair_review", state:"awaiting_accept",
               latestVerdict:"approved", testStatus, version:"current", steps:[],
             } : null};
@@ -101,6 +103,32 @@ try {
       assert.equal(await page.getByText("验收通过",{exact:true}).count(),status === "passed" ? 1 : 0);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), label);
     }
+    // The full client also reserves space for the app header and bottom tabs.
+    await page.setViewportSize({width:568,height:320});
+    const compactTools = page.getByRole("button",{name:"查看任务与切换模式"});
+    await compactTools.waitFor();
+    const summary = page.getByText("Review summary",{exact:true});
+    await summary.scrollIntoViewIfNeeded();
+    const inView = locator => locator.evaluate(el => {
+      const box=el.getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && box.left >= 0 && box.top >= 0 &&
+        box.right <= innerWidth && box.bottom <= innerHeight &&
+        el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+    });
+    assert(await inView(summary),"Group history should remain reachable on short screens");
+    await compactTools.click();
+    const accept = page.getByText("验收通过",{exact:true});
+    assert(await inView(accept),"Run controls should remain reachable");
+    await page.getByText("团队协作",{exact:true}).click();
+    const task=page.getByPlaceholder("输入任务要求…");
+    await task.fill("Check this");
+    assert(await inView(task));
+    assert(await inView(page.getByText("发送",{exact:true})));
+    await page.setViewportSize({width,height:780});
+    await compactTools.waitFor({state:"hidden"});
+    assert.equal(await task.inputValue(),"Check this");
+    await checkVisualKeyboard(page,task);
+    await compactTools.waitFor({state:"hidden"});
     await page.getByRole("tab",{name:"模型对话"}).click();
     await visible("与模型直接对话");
     await page.getByRole("tab",{name:"设置"}).click();
@@ -128,6 +156,16 @@ try {
     await visible("桌面会话");
     await page.getByText(/私聊未共享/).waitFor();
     assert.equal(await draft.count(),0);
+    await page.setViewportSize({width:320,height:568});
+    const largeText=await page.addStyleTag({content:"html { -webkit-text-size-adjust: 150% !important; text-size-adjust: 150% !important; }"});
+    await search.fill("1");
+    const clear=page.getByRole("button",{name:"清除搜索"});
+    assert(await inView(clear),"The clear button must fit a narrow screen with larger text");
+    assert(await search.evaluate(el=>el.getBoundingClientRect().right<=320));
+    await clear.click();
+    assert.equal(await search.inputValue(),"");
+    await largeText.evaluate(el=>el.remove());
+    await page.setViewportSize({width,height:780});
     await open("1");
     await visible("发起对话");
     assert.equal(page.url(),origin+"/");
@@ -157,7 +195,6 @@ try {
     assert.deepEqual(errors,[]);
     await page.close();
   }
-  const {checkDirectChat} = await import("./mobile-direct.mjs");
   await checkDirectChat(browser, root);
 } finally {
   await browser.close();
