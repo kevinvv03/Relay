@@ -125,7 +125,36 @@ describe("conversation management",()=>{
     db().exec("UPDATE agent_connections SET endpoint='other'");
     expect((await preview(group,"archive")).eligible).toEqual([]);
     db().exec("UPDATE agent_connections SET kind='antigravity_desktop'");
-    expect(String((await preview(group,"archive")).excluded)).toContain("未提供");
+    expect((await preview(group,"archive")).excluded).toEqual([
+      "dev · Antigravity 原生应用 · 已绑定会话，Relay 暂不支持同步归档",
+      "review · Antigravity 原生应用 · 未绑定会话，Relay 暂不支持同步归档",
+    ]);
+  });
+  it("distinguishes Antigravity continuity from local management for each action",async()=>{
+    db().exec("UPDATE agent_connections SET kind='antigravity_desktop'");
+    db().prepare("INSERT INTO direct_bindings VALUES (?,?,?)").run(direct,"private-session",dir);
+    for (const [action,verb] of [["archive","归档"],["restore","恢复"],["delete","删除"]]) {
+      const p = await preview(direct,action);
+      expect(p.eligible).toEqual([]);
+      expect(p.excluded).toEqual(["Sandbox · Antigravity 原生应用 · 已绑定会话，Relay 暂不支持同步"+verb]);
+      expect(JSON.stringify(p)).not.toContain("private-session");
+      await expect(change(direct,action,{sync:true})).rejects.toThrow("没有可同步的会话");
+      await change(direct,action);
+      if (action !== "delete")
+        expect(db().prepare("SELECT session FROM direct_bindings").get()?.session).toBe("private-session");
+    }
+  });
+  it("offers only the exclusive Codex binding in a mixed group", async()=>{
+    const {rpc}=host();
+    owner("dev");
+    db().exec(`INSERT INTO agent_connections (id,name,kind,endpoint,model,status,detail,checked_at,created_at)
+      VALUES ('ag','Other','antigravity_desktop','','','detected','','','');
+      UPDATE group_members SET agent_id='ag', session_id='private-session' WHERE id='review'`);
+    const p=await preview(group,"archive");
+    expect(p.eligible).toEqual(["dev"]);
+    expect(p.excluded).toEqual(["review · Antigravity 原生应用 · 已绑定会话，Relay 暂不支持同步归档"]);
+    await change(group,"archive",{sync:true});
+    expect(rpc.mock.calls.map(c=>c[1].threadId)).toEqual(["native-dev","native-dev"]);
   });
   it("keeps native actions opt-in and ignores renderer-provided targets",async()=>{
     const {rpc,close}=host();

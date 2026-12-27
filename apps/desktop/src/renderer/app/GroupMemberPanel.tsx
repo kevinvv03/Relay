@@ -14,6 +14,15 @@ import {
 } from "./model";
 import { DEFAULT_USER_PROFILE, type UserProfile } from "./userProfile";
 
+function conversationHint(member: GroupMember, project: string) {
+  if (member.agentKind === "openai_compat") return "由 Relay 提供上下文，可在「群记忆」中管理。";
+  if (member.agentKind === "antigravity_desktop" && member.roleAccessMode === "read_only")
+    return project ? "Antigravity 无法保证项目只读，请换用支持只读的连接。" :
+      "无项目的只读对话每轮新开会话，历史由 Relay 按授权提供。";
+  if (!member.agentKind) return "请先选择连接。";
+  return member.sessionId ? "已绑定。单独 @ 此成员时会尝试续用原会话。" : "尚未绑定应用会话。";
+}
+
 export function GroupMemberPanel({
   group,
   activeRun,
@@ -133,6 +142,8 @@ export function GroupMemberPanel({
                           ? "执行中"
                           : agentStatusLabels[m.agentStatus] || m.agentStatus}
                       </dd>
+                      <dt>普通对话</dt>
+                      <dd>{conversationHint(m, group.workspacePath)}</dd>
                       {isRunning && activeRun?.requirement && (
                         <>
                           <dt>当前任务</dt>
@@ -140,6 +151,13 @@ export function GroupMemberPanel({
                         </>
                       )}
                     </dl>
+                    {m.agentKind && m.agentKind !== "openai_compat" && <details>
+                      <summary>何时另开会话？</summary>
+                      <small>
+                        在桌面「对话」中，多人点名或本次跳过历史时会分开处理。团队任务、修复工作树和独立审查不沿用普通对话。
+                        可在回复旁点「查看输入」核对「续聊」标记。
+                      </small>
+                    </details>}
                     {m.agentKind === "claude_desktop" && m.sessionId && (
                       <ClaudeHandoff kind="group" id={group.id} member={m.id} disabled={isRunning} />
                     )}

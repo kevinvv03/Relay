@@ -260,9 +260,12 @@ try {
   await act("Renamed team","置顶");
   await row("Renamed team").locator(".conv-pin-badge").waitFor();
   await act("Renamed team","归档");
-  const checkbox = page.getByRole("checkbox");
-  await checkbox.waitFor();
-  assert.ok(await checkbox.isDisabled() && !(await checkbox.isChecked()));
+  await see("仅在 Relay 归档");
+  const archive = page.getByRole("dialog", {name:"归档群聊"});
+  assert.equal(await archive.getByRole("checkbox").count(), 0);
+  assert.match(await archive.innerText(), /Dev · API 对话由 Relay 管理/);
+  await archive.getByText("哪些会话可以同步？").click();
+  assert.match(await archive.innerText(), /独立审查使用的临时会话不在同步范围内/);
   await shot("archive-local");
   await button("确认归档").click();
   await closed();

@@ -1299,7 +1299,9 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
       ? "\n\n【本轮工作树】只在下列根目录内工作。优先用相对路径，需要绝对路径时逐字使用 JSON 中的目录，" +
         "不要猜测或缩写目录名。答复中用项目相对路径引用文件。\n" + JSON.stringify({root:opts.workspacePath})
       : "";
-    const fullPrompt = "【成员职责】\n" + opts.systemPrompt + location + "\n\n" + opts.prompt;
+    const fullPrompt = "【成员职责】\n" + opts.systemPrompt + location +
+      "\n宿主可能截断长答复。请精简最终回复，尽量在 2400 字符内保留要求的格式、关键结论和证据。" +
+      "\n\n" + opts.prompt;
     try {
       const res = await runAntigravityDesktopTurn({
         onInput,
@@ -2194,7 +2196,8 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
         } else {
           const cancelled = ctx.controller.signal.aborted;
           updateMessage(dataDir, String(msg.id), {
-            content: cancelled ? "已终止" : "执行失败",
+            content: cancelled ? "已终止" :
+              member.agentKind === "antigravity_desktop" && res.reply ? res.reply : "执行失败",
             status: cancelled ? "cancelled" : "failed",
             error: res.error,
           });

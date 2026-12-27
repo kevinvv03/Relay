@@ -100,7 +100,7 @@ export function GroupChat({
 }) {
   const [messages, setMessages] = useState<GroupMessage[]>([]);
   const [activeRun, setActiveRun] = useState<GroupRun | null>(null);
-  const [pendingWriter, setPendingWriter] = useState<{runId:string; root:string; settling:boolean; antigravity?: "unknown" | "conflict" | "reply" | "pending"} | null>(null);
+  const [pendingWriter, setPendingWriter] = useState<{runId:string; root:string; settling:boolean; antigravity?: "unknown" | "conflict" | "reply" | "truncated" | "pending"} | null>(null);
   const { draft, snapshot } = useDraft(`group:${group.id}`);
   const { mode, input, replyTarget, delivery, fresh } = snapshot;
   const setDelivery = draft.setter("delivery");
@@ -652,6 +652,7 @@ export function GroupChat({
               <small title={pendingWriter.root}>{pendingWriter.antigravity
                 ? ({
                     reply: "Antigravity 已有迟到回复，尚未采纳。请核对会话和文件。",
+                    truncated: "Antigravity 已结束，宿主记录的答复被截断。请在原应用核对答复和文件。",
                     pending: "Antigravity 已接收本轮输入，尚未确认结束。请勿重复派发。",
                     unknown: "暂时无法确认 Antigravity 的执行状态，目录仍受保护。",
                     conflict: "Antigravity 会话有其他输入，请先核对实际写入。",

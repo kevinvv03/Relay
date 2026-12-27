@@ -105,7 +105,7 @@ export function ConversationRow({item, selected, pinned, pin, busy, choose, chil
 
 const instructions = {
   archive:"从左栏收起，保留全部历史。可在「已归档」中恢复。",
-  restore:"会话将回到原列表。仅恢复本地时，仍在 Codex 归档的线程会解除绑定。",
+  restore:"会话将回到原列表。",
   delete:"永久删除 Relay 中的会话、消息与成员绑定。不会删除项目文件或连接。",
   clear:"清空 Relay 中的全部消息，保留会话与指令。原生会话将解除绑定。此操作无法撤销。",
   instructions:"仅影响此私聊之后的回复，保留全部历史。若已绑定原生会话，下次发送时将新建会话。",
@@ -180,13 +180,23 @@ export function ConversationDialog({selection,close,changed}: {
         <textarea rows={5} maxLength={8000} aria-label="会话指令" value={value} disabled={saving}
           placeholder="例如，先给出结论，再列出依据。" onChange={e=>setValue(e.target.value)} />)}
       {preview && canSync && <div className="conversation-sync">
-        <label><input type="checkbox" checked={sync}
-          disabled={!preview.eligible.length || saving} onChange={e=>setSync(e.target.checked)} />
-          同时{verb}关联的 Agent 会话{preview.eligible.length ? "（"+preview.eligible.length+"）" : ""}
-        </label>
-        {preview.eligible.length > 0 && <small>Codex · {preview.eligible.join("、")}。操作可能影响子线程。
-          {action === "delete" && "删除后无法恢复。"}</small>}
-        {preview.excluded.length > 0 && <small>仅本地处理<br/>{preview.excluded.join("\n")}</small>}
+        {preview.eligible.length > 0 && <>
+          <label><input type="checkbox" checked={sync}
+            disabled={saving} onChange={e=>setSync(e.target.checked)} />
+            同时在 Codex {verb}关联会话（{preview.eligible.length}）
+          </label>
+          <small>{preview.eligible.join("、")}。执行前会核对项目和会话状态。
+            {action === "archive" && "同步归档也会尝试归档子会话。"}
+            {action === "restore" && "不勾选时，仍在 Codex 归档的会话会解除绑定。"}
+            {action === "delete" && "同步删除会永久删除这些会话和子会话。"}</small>
+        </>}
+        {preview.excluded.length > 0 && <small>
+          <strong>仅在 Relay {verb}</strong><br/>{preview.excluded.join("\n")}
+        </small>}
+        {group && <details>
+          <summary>哪些会话可以同步？</summary>
+          <p>可选范围限于 Relay 创建、仅由本群成员单独使用的 Codex 绑定会话。多人点名、团队任务、修复工作树和独立审查使用的临时会话不在同步范围内。</p>
+        </details>}
       </div>}
       <div className="actions">
         <button type="button" disabled={saving} onClick={close}>取消</button>
