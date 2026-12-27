@@ -9,7 +9,7 @@ export interface MentionRange {
 export function findMentionQuery(text: string, caret: number): MentionRange | null {
   const safeCaret = Math.max(0, Math.min(caret, text.length));
   const before = text.slice(0, safeCaret);
-  const match = before.match(/(?:^|\s)@([^\s@]*)$/);
+  const match = before.match(/(?:^|[\s、，。,.!！?？:：;；])@([^\s@、，。,.!！?？:：;；]*)$/);
   if (!match) return null;
   const query = match[1] ?? "";
   const atIndex = safeCaret - query.length - 1;
@@ -348,4 +348,22 @@ export function collectArtifacts(messages: GroupMessage[]) {
     }
   }
   return [...unique.values()];
+}
+
+export function groupMessageText(
+  input: string, replyTarget: {sender: string; snippet: string} | null,
+  attachments: {name:string; content:string}[],
+) {
+  const parts: string[] = [];
+  if (replyTarget) {
+    parts.push(formatQuotePrefix(replyTarget.sender, replyTarget.snippet));
+  }
+  if (input.trim()) {
+    parts.push(input.trim());
+  }
+  for (const att of attachments) {
+    const ext = att.name.split(".").pop() || "txt";
+    parts.push(`\n\n附件：\`${att.name}\`\n\`\`\`${ext}\n${att.content}\n\`\`\``);
+  }
+  return parts.join("").trim();
 }

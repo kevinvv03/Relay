@@ -66,6 +66,14 @@ describe("delegated team work", () => {
       expect(() => apply(s,{...approval, checks:invalid})).toThrow();
       expect(s.approved).toBeUndefined();
     }
+    for (const invalid of [
+      {...approval, blocking:["unresolved"]}, {...approval,summary:"未通过，仍需补充"},
+      {...approval,checks:[{...a,decision:"reject"},b]},
+      ...["无","OK.","...","同上"].map(evidence=>({...approval,checks:[{...a,evidence},b]})),
+    ]) {
+      expect(() => apply(s,invalid)).toThrow();
+      expect(s.approved).toBeUndefined();
+    }
     const revise = {...approval,decision:"revise",revisions:[{task:2,feedback:"Fix"}]};
     for (let i=1;i<=3;i++) {
       if (i === 3) expect(() => apply(s, revise)).toThrow("上限");

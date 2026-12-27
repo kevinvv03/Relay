@@ -1,9 +1,9 @@
 import { SendButton } from "./SendButton";
-import { parseMentions, presentationRequest, teamDelivery } from "../../relayd/mentions";
+import { GROUP_MESSAGE_BYTES, unknownMention, parseMentions, presentationRequest, teamDelivery } from "../../relayd/mentions";
 import { useDraft } from "./drafts";
 import { useEffect, useRef, useState } from "react";
 import { AtSign, FileText, ImagePlus, Paperclip, Smile, Square, X } from "lucide-react";
-import { applyMention, findMentionQuery, type MentionRange } from "./chatUtils";
+import { groupMessageText, applyMention, findMentionQuery, type MentionRange } from "./chatUtils";
 import { CollaborationModeSelector, MODE_OPTIONS } from "./CollaborationModeSelector";
 import {
   extractImageFilesFromClipboard,
@@ -168,8 +168,8 @@ export function MessageComposer({
       await addImageFiles(imgFiles);
     }
     for (const file of textFiles) {
-      if (file.size > 64 * 1024) {
-        onNotify(`文件「${file.name}」超过 64 KB，暂不支持直接附带全文`);
+      if (file.size > GROUP_MESSAGE_BYTES) {
+        onNotify(`文件「${file.name}」超过群消息上限 8,000 字节，请选择片段`);
         continue;
       }
       try {
@@ -216,7 +216,11 @@ export function MessageComposer({
   };
   const orphan = Boolean(presentation ? presentation.error : team?.error) || input.trim() === "@" || Boolean(team &&
     (input.trim() === "/讨论" || input.trim() === "/分工" || (team.discussion && !team.targets.length)));
-  const hasContent = !orphan && Boolean(input.trim() || attachments.length > 0 || images.length > 0);
+  const unknown = unknownMention(input, members);
+  const bytes = new TextEncoder().encode(groupMessageText(input, replyTarget, attachments)).length;
+  const issue = bytes > GROUP_MESSAGE_BYTES ? "正文、引用和附件超过 8,000 字节，请缩短 " + (bytes - GROUP_MESSAGE_BYTES) + " 字节"
+    : unknown && !orphan ? "群内没有 " + unknown + "，请检查点名" : "";
+  const hasContent = !issue && !orphan && Boolean(input.trim() || attachments.length > 0 || images.length > 0);
 
   const desktop = mode === "chat" && !replyTarget && !images.length && !attachments.length
     ? members.find(m => m.agentKind === "codex_desktop" && m.sessionId && input.trimStart().startsWith("@" + m.displayName + " "))
@@ -346,6 +350,7 @@ export function MessageComposer({
             </div>
           )}
 
+          {issue && <div role="alert" className="delivery-hint">{issue}</div>}
           {team && (
             <div className="delivery-hint" role="status">
               <span>{presentation ? presentation.error || "PPT · @" + presentation.leader?.displayName + " 分工复核，最多返修两次"

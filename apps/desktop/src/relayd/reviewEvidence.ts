@@ -90,11 +90,23 @@ export function assertVersion(dir: string, expected: ReviewSnapshot) {
     throw new Error("工作区版本已变化，请交还重审");
 }
 
+// Disallow placeholders, including with punctuation, spacing and invisible
+// characters. A substantive statement is still a claim, not a verified test.
+export function hasReviewEvidence(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 2000) return false;
+  const plain = value.normalize("NFKC").replace(/[\s\p{Cf}]/gu, "");
+  const words = plain.replace(/[\p{P}\p{S}]/gu, "");
+  return plain.length >= 4 && /[\p{L}\p{N}]/u.test(words) &&
+    !/^(?:同意|不同意|无|无证据|同上|待定|暂无|待补充|已解决|已修复|已验证|验证通过|测试通过|没有问题|不适用)$/u.test(words) &&
+    !/^(?:具体依据|具体处理方式和验证方法|本版文件位置核对结果或撤回原因)$/u.test(words) &&
+    !/^(?:yes|no|ok|na|none|todo|tbd|null|unknown|fixed|resolved|verified|passed|approved)$/iu.test(words);
+}
+
 export function resolvedAll(previous: string[], resolved: unknown, ids?:string[]) {
-  if (!previous.length) return true;
+  if (!previous.length && resolved === undefined) return true;
   if (!Array.isArray(resolved) || resolved.length !== previous.length) return false;
   return previous.every((_, i) => resolved.some(item =>
-    item?.id === (ids?.[i] ?? "B" + (i + 1)) && typeof item.evidence === "string" && item.evidence.trim().length > 0));
+    item?.id === (ids?.[i] ?? "B" + (i + 1)) && hasReviewEvidence(item.evidence)));
 }
 
 export const reviewSchema = {
@@ -124,7 +136,7 @@ export function reconcileFindings(
   const ledger = previous.map(finding=>{
     if (finding.closed || blocking.includes(finding.text) || !Array.isArray(resolved)) return finding;
     const match = resolved.filter(item=>item?.id===finding.id);
-    const evidence = match.length===1 && typeof match[0]?.evidence==="string" ? match[0].evidence.trim() : "";
+    const evidence = match.length===1 && hasReviewEvidence(match[0]?.evidence) ? match[0].evidence.trim() : "";
     return evidence ? {...finding,closed:{version,reviewer,evidence}} : finding;
   });
   for (const text of blocking) {

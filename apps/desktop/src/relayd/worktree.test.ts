@@ -56,7 +56,7 @@ describe("git worktree isolation", () => {
 
 it("requires distinct evidence for every blocking item", () => {
   const before = ["test","code"];
-  const item = {id:"B1", evidence:"verified"};
+  const item = {id:"B1", evidence:"line 1"};
   expect(resolvedAll(before,[item,item])).toBe(false);
   expect(resolvedAll(before,[item,{id:"B2",evidence:""}])).toBe(false);
   expect(resolvedAll(before,[item,{id:"B2",evidence:"line 2"}])).toBe(true);
@@ -71,3 +71,12 @@ it("keeps prior blockers open until a reviewer supplies evidence and never reuse
   expect(three.filter(f=>!f.closed).map(f=>f.id)).toEqual(["B2","B3"]);
   expect(one[0].closed).toBeUndefined();
 });
+
+it.each(["无","已解决","待补充"," N/A. ","OK","???","TODO","verified","本版文件位置、核对结果或撤回原因","\u200b\u200b\u200b\u200b"])(
+  "keeps a blocker open on placeholder evidence %j", evidence => {
+    const resolution = [{id:"B1", evidence}];
+    expect(resolvedAll(["open"], resolution)).toBe(false);
+    const open = reconcileFindings([], "v1", "r", ["open"], []);
+    expect(reconcileFindings(open,"v2","r",[],resolution)).toEqual(open);
+  },
+);

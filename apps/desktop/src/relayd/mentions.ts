@@ -1,3 +1,5 @@
+export const GROUP_MESSAGE_BYTES = 8000;
+
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -26,20 +28,20 @@ export function teamDelivery<T extends {id?: unknown; displayName?: unknown; rol
   const text = authoredText(body).trim();
   const invited = parseMentions(body, members);
   const explicit = /^\/讨论(?:\s|$)/u.test(text);
-  const question = text.replace(/^(?:@[^\s，,。:：]+[\s，,。:：]+)+/u, "");
+  const question = text.replace(/^(?:@[^\s、，,。:：]+[\s、，,。:：]+)+/u, "");
   const collective = /^(?:请|麻烦)?(?:你们|大家|各位|所有人|全体成员|每个人)[，,\s]*(?:请|都|分别|各自|各|轮流|来|一起|也|先|可以)*\s*(?:谈谈|聊聊|说说|分享|发表|怎么看|怎么想|给出|讲讲|评价|讨论一下|觉得|有何|有什么)/u;
   const opinions = /(?:看法|见解|观点|意见|建议|想法|怎么[看想]|觉得|利弊|感受|优缺点)/u;
   const english = /^(?:can |could |would )?(?:each of you|everyone|you all|all of you)[, ]+(?:please )?(?:share|give|tell|weigh in|comment)\b/i;
-  const discussion = explicit || (collective.test(question) && opinions.test(question)) || english.test(question);
+  const discussion = explicit || (invited.length > 1 && /^(?:请)?(?:一起)?讨论/u.test(question)) || (collective.test(question) && opinions.test(question)) || english.test(question);
   if (!discussion) {
     const request = text.replace(/^\/分工(?:\s+|$)/u, "");
-    const firstMention = request.search(/(?<!\S)@/);
+    const firstMention = request.search(/(?<![^\s、，。,.!！?？:：;；])@/);
     if (firstMention !== -1) {
       const rest = request.slice(firstMention);
       const name = "@" + String(invited[0]?.displayName);
-      if (!invited.length || !rest.startsWith(name) || !/^(?:[\s，。,.!！?？:：;；]|$)/u.test(rest.slice(name.length)))
+      if (!invited.length || !rest.startsWith(name) || !/^(?:[\s、，。,.!！?？:：;；]|$)/u.test(rest.slice(name.length)))
         return {discussion:false, targets:[], error:"未找到负责人，请检查首个 @ 名称"};
-      if (!firstMention && !rest.slice(name.length).replace(/^[\s，。,.!！?？:：;；]+/u, ""))
+      if (!firstMention && !rest.slice(name.length).replace(/^[\s、，。,.!！?？:：;；]+/u, ""))
         return {discussion:false, targets:[], error:"请填写分工要求"};
     }
     if (members.length < 2) return {discussion:false, targets:[], error:"请先为负责人添加其他团队成员"};
@@ -47,8 +49,22 @@ export function teamDelivery<T extends {id?: unknown; displayName?: unknown; rol
     return {discussion:false, targets:[leader]};
   }
   // An unresolved addressee must not accidentally broaden the audience.
-  const unknown = !invited.length && /(?:^|\s)@\S/u.test(text);
-  return { discussion: true, targets: invited.length || unknown ? invited : members };
+  const unknown = unknownMention(body, members);
+  return { discussion: true, targets: unknown ? [] : invited.length ? invited : members };
+}
+
+// Inspect only tokens that can address a member. Ignore emails, code,
+// quotations and @scope/package references.
+export function unknownMention(content: string, members: {displayName?: unknown}[]) {
+  const names = members.map(m => String(m.displayName ?? "")).filter(Boolean);
+  const text = authoredText(content);
+  for (const hit of text.matchAll(/(?<![^\s、，。,.!！?？:：;；])@([^\s、，。,.!！?？:：;；]+)/gu)) {
+    const rest = text.slice(hit.index + 1);
+    if (!hit[1].includes("/") && !names.some(name =>
+      rest.startsWith(name) && /^(?:[\s、，。,.!！?？:：;；]|$)/u.test(rest.slice(name.length))))
+      return "@" + hit[1];
+  }
+  return "";
 }
 
 export function parseMentions<T extends {id?: unknown; displayName?: unknown}>(content: string, members: T[]): T[] {
@@ -63,7 +79,7 @@ export function parseMentions<T extends {id?: unknown; displayName?: unknown}>(c
   for (const member of ordered) {
     const name = String(member.displayName ?? "");
     if (!name) continue;
-    const re = new RegExp(`(?<!\\S)@${escapeRegExp(name)}(?=\\s|$|[，。,.!！?？:：;；])`, "g");
+    const re = new RegExp(`(?<![^\\s、，。,.!！?？:：;；])@${escapeRegExp(name)}(?=\\s|$|[、，。,.!！?？:：;；])`, "g");
     for (const m of content.matchAll(re)) {
       const start = m.index ?? 0;
       const end = start + m[0].length;
@@ -91,10 +107,10 @@ export function presentationRequest<T extends {id?: unknown; displayName?: unkno
   const leader = parseMentions(rest, members)[0];
   const name = "@" + String(leader?.displayName);
   const topic = rest.slice(name.length);
-  if (!leader || !rest.startsWith(name) || !/^(?:[\s，。,.!！?？:：;；]|$)/u.test(topic))
+  if (!leader || !rest.startsWith(name) || !/^(?:[\s、，。,.!！?？:：;；]|$)/u.test(topic))
     return { error: "请在 /PPT 后先 @ 一位负责人" };
   if (members.length < 2) return { error: "请先为负责人添加其他团队成员" };
-  if (!topic.replace(/^[\s，。,.!！?？:：;；]+/u, ""))
+  if (!topic.replace(/^[\s、，。,.!！?？:：;；]+/u, ""))
     return { error: "请填写演示主题与要求" };
   return { leader };
 }

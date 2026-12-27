@@ -249,6 +249,8 @@ describe("relayd runtime helpers", () => {
       req.on("end", () => {
         const parsed = JSON.parse(body) as {
           messages?: Array<{ role: string; content: string }>;
+          cwd?: string;
+          sandbox?: string;
         };
         const sys = parsed.messages?.[0]?.content ?? "";
         let reply: string;
@@ -263,10 +265,13 @@ describe("relayd runtime helpers", () => {
           reply =
             revCalls === 1
               ? '发现遗漏边界条件\n```json\n{"verdict":"changes_required","blocking":["补充除零测试"],"summary":"缺少除零保护"}\n```'
+              : revCalls > 2 ? '{"verdict":"approved","blocking":[],"resolved":[],"summary":"Rechecked current scope"}'
               : '已核对修复与测试\n```json\n{"verdict":"approved","blocking":[],"resolved":[{"id":"B1","evidence":"result.txt line 1"}],"summary":"全部阻塞项已解决"}\n```';
         } else {
           devCalls += 1;
           const active = chatDispatch(dir,"chat.state",{groupId:"g1"}).activeRun as {workspace:string};
+          expect(parsed.sandbox).toBe("workspace-write");
+          expect(parsed.cwd).toBe(active.workspace);
           writeFileSync(join(active.workspace,"result.txt"),"run"+devCalls);
           reply =
             devCalls === 1
@@ -280,6 +285,14 @@ describe("relayd runtime helpers", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const addr = server.address();
     const port = typeof addr === "object" && addr ? addr.port : 0;
+    const writer = join(dir, "test-codex");
+    writeFileSync(writer, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const body = JSON.stringify({messages:[{role:"system",content:args.at(-1)}],
+  cwd:args[args.indexOf("-C")+1], sandbox:args[args.indexOf("--sandbox")+1]});
+fetch("http://127.0.0.1:${port}", {method:"POST",body}).then(r=>r.json()).then(data=>
+  require("node:fs").writeFileSync(args[args.indexOf("-o")+1],data.choices[0].message.content));
+`, {mode:0o755});
 
     try {
       const now = nowIso();
@@ -290,13 +303,18 @@ describe("relayd runtime helpers", () => {
            VALUES ('a1', 'MockOAI', 'openai_compat', ?, 'test-model', 0, 'available', '', ?, ?)`,
         ).run(`http://127.0.0.1:${port}`, now, now);
         db.prepare(
+          `INSERT INTO agent_connections
+           (id, name, kind, endpoint, model, has_secret, status, detail, checked_at, created_at)
+           VALUES ('writer', 'File tools', 'codex_cli', ?, '', 0, 'available', '', ?, ?)`,
+        ).run(writer, now, now);
+        db.prepare(
           `INSERT INTO groups (id, name, workspace_path, description, revision, created_at)
            VALUES ('g1', 'Rework Crew', ?, '', 1, ?)`,
         ).run(repo,now);
         db.prepare(
           `INSERT INTO group_members
            (id, group_id, display_name, role, agent_id, prompt_mode, prompt_text, session_id, sort_order, created_at)
-           VALUES ('m1', 'g1', '开发', 'developer', 'a1', '', '', '', 0, ?),
+           VALUES ('m1', 'g1', '开发', 'developer', 'writer', '', '', '', 0, ?),
                   ('m2', 'g1', '审查', 'code_reviewer', 'a1', '', '', '', 1, ?)`,
         ).run(now, now);
       });
@@ -357,7 +375,10 @@ describe("relayd runtime helpers", () => {
       expect(() => chatDispatch(dir,"chat.resume",{runId:single.id})).toThrow("交还");
       expect(() => chatDispatch(dir,"chat.reviewControl",cmd)).toThrow("刷新");
       writeFileSync(join(repo,"scope.txt"),"bravo");
-      chatDispatch(dir,"chat.reviewControl",{...cmd,epoch:latest().controlEpoch,action:"handback"});
+      const handback = {...cmd,epoch:latest().controlEpoch,action:"handback"};
+      expect(() => chatDispatch(dir,"chat.reviewControl",handback)).toThrow("审查范围");
+      const changed = chatDispatch(dir,"chat.preview",{groupId:"g1"});
+      chatDispatch(dir,"chat.reviewControl",{...handback,version:changed.digest,sections:[0]});
       await expect.poll(() => latest().state,{timeout:10000}).toBe("awaiting_accept");
       expect(latest().version).not.toBe(preview.digest);
       expect(devCalls).toBe(2);
