@@ -38,7 +38,7 @@ For slides, choose **制作 PPT** or send `/PPT @主编 Make a three-slide readi
 
 ![The lead assigns two pages and sends only the signup page back for corrections](.github/assets/team-presentation.png)
 
-These screenshots use sample conversations. **Development preview** features include [Leader roles, reassignment and slides](https://github.com/kevinvv03/Relay/pull/164), [Claude connections](https://github.com/kevinvv03/Relay/pull/165), [ZCode and Harness desktop connections](https://github.com/kevinvv03/Relay/pull/167) and [the paired conversation list](https://github.com/kevinvv03/Relay/pull/163). The v0.4.0 installers below predate these changes. Choose connections that support isolated read-only tasks, such as Codex, Claude Code or compatible model APIs, for slide creation.
+The examples use sample conversations. **The v0.5.0 preview** includes lead assignment, reassignment, slide delivery, Claude support, ZCode and DeepSeek Harness desktop connections, a mobile conversation list and group history search. The v0.4.0 downloads below predate these features.
 
 ## Download v0.4.0
 
@@ -65,10 +65,10 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 
 | Goal | Mode | What happens |
 | --- | --- | --- |
-| Ask members in sequence | 对话 · Chat | Mention `@Lee, @Sam` in order. Sam sees completed replies from this turn. Quotes and code do not invite members. A writer may change project files. |
+| Discuss or pass work along | Chat | Mention `@Alex, @Sam` to get replies in order. Each sees completed answers in this turn. Quoted mentions and code do not dispatch work. Sending a note calls nobody. Explicitly request read-only investigation if the member has write access. |
 | Discuss or deliver | 团队协作 · Team | Use `/讨论` for independent replies or `/会商` for a second round and a synthesis. Use `/分工` to assign work. Mention the lead first to select one. |
 | Check local changes | 仅审查 · Review | Name a reviewer and confirm the excerpts to share. Follow-ups on the same selection retain outstanding findings until resolved or withdrawn with evidence. A change of scope flags items left unreviewed. |
-| Investigate or implement and verify | 修复与复审 · Repair and review | Deliver a report or patch in a separate worktree, resolve disputed findings and review each revision in a fresh read-only thread. |
+| Fix and verify | Repair and review | A developer works in an isolated worktree. Both parties check blockers and agree on a plan before rework. Each review gets a fresh read-only session. Mentioning only a reviewer starts a read-only inquiry. |
 
 <p align="center">
   <img width="49%" src=".github/assets/workspace.png" alt="Home screen with group and direct chat actions">
@@ -79,15 +79,19 @@ Click Relay in the sidebar or press **⌘⇧H** to return home. Use **⌘K** to 
 
 **Duplicate a group (development build).** Right-click a desktop group or open its top-right menu and select **复制群聊** (Duplicate group). You can change the name, notes, project folder and members before creating it. The new group reuses roles, Agent connections and group prompts. It starts with no messages, group memory or linked app sessions. Keeping the same folder means both groups work on the same files.
 
+**Find a message or change an answer in the preview.** Search the entire group by text or speaker and open a hit to see nearby messages. Withdrawn and replaced originals stay out of search. Load older direct messages at the top of a thread. Regeneration preserves the previous answer if stopped or unsuccessful. Expand **历史回答** under the latest reply and choose **使用这版回答** to switch back.
+
 ## Collaboration and context
 
-These desktop features are in development. The v0.4.0 installers predate this workflow.
+These steps apply to the v0.5.0 desktop preview.
 
 **When does a group reuse an app conversation?** In desktop Chat, mentioning a single Antigravity developer in a project attempts to resume that member’s bound conversation under the same workspace and authorization. Check member details for the scope and the input viewer next to each reply for actual reuse. Multiple mentions, fresh requests, team work, isolated worktrees and independent reviews run separately to keep personal history and workspace access apart.
 
-The [Antigravity desktop connection](integrations/antigravity/README.md) can create and resume conversations. Archive, restore and delete apply only to Relay and leave the app conversation intact. When a background tool is canceled, Relay still waits for the final reply to that turn. If the host marks an answer as truncated, Relay shows the available text, explains the issue and stops automatic handoff. Check the full reply in Antigravity. For a write that timed out in an earlier build, verify the host and files before manually releasing the reservation.
+The [Antigravity desktop connection](integrations/antigravity/README.md) uses the host default unless you select a model. If initialization stalls, Relay says when your task is still unsent. After dispatch it waits for the original reply. Check the host and project files before retrying a timed-out write. Archiving, restoring and deleting chats only change Relay’s records.
 
-**Investigate an issue.** In Repair and review, try `@Dev Check whether the total uses subtraction. Cite the source and give an example. Leave the files unchanged.` Relay saves the answer first. When the worktree and index match the starting commit, an independent reviewer checks the original request, follow-ups and full report in a fresh read-only session. Reports over 64,000 characters, suspected credentials and unverifiable snapshots stop the handoff. The reply and reason stay visible.
+**Check a cause.** In Repair and review, try `@Reviewer Is the total using subtraction? Cite the source and give an example.` Mentioning only the reviewer or explicitly requesting a read-only investigation routes the question to chat. Check the recipients before sending. The inquiry needs no separate acceptance. In a desktop project group, members marked **仅文本** in an explicit read-only inquiry see the question and preceding public answers without a workspace path, file tools or personal history.
+
+**Request independent review of a report.** Try `@Dev, @Reviewer Investigate negative totals and deliver a report with reproduction steps.` If there are no changes and the worktree and index match the starting commit, the reviewer checks the brief, follow-ups and full report in a fresh session. Reports over 64,000 characters, suspected credentials or unverifiable snapshots stop the handoff.
 
 - For a completed investigation or a verified no-change conclusion, select **确认验收报告** to accept the report. An investigation may confirm a bug that still needs fixing.
 - An incomplete repair or insufficient evidence requires more information or manual takeover. Follow-ups trigger a new review. Patches still require resolution of blockers and test evidence or an explicit waiver. Removing a previous patch cannot turn it into an acceptable report. Review-only requests still require a selected diff.
@@ -100,12 +104,12 @@ Withdrawing a turn leaves the host transcript and file changes in place. It cann
 
 **Produce a deliverable.** Try `/分工 @Lee Ask Alex to total the morning and afternoon attendance of 17 and 26 and choose an event code. Have Sam use Alex’s exact code and total in a one-sentence announcement. Check both before delivery.` In a group without a project, you can connect Lee to Codex Desktop, Alex to Codex CLI and Sam to DeepSeek Harness Desktop.
 
-**Choose a lead in the preview.** Open **设置 → 角色与提示词** to extend, replace or restore the built-in Leader prompt. Assign this role when creating a group. Without a mention, Relay looks for the first Leader, then a designer (方案设计者), then a general member, then the first group member. To switch for one run, try `/分工 @小禾 Coordinate this week’s research`. The first member you mention leads with their own instructions and the global Leader rules. The lead stays read-only.
+**Choose a lead in the preview.** Open **设置 → 角色与提示词** to extend, replace or restore the built-in Leader prompt. Assign this role when creating a group. Without a mention, Relay looks for the first Leader, then a designer (方案设计者), then a general member, then the first group member. To switch for one run, try `/分工 @小禾 Coordinate this week’s research`. The first member you mention leads with their own instructions and the global Leader rules. The lead stays read-only. Mention the lead alone to include all eligible workers. Mention several people to limit assignments and replacements to that list.
 
 1. **Plan and assign.** The [scheduler](apps/desktop/src/relayd/chat.ts) considers each member’s responsibilities, available tools and permissions. Candidates with custom roles or changed prompts first summarize their effective instructions for the group and lead. Keep secrets out of role prompts. The lead breaks the request into one to six tasks, each with an owner and acceptance criteria.
-2. **Claim or decline.** Members explain whether they can take the assignment before doing any work. If someone declines, the lead keeps the task, tools and file list intact and picks another eligible member who has not declined it. Delivery stops if nobody qualifies. Profiles, claims and reassignments use additional model calls.
-3. **Pass work downstream.** [Dependencies](apps/desktop/src/relayd/pipelines/team.ts) determine when a task is ready. Members see available versions before claiming and receive the text, slides or files of direct prerequisites when executing. A correction from 34 to 43 attendees invalidates the announcement and tasks built on it. An independent venue description can stand.
-4. **Review and accept.** The lead checks the current drafts and [artifacts](apps/desktop/src/relayd/pipelines/artifacts.ts) against each requirement, with up to two revision rounds. Missing evidence and conflicting structured verdicts stop delivery. You confirm acceptance.
+2. **Claim or decline.** Members check their instructions, tools and access. After a refusal, the lead can reassign the same task, dependencies and file scope to a qualified member who has not declined it. After a claim, automatic reassignment requires an explicit withdrawal from a text-only task with no tools or files. Reconcile possible writes first. The lead can verify who declined, at what stage and who took over. Delivery stops if nobody qualifies.
+3. **Pass work downstream.** [Dependencies](apps/desktop/src/relayd/pipelines/team.ts) determine when a task is ready. Members see available versions before claiming and get the text, slides or files of direct prerequisites when executing. A correction from 34 to 43 attendees triggers a fresh check of the announcement and all work based on it. The independent venue description can stand.
+4. **Review and accept.** The lead checks the latest versions, [artifacts](apps/desktop/src/relayd/pipelines/artifacts.ts) and evidence for each task. A missing plan or incomplete checks can be corrected once. Conflicting verdicts stop delivery. Select **按任务退回** to see affected downstream tasks and the minimum number of calls before requesting revisions. Switch back to a pending delivery under **待验收** even after further chat.
 
 **Control usage.** Delegation and slide runs default to 48 dispatches, adjustable on the desktop up to 120. Profiles, plans, claims, reassignments, work and reviews count. At the limit, the run pauses for an explicit increase. One dispatch can involve several provider calls. Check provider records for billing. After a restart, resume only from verifiable records and reconcile uncertain writes with the host first.
 
@@ -125,8 +129,8 @@ Open **群记忆** in the desktop group header.
 - **Select a source.** Choose **引用原件** or **续作 PPT** on an accepted delivery. This attaches the selected text or slides, up to 160 KiB. Check preserved pages in the new deck. Project files are never read automatically by this action.
 - **One recipient.** Relay assembles personal history for API members and read-only Antigravity members in project-free groups with a verifiable private grant. It reuses only that member’s exchanges in the same group and scope. When a native session resumes, the host manages its own history.
 - **Multiple recipients.** By default, members see the public replies from earlier speakers in the current turn. Enable shared continuity in group memory to include subsequent completed public text turns with the same members and authorization. Personal exchanges stay separate. Turns without a verifiable grant are excluded. Turning sharing off and back on starts a new history.
-- **History budget.** Relay prioritizes recent complete exchanges within 16 KiB, then includes up to 8 KiB of extracts from the beginning and end of older messages. The number of turns depends on size. When text is omitted, the input viewer shows how many turns were included, excerpted or left out. Extracts can miss details. Original records stay intact.
-- **Pinned constraints.** Pin essential wording such as “Quote every amount in euros to two decimal places.” Constraints and reference decisions share a limit of eight entries, 1 KiB each and 4 KiB overall. Pinned text travels outside the history budget in normal chat and delegated teamwork without extending tool permissions. Discussion, consultation and both review modes use the current request independently. Skip memory once or disconnect Relay-managed history. Revoking an entry also disconnects that history. These actions cannot recall content already sent to a host. After you confirm removal of a pinned constraint, affected members start a fresh native session next time. Both copies of the conversation remain intact.
+- **History budget.** Relay prioritizes complete recent exchanges within 16 KiB, then uses up to 8 KiB for excerpts from older turns, including likely constraints. Turn count varies by size. The input viewer reports complete, excerpted and omitted turns. The original stays available. Pin essential requirements because excerpts can miss details.
+- **Pinned constraints.** Pin exact wording such as “Quote every amount in euros to two decimal places.” Constraints and decisions share a limit of eight entries, 1 KiB each and 4 KiB overall. Chat and delegation carry the original wording separately. Discussions, consultations and both review modes only get these pins when you choose **带入固定约束** and confirm the list. Permissions stay the same. Removing an entry disconnects related history. Removing a pin also starts affected native conversations fresh next time. Previously sent content cannot be recalled.
 - **Confirm scope.** Only the new message can invite members or authorize new work. List relative file paths in the current brief when attaching decisions or a previous delivery. The message, quotes and text attachments share an 8,000-byte UTF-8 limit.
 
 ### Seven built-in roles
@@ -151,9 +155,11 @@ File tasks require a project, a role with write access and a connection that can
 
 From an existing Codex thread, follow the [MCP setup guide](integrations/codex/SETUP.md) to call `request_review`. Confirm the requirement and diff excerpts on the desktop before sharing them with the reviewer. The report returns to the originating thread. After a disconnect, retry with the original request ID and requirement.
 
-- **Baseline** — Repairs start from Git `HEAD`. Uncommitted edits stay in the original directory. Choose review-only mode to inspect those edits.
+- **Baseline** — Repairs start from Git `HEAD`. Uncommitted edits stay in the original directory. In review-only mode, choose up to 64,000 characters of existing changes. Findings cover only the selected revision and scope.
 - **Disagreement** — The developer supplies evidence and a plan for each finding. The reviewer confirms the plan or withdraws a false positive. The developer cannot close their own blockers. Missing evidence or two unresolved exchanges pause the task. The default automatic rework limit is two.
-- **Acceptance** — A patch requires approval and a passing test record or an explicit exemption for the same revision. Environment errors and skipped runs cannot count as passes. Recheck changed files before acceptance. Integrate the worktree separately.
+- **Recovery** — When Antigravity records an excerpt, Relay checks for a matching full record of the same turn. If the text is still incomplete, verify it in the original app. When Relay can verify the original revision, use **仅复审现有改动** for a patch or paste the full report from the same turn into **补交并复审**. Relay labels user-supplied reports. If independent review failed, **仅重试复审** avoids repeating the write.
+- **Acceptance** — A patch needs approval and a passing test record or explicit exemption for that revision. Confirm **运行测试** only for a trusted project and patch after checking the proposed command. Environment errors and skipped runs do not count as passes. Recheck changed files before acceptance.
+- **Worktrees** — Integrate accepted work separately. Under **设置 → 任务与工作树**, check owners, status and retention reasons. Removing a worktree requires confirmation, a finished task, a clean directory and commits integrated into the current project. Relay keeps the branch.
 
 ## Agent support
 
@@ -171,6 +177,8 @@ Choose the client you use, detect it in **设置 → Agent 连接**, then test a
 
 The desktop entries start separate conversations without taking over open chats. Detection checks the application. Testing a conversation sends a request and can use your quota. Some subscription models may be unavailable to external clients.
 
+**Mixed team example.** Use the Codex app as lead, Codex CLI for implementation, DeepSeek Harness for analysis and Antigravity to check the result. Name the project-relative file and have the check depend on the implementation. Run the project tests on the reviewed revision.
+
 [Desktop presets](apps/desktop/src/renderer/app/AgentsPanel.tsx) include DeepSeek, OpenAI, Anthropic, Gemini, Kimi, Qwen, OpenRouter and local Ollama. Custom endpoints are supported. Under **角色与提示词**, create roles and set permissions and instructions. You can switch models in a direct chat and paste or drop images for connections that support them.
 
 <p align="center">
@@ -185,6 +193,8 @@ The desktop entries start separate conversations without taking over open chats.
 **Control a computer.** On the Mac, go to **设置 → 手机远程控制 → 局域网 → 浏览器扫码**. Open the link with the phone camera and keep the desktop online. Use this route only on trusted Wi-Fi because LAN traffic uses plaintext HTTP. Each invitation works once within five minutes. Browser access lasts up to eight hours and can be revoked. On Android, use the browser option for LAN control.
 
 **Pairing preview** opens a searchable group list. For read-only access to unarchived desktop chats, enable **允许查看桌面私聊** on the computer and pair again. Existing devices keep their previous permissions. Access includes current and future unarchived direct chats. You can read text on the phone. Use the desktop to reply or download attachments.
+
+Web and native clients share the remote group interface. Switching groups keeps temporary drafts separate. After a disconnect, choose **核对送达** to reconcile the previous send. Select files and sections to review on the phone and inspect their contents on the desktop.
 
 Repair and team tasks require explicit desktop permission to write code. Across networks, use an available [encrypted connection service](services/cloud-relay/README.md) and keep the pairing link private. Cross-network browser scanning also requires a trusted HTTPS client URL. The Mac package ships without that URL configured.
 
