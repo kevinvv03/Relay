@@ -148,7 +148,9 @@ try {
 
   // A refusal on task two must leave task one intact. Its replacement owner also handles revision.
   replies = {
-    coordinator:[plan, ["任务改派", {memberId:"主编",reason:"主编可以核实报名流程"}, "缺少报名资料"],
+    coordinator:[["团队规划", {...plan[1],delegations:[
+      plan[1].delegations[0],{...plan[1].delegations[1],dependsOn:[1]},
+    ]}], ["任务改派", {memberId:"主编",reason:"主编可以核实报名流程"}, "缺少报名资料"],
       revise, ["逐项复核", {checks, decision:"approve", summary:"欢迎参加共读，请在 3 月 10 日前报名。", revisions:[]},
         "请在 3 月 10 日前报名"]],
     research:[claim(1), ["执行任务", {result:"阅读与讨论"}, "任务 1"]],
@@ -184,7 +186,16 @@ try {
   await page.getByText("按任务退回",{exact:true}).click();
   const back = button("退回并复核");
   assert.ok(await back.isDisabled());
-  await page.getByRole("checkbox",{name:/2\. @主编/}).check();
+  const source = page.getByRole("checkbox",{name:/1\. @研究员/});
+  const dependent = page.getByRole("checkbox",{name:/2\. @主编/});
+  await source.check();
+  const impact = page.locator(".team-return-impact");
+  assert.match(await impact.innerText(),/联动复核 2\. @主编 · 至少调用 5 次/);
+  assert.equal(await dependent.isChecked(),false);
+  await dependent.check();
+  assert.equal(await impact.innerText(),"至少调用 5 次");
+  await source.uncheck();
+  assert.equal(await impact.innerText(),"至少调用 3 次");
   await page.getByLabel("团队退回要求").fill("报名延长两天");
   await back.click();
   await page.getByText(/欢迎参加共读，请在 3 月 12 日前报名/).first().waitFor();

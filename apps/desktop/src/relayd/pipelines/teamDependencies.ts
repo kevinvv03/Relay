@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { revisionImpact } from "./teamCalls.js";
 import { checkDependencies } from "./team.js";
 import type { TeamWork } from "./teamWork.js";
 
@@ -89,13 +90,7 @@ export function submissionPayload(state: TeamWork, inputs: TeamVersion[], files:
 export function revisionQueue(state: TeamWork, revisions: {task:number; detail:string}[]): Pending[] {
   const jobs = state.plan!.delegations;
   const reasons = new Map(revisions.map(r => [r.task,r.detail]));
-  const stale = new Set(reasons.keys());
-  // Set iteration also visits newly added downstream tasks, once per task.
-  for (const source of stale) {
-    jobs.forEach((job,i) => {
-      if (job.dependsOn?.includes(source)) stale.add(i + 1);
-    });
-  }
+  const stale = revisionImpact(jobs,reasons.keys());
   return jobs.flatMap((job,i) => {
     const task = i + 1;
     if (!stale.has(task)) return [];

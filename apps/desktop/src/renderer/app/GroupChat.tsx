@@ -4,7 +4,7 @@ import { RevisedTurn, TurnActions } from "./TurnRevision";
 import { flushSync } from "react-dom";
 import { memberLabel } from "./memberLabel";
 import { retainedScope, ScopeList } from "./ScopeList";
-import { DEFAULT_TEAM_CALLS, MAX_TEAM_CALLS } from "../../relayd/pipelines/teamCalls";
+import { DEFAULT_TEAM_CALLS, MAX_TEAM_CALLS, revisionPreview } from "../../relayd/pipelines/teamCalls";
 import { teamDelivery } from "../../relayd/mentions";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -361,6 +361,10 @@ export function GroupChat({
   const teamCallLimit = mode === "team" && !teamDelivery(input, group.members).discussion ? callLimit : undefined;
   const review = activeRun && reviewState(activeRun);
   const calls = activeRun?.teamCalls;
+  const tasks = activeRun?.teamTasks ?? [];
+  const {affected,minimum:requiredCalls,exceedsCap} = revisionPreview(tasks,returnedTasks,calls?.used ?? 0);
+  const downstream = tasks.filter(item=>affected.has(item.id) && !returnedTasks.includes(item.id));
+  const totalAfterReturn = (calls?.used ?? 0) + requiredCalls;
   const extension = calls?.exhausted ? Math.min(MAX_TEAM_CALLS, calls.limit + 8) : undefined;
   const priorLimit = useRef<number | undefined>(undefined);
   const pending = useRef<{ key: string; id: string } | null>(null);
@@ -834,10 +838,15 @@ export function GroupChat({
                   <span>{item.id}. @{item.memberName} · {item.task}</span>
                 </label>)}
             </div>
+            {returnedTasks.length > 0 && <div className="team-return-impact" role="status">
+              {downstream.length > 0 && <span>联动复核 {downstream.map(t=>t.id + ". @" + t.memberName).join("、")} · </span>}
+              {exceedsCap ? "剩余调用不足，请减少退回项或另开任务" :
+                "至少调用 " + requiredCalls + " 次" + (calls && totalAfterReturn > calls.limit ? "，过程中需追加额度" : "")}
+            </div>}
             <div className="review-actions">
               <input aria-label="团队退回要求" maxLength={600} placeholder="需要修改什么？"
                 value={note} onChange={event=>setNote(event.target.value)} />
-              <button className="run-btn" disabled={!returnedTasks.length || !note.trim()} onClick={()=>void control("teamReturn")}>
+              <button className="run-btn" disabled={!returnedTasks.length || !note.trim() || exceedsCap} onClick={()=>void control("teamReturn")}>
                 退回并复核
               </button>
             </div>

@@ -58,7 +58,7 @@ import {
 } from "./pipelines/artifacts.js";
 import { describeMember, needsProfile, parseProfile, profileTurn, teamInstructions } from "./teamRoster.js";
 import { canAssign, IncompletePlan, leaderPlanSchema, MAX_TEAM_DELEGATIONS, type TeamMemberDescriptor } from "./pipelines/team.js";
-import { extendTeamCalls, MAX_TEAM_CALLS, newTeamCalls, teamCallLimit, type TeamCalls } from "./pipelines/teamCalls.js";
+import { extendTeamCalls, MAX_TEAM_CALLS, newTeamCalls, revisionMinimum, teamCallLimit, type TeamCalls } from "./pipelines/teamCalls.js";
 import { recoverableTeam, teamWorkspaceDigest } from "./pipelines/teamRecovery.js";
 
 const DEFAULT_ROUNDS = 1 + 2; // Initial delivery plus two automatic retries.
@@ -1612,6 +1612,7 @@ interface Checkpoint {
   needsDesktop?: boolean;
   constraints?: string[];
   inquiry?: boolean;
+  textInquiry?: boolean;
   teamCandidates?: string[];
   remoteReadOnly?: boolean;
   desktopThread?: string;
@@ -2160,6 +2161,7 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
         const roleSpec = memberRoleSpec(dataDir, member);
         const readOnly = Boolean(point.inquiry || point.discussion) ||
           (!point.desktopThread && (point.remoteReadOnly || roleSpec.accessMode !== "workspace_write"));
+        const textInquiry = point.inquiry && point.textInquiry && readOnly && textOnlyApp(member.agentKind);
         const msg = insertMessage(dataDir, {
           groupId,
           senderKind: "agent",
@@ -2179,10 +2181,12 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
           runId,
           ctx,
           member,
-          workspacePath: point.discussion && textOnlyApp(member.agentKind) ? "" : workspacePath,
+          workspacePath: textInquiry || (point.discussion && textOnlyApp(member.agentKind)) ? "" : workspacePath,
           prompt: turn?.prompt ?? context.prompt,
           history: context.history,
-          systemPrompt: point.inquiry ? [roleSpec.effectivePrompt,context.rule,"仅只读调查并回答用户问题，不修改文件，不作交付验收。"].filter(Boolean).join("\n")
+          systemPrompt: point.inquiry ? [roleSpec.effectivePrompt,context.rule,
+            textInquiry ? "仅依据本轮文字和授权材料回答。你无法查看项目，不使用工具，明确区分引用的证据和未验证的内容。" : "",
+            "仅只读调查并回答用户问题，不修改文件，不作交付验收。"].filter(Boolean).join("\n")
             : point.discussion
             ? [roleSpec.effectivePrompt, turn?.system ?? "本轮仅讨论。请独立陈述你的看法、依据和不确定性，不要修改文件、执行任务或代替其他成员作答。"].join("\n")
             : point.desktopThread ? "" : [buildExecutionPrompt(roleSpec),context.rule].filter(Boolean).join("\n"),
@@ -2896,8 +2900,8 @@ export function getChatState(dataDir: string, params: Data): Data {
               exhausted:!point.team.approved && !point.teamCalls.inFlight.length && point.team.step >= point.teamCalls.limit,
             } : undefined,
             teamTasks:!lightweight && activeRun.state === "awaiting_accept" && point?.team?.approved && point.teamCalls &&
-              point.team.profiles && !point.remoteReadOnly && point.team.step + 3 <= MAX_TEAM_CALLS
-              ? point.team.plan?.delegations.map(({memberName,task},i) => ({id:i + 1,memberName,task})) : undefined,
+              point.team.profiles && !point.remoteReadOnly && point.team.step + revisionMinimum(1) <= MAX_TEAM_CALLS
+              ? point.team.plan?.delegations.map(({memberName,task,dependsOn},i) => ({id:i + 1,memberName,task,dependsOn})) : undefined,
             approvedSections: activeRun.mode === "review_once" && point?.takeover &&
               typeof params._remoteWrite !== "boolean" ? point.version?.sections ?? [] : undefined,
             retryReview:!lightweight && activeRun.state === "failed" && point?.retryReview
@@ -3052,6 +3056,10 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
     mode = "chat";
     targets = plan.targets;
   }
+  // A project inquiry may ask a desktop participant to reason from supplied
+  // text. Never borrow its project grant, bound session or prior conversation.
+  const textInquiry = inquiry && params._desktop === true && typeof params._remoteWrite !== "boolean" &&
+    !images.length && Boolean(group.workspacePath || !useContext) && targets.some(m=>textOnlyApp(m.agentKind));
   if (inquiry && params.desktopThread !== undefined) throw Error("只读调查不能使用有写入权限的原会话");
   const consultation = delivery?.consultation === true;
   if (consultation && typeof params._remoteWrite === "boolean") throw Error("会商仅限桌面发起");
@@ -3130,8 +3138,8 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
       !images.length && params.deliveryId === undefined} : undefined,
     binding: binding(dataDir, group, mode === "team" && !discussion ? String(targets[0].id) : undefined), pendingEpoch: 1,
     desktopThread, discussion, consultation,
-    context: useContext ? withDb(dataDir,db=>prepareContext(db,groupScope(dataDir,group),params,runId,mode,targets,
-      () => historyGrant(dataDir,group))) : undefined,
+    context: useContext || textInquiry ? withDb(dataDir,db=>prepareContext(db,groupScope(dataDir,group),
+      useContext ? params : {fresh:true},runId,mode,targets,() => historyGrant(dataDir,group),textInquiry)) : undefined,
     team: mode === "team" && !discussion ? startTeam(Boolean(presentation), body) : undefined,
     teamCalls:mode === "team" && !discussion ? newTeamCalls(params.teamCallLimit, typeof params._remoteWrite === "boolean") : undefined,
     confirmOnRestart: Boolean(desktopThread) || members.some(m => m.agentKind === "antigravity_desktop") || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
@@ -3139,7 +3147,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
         JOIN agent_connections a ON a.id=m.agent_id WHERE m.group_id=? AND a.has_secret=1`).get(groupId))),
     constraints,
     teamCandidates:pool?.limited ? pool.eligible.map(m=>String(m.id)) : undefined,
-    inquiry, remoteReadOnly: params._remoteWrite === false,
+    inquiry, textInquiry, remoteReadOnly: params._remoteWrite === false,
     revision: Number(group.scopeRevision ?? group.revision), targets: targets.map(t => String(t.id)), images, round: 1,
   };
   if (mode === "review_once") {
@@ -3422,7 +3430,7 @@ function returnTeamDelivery(dir:string, params:Data) {
     if (calls.workspaceDigest && calls.workspaceDigest !== teamWorkspaceDigest(snapshotWorkspaceChanges(workspace)))
       throw Error("交付后工作区已变化，请核对后重新发起");
     const message = returnTeamTasks(team,params.tasks,params.detail);
-    const minimum = team.step + team.pending.length * 2 + 1;
+    const minimum = team.step + revisionMinimum(team.pending.length);
     if (minimum > MAX_TEAM_CALLS) throw Error("剩余调用次数不足以完成返修，请重新发起");
     teamCallLimit(calls.limit);
     delete point.deliveryMessageId;

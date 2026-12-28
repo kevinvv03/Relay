@@ -669,3 +669,47 @@ it("continues independent read-only invitations and marks the turn as incomplete
   expect(f.calls).toHaveLength(2);
   expect(f.messages()).toMatchObject([{status:"failed"},{status:"succeeded",content:"second opinion"}]);
 });
+
+it("keeps a project text inquiry isolated and hands off only the public replies",async()=>{
+  const f=await mixedGroup(true);
+  const desktop={groupId:f.groupId,_desktop:true};
+  f.replies.push("lead-evidence","checked");
+  await f.send("@Lead @Editor @Check 只读调查，依据前一位发言答复",desktop);
+  expect(f.turn).toHaveBeenCalledTimes(1);
+  const opts=f.turn.mock.calls[0][0];
+  expect(opts).toMatchObject({workspacePath:"",conversationId:""});
+  expect(opts.desktopProject).toBeUndefined();
+  expect(opts.sourceProject).toBeUndefined();
+  expect(opts.prompt).toContain("lead-evidence");
+  expect(opts.prompt).toContain("仅依据本轮文字");
+  expect(f.calls.at(-1)?.prompt).toContain("editor-1");
+  expect(f.member().sessionId).toBe(f.binding);
+  for (const _remoteWrite of [true,false]) {
+    await f.send("@Editor 只读调查",{groupId:f.groupId,_remoteWrite},"failed");
+  }
+  await f.send("@Editor 只读调查",{...desktop,images:["data:image/png;base64,AA=="]},"failed");
+  expect(f.turn).toHaveBeenCalledTimes(1);
+});
+
+it("never uses the project grant or retains a prior inquiry for a workspace-free member",async()=>{
+  const f=await mixedGroup(true);
+  const projectGrant = vi.spyOn(connections,"projectHistoryGrant").mockReturnValue("project-grant");
+  const args={groupId:f.groupId,_desktop:true};
+  const {scope}=f.memory({groupId:f.groupId});
+  f.memory({groupId:f.groupId,scope,action:"pin",text:"must-keep"});
+  await f.send("@Editor 只读调查 isolated-evidence",args);
+  await f.send("@Editor 只读调查 explain",args);
+  expect(f.turn.mock.calls[1][0].prompt).toContain("must-keep");
+  expect(f.turn.mock.calls[1][0].prompt).not.toMatch(/isolated-evidence|editor-1/);
+  expect(projectGrant).not.toHaveBeenCalled();
+  withDb(f.dir, db=>{
+    expect(db.prepare("SELECT * FROM group_history").all()).toHaveLength(0);
+    db.prepare("UPDATE group_members SET role='code_reviewer' WHERE group_id=? AND agent_id='host'")
+      .run(String(f.groupId));
+  });
+  await f.send("@Editor 确认下原因",{...args,mode:"repair_review"});
+  expect(f.turn.mock.calls[2][0]).toMatchObject({workspacePath:"",conversationId:""});
+  expect(f.turn.mock.calls[2][0].prompt).not.toMatch(/must-keep|isolated-evidence|editor-1/);
+  expect(f.state(f.groupId).mode).toBe("chat");
+  expect(f.member().sessionId).toBe(f.binding);
+});
