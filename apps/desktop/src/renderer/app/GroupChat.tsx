@@ -730,6 +730,7 @@ export function GroupChat({
               <div className="run-banner-meta">
                 <span className={`run-dot ${activeRun.state}`} />
                 <strong>{activeRun.state === "failed" ? "执行失败" : activeRun.takeover ? "人工接管" :
+                  calls?.preflight ? "待连接 Antigravity" :
                   revision ? "待返修 · 任务 " + revision.join("、") :
                   review?.label ?? runStateLabels[activeRun.state]}</strong>
                 {review?.report && activeRun.state === "awaiting_accept" && <span>无代码变更</span>}

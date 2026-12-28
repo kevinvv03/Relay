@@ -353,6 +353,8 @@ export function observeAntigravityTurn(sid: string, offset: number, digest: stri
 }
 
 class ReplyTimeout extends Error {}
+// A timeout in the nonce exchange precedes the only task send.
+class BootstrapTimeout extends Error {}
 
 type Turn = {
   dataDir: string;
@@ -368,6 +370,7 @@ type Turn = {
   beforeSend?: (sid: string, offset: number, digest: string) => void;
   onConversationCreated?: (sid: string) => void;
   onInput?: InputRecorder;
+  onDispatched?: () => void;
   onDelta?: (text: string) => void;
   idleTimeoutMs?: number;
   maxTimeoutMs?: number;
@@ -529,15 +532,15 @@ export async function runAntigravityDesktopTurn(opts: Turn) {
           throw new Error("Antigravity 未返回新的有效会话");
         await call({op:"metadata",id:sid});
         const remaining=Math.min(deadline-Date.now(),attempt ? allowance : Math.ceil(allowance/2));
-        if (remaining<=0) throw Error("Antigravity 初始化超时，任务尚未发送");
+        if (remaining<=0) throw new BootstrapTimeout("Antigravity 初始化超时，任务尚未发送");
         try {
           await waitForReply({...opts,maxTimeoutMs:remaining},sid,0,"",marker);
           break;
         } catch (error) {
           if (!(error instanceof ReplyTimeout)) throw error;
           if (readTranscriptSteps(transcriptPath(sid)).length)
-            throw Error("Antigravity 收到连接检查后没有回复，任务尚未发送。请在应用中检查模型额度或错误提示。",{cause:error});
-          if (attempt || Date.now()>=deadline) throw Error("Antigravity 初始化超时，任务尚未发送，请检查应用后重试",{cause:error});
+            throw new BootstrapTimeout("Antigravity 收到连接检查后没有回复，任务尚未发送。请在应用中检查模型额度或错误提示。",{cause:error});
+          if (attempt || Date.now()>=deadline) throw new BootstrapTimeout("Antigravity 初始化超时，任务尚未发送，请检查应用后重试",{cause:error});
         }
       }
     }
@@ -552,6 +555,7 @@ export async function runAntigravityDesktopTurn(opts: Turn) {
       opts.onInput?.({resumed, messages:[{role:"user",content:opts.prompt}]});
       attempted = true;
     });
+    opts.onDispatched?.();
     const { reply, truncated } = await waitForReply(opts, sid, start, opts.prompt);
     await call({ op: "metadata", id: sid });
     opts.signal.throwIfAborted();
@@ -578,6 +582,7 @@ export async function runAntigravityDesktopTurn(opts: Turn) {
       reply: "",
       conversationId: attempted ? sid : "",
       unconfirmed: attempted,
+      notSent: !attempted && !opts.signal.aborted && error instanceof BootstrapTimeout,
       error: opts.signal.aborted
         ? "任务已被用户终止"
         : error instanceof Error

@@ -6,6 +6,7 @@ import { abortAllActiveRuns, chatDispatch, ensureChatTables, recoverStaleRuns } 
 import { closeDatabase, openDatabase, type Data } from "./db.js";
 import { createGroup } from "./groups.js";
 import * as codex from "./nativeCodex.js";
+import * as ag from "./nativeAntigravity.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -21,7 +22,7 @@ const job = {memberId:"Writer",task:"撰写通知"};
 const plan = {summary:"先撰写通知",delegations:[job]};
 const approval = {decision:"approve",summary:"通知内容已包含活动时间和地址",revisions:[],
   checks:[{task:1,version:1,status:"pass",evidence:"活动日程和地点齐全"}]};
-function fixture(options: {hold?:string; write?:boolean; parallel?:boolean; limit?:number} = {}) {
+function fixture(options: {hold?:string; write?:boolean; parallel?:boolean; limit?:number; antigravity?:boolean} = {}) {
   const dir = mkdtempSync(join(tmpdir(),"relay-team-recovery-"));
   dirs.push(dir);
   const workspace = join(dir,"project");
@@ -29,8 +30,10 @@ function fixture(options: {hold?:string; write?:boolean; parallel?:boolean; limi
   const db = openDatabase(dir);
   ensureChatTables(db);
   db.prepare("INSERT INTO agent_connections (id,name,kind,endpoint,model,status,detail,checked_at,created_at) VALUES ('c','API','codex_desktop','fixture','','available','','','')").run();
+  if (options.antigravity) db.prepare("INSERT INTO agent_connections (id,name,kind,endpoint,model,status,detail,checked_at,created_at) VALUES ('ag','AG','antigravity_desktop','fixture','','available','','','')").run();
   const group = createGroup(dir,{name:"Test",workspacePath:options.write ? workspace : "",
-    members:["Lead","Writer","Editor"].map(displayName=>({displayName,agentId:"c",role:displayName==="Writer" ? "developer":"general",
+    members:["Lead","Writer","Editor"].map(displayName=>({displayName,
+      agentId:options.antigravity && displayName==="Editor" ? "ag" : "c",role:displayName==="Writer" ? "developer":"general",
       ...(options.limit && displayName==="Writer" ? {promptMode:"inherit_append",promptText:"个人内部细节。交付限 "+options.limit+" 字。"} : {})}))});
   const call = (method:string,params:Data={}) => chatDispatch(dir,"chat."+method,{groupId:group.id,...params});
   const send = (params:Data={}) => call("send",{mode:"team",content:"/分工 @Lead 整理活动通知",...params}).run as Data;
@@ -61,6 +64,96 @@ function fixture(options: {hold?:string; write?:boolean; parallel?:boolean; limi
   };
   return {db,dir,send,state,call,messages,point,host,release,interrupt,file};
 }
+
+function interruptedClaim(fault:"preflight"|"unknown"|"sent"|"recorded"="preflight") {
+  const f=fixture({write:true,antigravity:true});
+  const scope=vi.spyOn(ag,"checkAntigravityScope").mockResolvedValue({ready:true,detail:"ready"});
+  f.host.mockImplementation(async ({prompt,readOnly})=>{
+    if (!readOnly) writeFileSync(f.file,"活动通知");
+    const response = prompt.includes("【团队规划】") ?
+      {...plan,delegations:[{...job,files:["notice.md"]},{memberId:"Editor",task:"复核日期",dependsOn:[1]}]} :
+      prompt.includes("【任务认领】") ? {claimed:true,reason:"可独立完成通知"} :
+      prompt.includes("【执行任务】") ? {result:"周一上午在社区中心举办"} :
+      {...approval,checks:[...approval.checks,{task:2,version:1,status:"pass",evidence:"周一上午与日程一致"}]};
+    return {ok:true,reply:JSON.stringify(response),error:"",threadId:""};
+  });
+  let attempt=0;
+  const host=vi.spyOn(ag,"runAntigravityDesktopTurn").mockImplementation(async opts=>{
+    if (++attempt===1) {
+      if (fault==="recorded") opts.onInput?.({messages:[{role:"user",content:opts.prompt}]});
+      return {ok:false,reply:"",error:"Antigravity 初始化超时，任务尚未发送",conversationId:"",
+        unconfirmed:fault==="sent",notSent:fault!=="unknown"};
+    }
+    const reply=JSON.stringify(opts.prompt.includes("【任务认领】") ?
+      {claimed:true,reason:"可核对通知日期"} : {result:"已核实日期为周一上午"});
+    return {ok:true,reply,error:"",conversationId:"confirmed",unconfirmed:false};
+  });
+  const start=async (limit=8)=>{
+    const {id:runId}=f.send({content:"/分工 @Lead 创建 notice.md 并复核日期",teamCallLimit:limit,_desktop:true});
+    await expect.poll(()=>f.state().state).not.toBe("running");
+    return runId;
+  };
+  return {...f,start,reviewer:host,scope};
+}
+
+it("keeps earlier file work on a pre-delivery pause and resumes just the pending claim",async()=>{
+  const f=interruptedClaim();
+  const runId=await f.start(4);
+  expect(f.state()).toMatchObject({state:"paused",desktopResume:true,
+    teamCalls:{preflight:true,used:4,limit:4,exhausted:true}});
+  expect(f.point().teamCalls.inFlight).toEqual([]);
+  expect(f.messages().at(-2)).toMatchObject({status:"cancelled",content:expect.stringContaining("未发送")});
+  expect(f.messages().at(-1)?.content).toContain("@Editor");
+  expect(f.reviewer).toHaveBeenCalledTimes(1);
+  expect(f.host.mock.calls.filter(([o])=>!o.readOnly)).toHaveLength(1);
+  expect(f.point().team.drafts[1].version).toBe(1);
+  closeDatabase(f.dir);
+  recoverStaleRuns(f.dir);
+  expect(f.state()).toMatchObject({state:"paused",teamCalls:{preflight:true,used:4}});
+  expect(()=>f.call("resume",{runId,_remoteWrite:true,epoch:f.state().controlEpoch})).toThrow("桌面");
+  expect(()=>f.call("resume",{runId,_desktop:true})).toThrow("耗尽");
+  f.call("resume",{runId,_desktop:true,teamCallLimit:7});
+  await expect.poll(()=>f.state().state).not.toBe("running");
+  expect(f.state()).toMatchObject({state:"awaiting_accept",teamCalls:{used:7,limit:7}});
+  expect((f.state().teamCalls as Data).preflight).toBeUndefined();
+  expect(f.reviewer).toHaveBeenCalledTimes(3);
+  expect(f.reviewer.mock.calls.every(([turn])=>!turn.workspacePath && !turn.conversationId)).toBe(true);
+  expect(f.reviewer.mock.calls[1][0].prompt).toBe(f.reviewer.mock.calls[0][0].prompt);
+  expect(f.reviewer.mock.calls[2][0].prompt).toContain("周一上午在社区中心举办");
+  expect(f.host.mock.calls.filter(([o])=>!o.readOnly)).toHaveLength(1);
+  expect(readFileSync(f.file,"utf8")).toBe("活动通知");
+  f.call("accept",{runId});
+  expect(f.state().state).toBe("accepted");
+});
+
+it.each(["file","binding","scope"])("does not redispatch a paused check after a change to %s",async field=>{
+  const f=interruptedClaim();
+  const runId=await f.start();
+  expect(f.state().state).toBe("paused");
+  if (field==="scope") {
+    f.scope.mockResolvedValue({ready:false,detail:"unavailable"});
+    f.call("resume",{runId,_desktop:true});
+    await expect.poll(()=>f.state().state).toBe("paused");
+  } else {
+    if (field==="file") writeFileSync(f.file,"用户在暂停时改写通知");
+    else f.db.prepare("UPDATE agent_connections SET model='another' WHERE id='ag'").run();
+    expect(()=>f.call("resume",{runId,_desktop:true})).toThrow("变化");
+  }
+  expect(f.state()).toMatchObject({state:"paused",teamCalls:{preflight:true,used:4,limit:8}});
+  f.call("stop",{runId});
+  expect(f.state().state).toBe("stopped");
+  expect(()=>f.call("resume",{runId,_desktop:true})).toThrow();
+  expect(f.reviewer).toHaveBeenCalledTimes(1);
+  expect(f.host.mock.calls.filter(([o])=>!o.readOnly)).toHaveLength(1);
+});
+
+it.each(["unknown","sent","recorded"] as const)("does not offer retry with %s delivery evidence",async fault=>{
+  const f=interruptedClaim(fault);
+  const runId=await f.start();
+  expect(f.reviewer).toHaveBeenCalledTimes(1);
+  expect(f.state().state).toBe("failed");
+  expect(()=>f.call("resume",{runId,_desktop:true})).toThrow();
+});
 
 it.each([true,false])("counts a read-only rewrite after an actual file task (altered %s)",async altered=>{
   const f=fixture({write:true,limit:4});
