@@ -1,7 +1,7 @@
 import { SendButton } from "./SendButton";
 import { GROUP_MESSAGE_BYTES, asksReadOnly, reviewPlan, teamPool, textOnlyApp, unknownMention, parseMentions, presentationRequest, teamDelivery } from "../../relayd/mentions";
 import { useDraft } from "./drafts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AtSign, FileText, ImagePlus, Paperclip, Smile, Square, X } from "lucide-react";
 import { groupMessageText, applyMention, findMentionQuery, type MentionRange } from "./chatUtils";
 import { CollaborationModeSelector, MODE_OPTIONS } from "./CollaborationModeSelector";
@@ -131,18 +131,29 @@ export function MessageComposer({
     }
   };
 
+  // Commit the caret with the draft. A later animation frame could overwrite
+  // a selection the user already made for their next edit.
+  const pendingCaret = useRef<{groupId: string; value: string; caret?: number} | null>(null);
+  useLayoutEffect(() => {
+    const pending = pendingCaret.current;
+    pendingCaret.current = null;
+    const el = textareaRef.current;
+    if (!pending || !el || pending.groupId !== groupId || el.value !== pending.value) return;
+    el.focus();
+    if (pending.caret !== undefined) el.setSelectionRange(pending.caret, pending.caret);
+  });
+
+  const insertDraft = (value: string, range: MentionRange | null, caret = range?.end) => {
+    pendingCaret.current = {groupId, value, caret};
+    onInputChange(value);
+    setMentionRange(range);
+    setMentionIdx(0);
+  };
+
   const selectMentionCandidate = (displayName: string) => {
     if (!mentionRange) return;
     const { nextText, nextCaret } = applyMention(input, mentionRange, displayName);
-    onInputChange(nextText);
-    setMentionRange(null);
-    setMentionIdx(0);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(nextCaret, nextCaret);
-    });
+    insertDraft(nextText, null, nextCaret);
   };
 
   const updateMentionFromEl = (el: HTMLTextAreaElement) => {
@@ -152,18 +163,9 @@ export function MessageComposer({
   };
 
   const triggerMentionButton = () => {
-    const el = textareaRef.current;
     const needsSpace = input.length > 0 && !/\s$/.test(input);
     const next = input.endsWith("@") ? input : `${input}${needsSpace ? " " : ""}@`;
-    onInputChange(next);
-    const caret = next.length;
-    setMentionRange({ start: caret - 1, end: caret, query: "" });
-    setMentionIdx(0);
-    requestAnimationFrame(() => {
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(caret, caret);
-    });
+    insertDraft(next, { start: next.length - 1, end: next.length, query: "" });
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -220,13 +222,7 @@ export function MessageComposer({
     pool && pool.eligible.length < 2 ? "请添加能独立认领的成员" : "";
   const switchCommand = (command: string) => {
     const {next, range} = teamCommandDraft(input, command, members);
-    onInputChange(next);
-    setMentionRange(range);
-    setMentionIdx(0);
-    requestAnimationFrame(() => {
-      textareaRef.current?.focus();
-      if (range) textareaRef.current?.setSelectionRange(range.end, range.end);
-    });
+    insertDraft(next, range);
   };
   const orphan = Boolean(presentation ? presentation.error : team?.error) || input.trim() === "@" || Boolean(team &&
     (input.trim() === "/讨论" || input.trim() === "/分工" || (team.discussion && !team.targets.length)));

@@ -129,6 +129,25 @@ try {
   await group.fill("@");
   await group.press("Escape");
   assert.ok(await button("发送消息").isDisabled());
+  await group.fill("A private note @");
+  await page.locator(".mention-option").first().waitFor();
+  await group.press("ArrowDown");
+  // A new selection made after committing a mention must survive the next paint.
+  const selection = await group.evaluate(async el => {
+    el.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true, cancelable:true}));
+    await Promise.resolve();
+    const value = el.value;
+    el.select();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    return {value, start:el.selectionStart, end:el.selectionEnd};
+  });
+  assert.match(selection.value, /@Review/);
+  assert.equal(selection.start, 0);
+  assert.equal(selection.end, selection.value.length);
+  await page.keyboard.insertText("@");
+  await group.press("Escape");
+  assert.equal(await group.inputValue(), "@");
+  assert.ok(await button("发送消息").isDisabled());
   await group.fill("plain");
   await button("选择成员").click();
   await group.press("Enter");
