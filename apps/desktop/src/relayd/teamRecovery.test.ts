@@ -114,6 +114,60 @@ it.each(["resume","change","block","counterexample"] as const)("records a review
   expect(f.state().state).toBe("accepted");
 });
 
+it.each(["resolve","repeat","block","change"] as const)("isolates summary disagreements (%s)",async scenario=>{
+  const f=fixture({write:true});
+  const issue=scenario==="block" ? "验收未通过。" : "未发现需要返修的问题。";
+  const annotation="Bearer example-placeholder";
+  const narrative=(scenario==="block" ? "未发现需返修的问题。" : "")+"标题".repeat(500)+" "+annotation+" "+issue+"结尾".repeat(500);
+  let reviews=0;
+  f.host.mockImplementation(async ({prompt,readOnly})=>{
+    if(!readOnly) writeFileSync(f.file,"确认表单数据");
+    const response=prompt.includes("【团队规划】") ? {...plan,delegations:[{...job,files:["notice.md"]}]} :
+      prompt.includes("【任务认领】") ? {claimed:true,reason:"负责表单"} :
+      prompt.includes("【执行任务】") ? {result:"已核对表单"} :
+      {...approval,summary:++reviews===1 || scenario==="repeat" ? narrative : "表单内容已核对"};
+    return {ok:true,reply:JSON.stringify(response),error:"",threadId:""};
+  });
+  const {id:runId}=f.send({content:"/分工 @Lead 创建 notice.md",teamCallLimit:4});
+  await expect.poll(()=>f.state().state).not.toBe("running");
+  const note=f.messages().find(m=>m.memberName==="Lead"&&String(m.content).includes(issue));
+  expect(note?.content).toContain("交付摘要");
+  expect(note?.content).toContain("[REDACTED]");
+  expect(String(note?.content).length).toBeLessThan(500);
+  for(const raw of [f.messages(),f.point()]){
+    expect(JSON.stringify(raw)).not.toContain(annotation);
+    expect(JSON.stringify(raw)).not.toContain("标题".repeat(200));
+  }
+  expect(()=>f.call("accept",{runId})).toThrow();
+  if(scenario==="block"){
+    expect(f.state().state).toBe("failed");
+    expect(f.host).toHaveBeenCalledTimes(4);
+    return;
+  }
+  expect(f.state()).toMatchObject({state:"paused",teamCalls:{used:4,exhausted:true}});
+  closeDatabase(f.dir);
+  recoverStaleRuns(f.dir);
+  if(scenario==="change"){
+    writeFileSync(f.file,"外部修改");
+    expect(()=>f.call("resume",{runId,teamCallLimit:5})).toThrow("变化");
+    expect(f.host).toHaveBeenCalledTimes(4);
+    return;
+  }
+  f.call("resume",{runId,teamCallLimit:5});
+  await expect.poll(()=>f.state().state).toBe(scenario==="repeat" ? "failed" : "awaiting_accept");
+  expect(f.host).toHaveBeenCalledTimes(5);
+  const retry=f.host.mock.calls[4][0];
+  expect(retry).toMatchObject({readOnly:true,ephemeral:true});
+  expect(retry.prompt).toContain(issue);
+  expect(retry.prompt).not.toContain(annotation);
+  expect(f.host.mock.calls.filter(([o])=>!o.readOnly)).toHaveLength(1);
+  if(scenario==="repeat") expect(()=>f.call("accept",{runId})).toThrow();
+  else {
+    f.call("accept",{runId});
+    expect(f.state().state).toBe("accepted");
+  }
+});
+
 function interruptedClaim(fault:"preflight"|"unknown"|"sent"|"recorded"="preflight") {
   const f=fixture({write:true,antigravity:true});
   const scope=vi.spyOn(ag,"checkAntigravityScope").mockResolvedValue({ready:true,detail:"ready"});
