@@ -147,7 +147,7 @@ Open **群记忆** in the desktop group header.
 
 Preview each member’s effective instructions and team stage rules in group settings. **沿用全局并追加** extends current global instructions. **追加群规则** starts from the original default. **本群替换** replaces instructions within that group. Prompts cannot grant tool access.
 
-File tasks require a project, a role with write access and a connection that can write files. Model API connections have no local file tools. Name the files to change in your request. Each response can contain up to 12,000 characters and the final draft up to 24,000. Reviewed UTF-8 files can total up to 64,000 bytes. Relay rechecks the contents at acceptance. For independent code review, use the repair pipeline. Findings stay tied to a revision and each change creates a fresh snapshot.
+File tasks require a project, a role with write access and a connection that can write files. Model API connections have no local file tools. Name the files to change in your request. Relay verifies the saved files and shares their full contents with the leader and with members who claim directly dependent tasks. The chat reply summarizes changes and verification. Ask for the text inline if you need it in the reply. Each response can contain up to 12,000 characters and the final draft up to 24,000. Reviewed UTF-8 files can total up to 64,000 bytes. Relay rechecks the contents at acceptance. For independent code review, use the repair pipeline. Findings stay tied to a revision and each change creates a fresh snapshot.
 
 ![What each member receives during team delegation, repair, chat and review](.github/assets/collaboration-context.en.svg)
 

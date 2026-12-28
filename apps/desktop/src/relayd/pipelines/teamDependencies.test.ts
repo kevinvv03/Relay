@@ -202,6 +202,43 @@ it("allows unchanged outputs only with fresh inputs and a reason bound into the 
   }
 });
 
+it("hands off a large verified file separately from the author's response", () => {
+  const s = startTeam(false);
+  const file = {path:"notes.md", content:"part-".repeat(3600) + "final line"};
+  const digest = createHash("sha256").update(file.content).digest("hex");
+  expect(run(s).prompt).toContain("自动附上");
+  reply(s,plan({...job("修改文件"),files:[file.path]},job("核对说明",[1])));
+  reply(s,claim);
+  const edit = run(s);
+  expect(edit.prompt).toContain("无需抄写文件全文");
+  expect(edit.prompt).toContain("未验证项");
+  expect(edit.prompt).toContain("用户明确要求在答复中附原文");
+  expect(edit.prompt).not.toContain("完整交付正文");
+  applyTurn(s,JSON.stringify({result:"修改最后一行，待独立核对"}),members,3,edit,[
+    {path:file.path,digest,sizeBytes:Buffer.byteLength(file.content)},
+  ]);
+  expect(run(s,0,[file]).prompt).not.toContain(file.content);
+  reply(s,claim);
+  const read = run(s,0,[file]);
+  expect(read.prompt).toContain("以 files 中的 content 为准");
+  expect(read.prompt.split(file.content)).toHaveLength(2);
+  expect(read.prompt).toContain("完整交付正文");
+  expect(read.prompt).not.toContain("无需抄写文件全文");
+  reply(s,{result:"核实最后一行"},read);
+  const review = run(s,0,[file]);
+  expect(review.prompt).toContain("以 files 中的 content 为准");
+  expect(review.prompt.split(file.content)).toHaveLength(2);
+  expect(review.prompt).toContain("无需抄写文件全文");
+  expect(review.prompt).toContain("用户要求的文字成果");
+  reply(s,{decision:"revise",checks:[
+    {task:1,version:1,status:"revise",evidence:"末行缺少日期"},
+    {task:2,version:1,status:"pass",evidence:"已核实末行文字"},
+  ],summary:"缺少日期",revisions:[{task:1,feedback:"补上日期"}]},review);
+  reply(s,claim);
+  expect(run(s).prompt).toContain("无需抄写文件全文");
+  expect(run(s).prompt).toContain("补上日期");
+});
+
 it("hands off only declared, hash-verified text files and keeps write guards during revision", () => {
   const s = startTeam(false);
   const source = {path:"report.md",content:"最新原始数据"};
