@@ -76,8 +76,12 @@ describe("presentation routing", () => {
       apply(state, {pages:draft.pages});
       expect(nextTurn(state, "brief", lead, [writer]).memberId).toBe(lead.id);
       const review = {...revise,checks:[{...revise.checks[0],version:i}]};
-      if (i < 3) apply(state, review);
-      else expect(() => apply(state, review)).toThrow("上限");
+      apply(state, review);
+      if (i === 3) {
+        expect(state.round).toBe(3);
+        expect(state.reviewPause?.pending).toHaveLength(1);
+        expect(() => nextTurn(state, "brief", lead, [writer])).toThrow("追加");
+      }
     }
     expect(state.approved).toBeUndefined();
   });

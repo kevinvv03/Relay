@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { teamDelivery } from "../mentions.js";
 import { buildLeaderPlanPrompt, parseLeaderPlan } from "./team.js";
 import { beforeWriting, planFiles, writtenFiles, verifiedFiles } from "./teamFiles.js";
-import { applyTurn, nextTurn, startTeam, type TeamWork } from "./teamWork.js";
+import { applyTurn, continueTeamRevision, nextTurn, startTeam, type TeamWork } from "./teamWork.js";
 
 const lead = {id:"m_lead", displayName:"Alice", role:"architect"};
 const dev = {id:"m_dev", displayName:"Jack", role:"developer", writable:true, tools:["read","shell","write"], description:"Builds and tests"};
@@ -90,9 +90,21 @@ describe("delegated team work", () => {
     for (let i=1;i<=3;i++) {
       const revise = {...approval,decision:"revise",revisions:[{task:2,feedback:"Fix"}],
         checks:[a,{...b,version:i,status:"revise",evidence:"Outline incomplete"}]};
-      if (i === 3) expect(() => apply(s, revise)).toThrow("上限");
-      else {
-        apply(s, revise);
+      const turn = next(s);
+      apply(s,revise,turn);
+      if (i === 3) {
+        expect(s.reviewPause?.pending.map(item=>item.task)).toEqual([2]);
+        expect(() => next(s)).toThrow("追加");
+        expect(() => apply(s,approval,turn)).toThrow();
+        const stale = structuredClone(s);
+        stale.drafts[1].result = "Changed while paused";
+        expect(() => continueTeamRevision(stale,"")).toThrow("版本");
+        const restored = structuredClone(s);
+        continueTeamRevision(restored,"新的截止日");
+        expect(restored.round).toBe(4);
+        expect(next(restored).prompt).toContain("新的截止日");
+        expect(() => continueTeamRevision(restored,"")).toThrow();
+      } else {
         expect(nextTurn(s,"需求",lead,specialists).memberId).toEqual(reviewer.id);
         apply(s, claim);
         apply(s, {claimed:true, result:"v" + (i + 1)});

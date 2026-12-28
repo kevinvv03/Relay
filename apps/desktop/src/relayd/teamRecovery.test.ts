@@ -61,6 +61,116 @@ function fixture(options: {hold?:string; write?:boolean; parallel?:boolean} = {}
   return {db,dir,send,state,call,messages,point,host,release,interrupt,file};
 }
 
+it.each([10,48])("pauses a blocked review at its round limit without granting extra calls (limit %i)", async teamCallLimit => {
+  const f = fixture();
+  let version = 0;
+  f.host.mockImplementation(async ({prompt})=>{
+    const response = prompt.includes("【团队规划】") ? plan :
+      prompt.includes("【任务认领】") ? {claimed:true,reason:"能够核对活动日期"} :
+      prompt.includes("【执行任务】") ? {result:"活动日期草稿 " + ++version} :
+      version < 4 ? {decision:"revise",summary:"日期需要确认",
+        checks:[{task:1,version,status:"revise",evidence:"未确定截止日"}],
+        revisions:[{task:1,feedback:"请核对截止日期 " + version}]} :
+        {...approval,checks:[{...approval.checks[0],version}]};
+    return {ok:true,reply:JSON.stringify(response),error:"",threadId:""};
+  });
+  const {id:runId} = f.send({teamCallLimit});
+  await expect.poll(()=>f.state().state).not.toBe("running");
+  expect(f.state()).toMatchObject({state:"paused", round:3,maxRounds:3,desktopResume:true,
+    teamCalls:{used:10,limit:teamCallLimit,revisionTasks:[1]}});
+  expect(f.host).toHaveBeenCalledTimes(10);
+  expect(f.point().teamCalls.inFlight).toEqual([]);
+  expect(f.messages().at(-1)).toMatchObject({status:"succeeded",content:expect.stringContaining("请核对截止日期 3")});
+  const epoch = f.state().controlEpoch;
+  const more = {runId,action:"teamContinue",epoch,_desktop:true,detail:"补充期限为周五"};
+  expect(()=>f.call("accept",{runId})).toThrow();
+  expect(()=>f.call("resume",{runId})).toThrow("返修");
+  expect(()=>f.call("resume",{runId,teamCallLimit:60})).toThrow("返修");
+  expect(()=>f.call("reviewControl",{...more,epoch:-1})).toThrow("更新");
+  expect(()=>f.call("reviewControl",{...more,_remoteWrite:true})).toThrow("桌面");
+  expect(()=>f.call("reviewControl",{...more,detail:"X".repeat(601)})).toThrow("600");
+  expect(f.host).toHaveBeenCalledTimes(10);
+  f.call("reviewControl",more);
+  expect(()=>f.call("reviewControl",more)).toThrow();
+  if (teamCallLimit === 10) {
+    expect(f.state()).toMatchObject({state:"paused",teamCalls:{used:10,limit:10,exhausted:true}});
+    expect(f.host).toHaveBeenCalledTimes(10);
+    f.call("resume",{runId,teamCallLimit:13});
+  }
+  await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+  expect(f.state()).toMatchObject({round:4,maxRounds:4,teamCalls:{used:13}});
+  expect(f.host).toHaveBeenCalledTimes(13);
+  expect(f.host.mock.calls[11][0].prompt).toContain("请核对截止日期 3");
+  expect(f.host.mock.calls[11][0].prompt).toContain("补充期限为周五");
+  expect(f.host.mock.calls[12][0].prompt).toContain("补充期限为周五");
+  f.call("accept",{runId});
+  expect(f.state().state).toBe("accepted");
+});
+
+it("keeps the verified file on a leader-requested evidence revision and rejects an altered copy", async () => {
+  const f = fixture({write:true});
+  let submissions = 0;
+  f.host.mockImplementation(async ({prompt, readOnly})=>{
+    if (!readOnly && !submissions) writeFileSync(f.file,"周五报名截止");
+    const response = prompt.includes("【团队规划】") ? {...plan,delegations:[{...job,files:["notice.md"]}]} :
+      prompt.includes("【任务认领】") ? {claimed:true,reason:"核对已授权的文件"} :
+      prompt.includes("【执行任务】") ? (++submissions === 1 ? {result:"已写入公告"} :
+        {result:"核实第 1 行包含周五，证据版本 " + submissions, unchangedReason:"原文件已包含正确的日期，仅补交引文"}) :
+      submissions < 4 ? {decision:"revise",summary:"补充日期依据",
+        checks:[{task:1,version:submissions,status:"revise",evidence:"需提供引文"}],
+        revisions:[{task:1,feedback:"补充引文",evidenceOnly:true}]} :
+        {...approval,checks:[{...approval.checks[0],version:submissions}]};
+    return {ok:true,reply:JSON.stringify(response),error:"",threadId:""};
+  });
+  const {id:runId} = f.send({content:"/分工 @Lead 创建 notice.md"});
+  await expect.poll(()=>f.state().state).not.toBe("running");
+  expect(f.state().state).toBe("paused");
+  expect(f.point().team.drafts[1].version).toBe(3);
+  expect(f.host.mock.calls[9][0].prompt).toContain("原文件已包含正确的日期");
+  const more = {runId,action:"teamContinue",epoch:f.state().controlEpoch,_desktop:true};
+  expect(()=>f.call("reviewControl",{...more,_desktop:false})).toThrow("桌面");
+  writeFileSync(f.file,"用户刚修改的草稿");
+  expect(()=>f.call("reviewControl",more)).toThrow("文件已变化");
+  expect(f.host).toHaveBeenCalledTimes(10);
+  expect(f.state().state).toBe("paused");
+  expect(readFileSync(f.file,"utf8")).toBe("用户刚修改的草稿");
+  writeFileSync(f.file,"周五报名截止");
+  f.call("reviewControl",more);
+  await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+  expect(f.point().team.drafts[1].version).toBe(4);
+  expect(readFileSync(f.file,"utf8")).toBe("周五报名截止");
+  f.call("accept",{runId});
+});
+
+it("rejects an expired or altered last review and lets the user stop without new work",async()=>{
+  const f=fixture();
+  let version=0;
+  f.host.mockImplementation(async ({prompt})=>{
+    const response = prompt.includes("【团队规划】") ? plan :
+      prompt.includes("【任务认领】") ? {claimed:true,reason:"可以完成"} :
+      prompt.includes("【执行任务】") ? {result:"交付 " + ++version} :
+        {decision:"revise",summary:"仍有遗留问题",
+          checks:[{task:1,version,status:"revise",evidence:"日期有误"}],
+          revisions:[{task:1,feedback:"核实日期"}]};
+    return {ok:true,reply:JSON.stringify(response),error:"",threadId:""};
+  });
+  const {id:runId}=f.send();
+  await expect.poll(()=>f.state().state).toBe("paused");
+  const more={runId,action:"teamContinue",epoch:f.state().controlEpoch,_desktop:true};
+  const point=f.point();
+  point.team.step=118;
+  f.db.prepare("UPDATE run_checkpoints SET payload=?").run(JSON.stringify(point));
+  f.db.prepare("UPDATE group_runs SET current_step=118 WHERE id=?").run(String(runId));
+  expect(()=>f.call("reviewControl",more)).toThrow("剩余调用");
+  expect(f.state().state).toBe("paused");
+  f.db.prepare("UPDATE group_messages SET content='changed' WHERE id=?").run(point.team.reviewPause.messageId);
+  expect(()=>f.call("reviewControl",more)).toThrow("最新返修");
+  f.call("stop",{runId});
+  expect(f.state().state).toBe("stopped");
+  expect(()=>f.call("reviewControl",more)).toThrow();
+  expect(f.host).toHaveBeenCalledTimes(10);
+});
+
 it("charges each dispatch, clamps parallel batches at budget and requires a desktop extension", async () => {
   const f = fixture({parallel:true});
   for (const teamCallLimit of [0,-1,3.5,121,"8",null]) expect(()=>f.send({teamCallLimit})).toThrow("上限");

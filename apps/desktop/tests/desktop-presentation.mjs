@@ -208,8 +208,49 @@ try {
   assert.ok(await button("结束任务").isEnabled());
   await button("确认验收").click();
   await button("确认验收").waitFor({state:"hidden"});
+
+  // The last automatic round pauses. A reload must not approve or replay it.
+  const change = version => ["逐项复核", {
+    checks:[{...checks[0],version,status:"revise",evidence:"尚未明确集合时间"}],
+    decision:"revise",summary:"需要确认时间。",revisions:[{task:1,feedback:"核对集合时间。"}],
+  }];
+  replies = {
+    coordinator:[["团队规划",{summary:"核实日程",delegations:[plan[1].delegations[0]]}],change(1),change(2),change(3)],
+    research:[1,2,3].flatMap(i=>[claim(1),["执行任务",{result:"时间待定，第 " + i + " 稿"}]]),
+  };
+  await page.locator(".mode-trigger").click();
+  await page.getByRole("option", {name:/团队协作/}).click();
+  await input.fill("/分工 @协调员 请核对集合时间。");
+  await button("发送消息").click();
+  const again = button("再返修一轮");
+  await again.waitFor();
+  verifyTurns();
+  assert.equal(await button("确认验收").count(),0);
+  assert.equal(await button("恢复").count(),0);
+  const paused = (await page.evaluate(id=>window.relay.chatState(id),groupId)).activeRun;
+  assert.equal(paused.state,"paused");
+  assert.equal(paused.teamCalls.used,10);
+  await page.reload();
+  await page.getByText("读书会筹备组",{exact:true}).first().click();
+  await again.waitFor();
+  assert.ok(await button("停止任务").isEnabled());
+  replies = {
+    research:[claim(1),["执行任务",{result:"上午九点集合"},"上午九点"]],
+    coordinator:[["逐项复核",{decision:"approve",summary:"上午九点集合",revisions:[],
+      checks:[{...checks[0],version:4,evidence:"时间符合最新要求"}]},"上午九点"]],
+  };
+  await page.getByLabel("补充返修要求").fill("上午九点");
+  await again.click();
+  await button("确认验收").waitFor();
+  verifyTurns();
+  const resumed = (await page.evaluate(id=>window.relay.chatState(id),groupId)).activeRun;
+  assert.equal(resumed.id,paused.id);
+  assert.equal(resumed.round,4);
+  assert.equal(resumed.teamCalls.used,13);
+  await button("确认验收").click();
+  await button("确认验收").waitFor({state:"hidden"});
   assert.deepEqual(errors,[]);
-  console.log("Verified leader selection and rules, claims, reassignment, revision, delivery and deck export");
+  console.log("Verified leader selection and rules, claims, reassignment, revision, explicit round extension, delivery and deck export");
 } catch (error) {
   throw protocolError ?? error;
 } finally {
