@@ -267,6 +267,54 @@ describe("Scoped native conversation", () => {
     expect(created).not.toHaveBeenCalled();
     expect(onInput).not.toHaveBeenCalled();
   });
+  it.each(["reply", "mismatch", "cancel"] as const)(
+    "keeps a received check in the same conversation past halfway (%s)",
+    async (outcome) => {
+      const { home, project } = fixture();
+      const controller = new AbortController();
+      const onInput = vi.fn();
+      const api = vi.fn((args: string[]) => {
+        if (args[0] === "new-conversation") {
+          const input = args.at(-1)!;
+          const marker = input.match(/[0-9a-f]{24}/)![0];
+          const [request, response] = transcript(input, outcome === "reply" ? marker : "wrong").split("\n");
+          writeSteps(request + "\n");
+          const timer = setTimeout(() => {
+            if (outcome === "cancel") controller.abort();
+            else writeSteps(response + "\n");
+          }, 1300);
+          clean.push(() => clearTimeout(timer));
+          return sid;
+        }
+        if (args[0] === "send-message") {
+          writeSteps(transcript(args.at(-1)!, "done"));
+          return "";
+        }
+        return metadata([pathToFileURL(project).href]);
+      });
+      await startWorker(home, project, api);
+      const opts = options(home, project);
+      const result = await runAntigravityDesktopTurn({
+        ...opts, conversationId: "", signal: controller.signal, onInput,
+        idleTimeoutMs: 2400, maxTimeoutMs: 3000,
+      });
+      const calls = api.mock.calls.map(([args]) => args);
+      expect(calls.filter(a => a[0] === "new-conversation")).toHaveLength(1);
+      const sends = calls.filter(a => a[0] === "send-message");
+      if (outcome === "reply") {
+        expect(result).toMatchObject({ ok: true, conversationId: sid, reply: "done" });
+        expect(sends).toEqual([["send-message", "--as-user", sid, opts.prompt]]);
+        expect(onInput).toHaveBeenCalledOnce();
+      } else {
+        expect(result).toMatchObject({
+          ok: false, unconfirmed: false, notSent: false,
+          error: outcome === "cancel" ? "任务已被用户终止" : "Antigravity 会话初始化未确认",
+        });
+        expect(sends).toHaveLength(0);
+        expect(onInput).not.toHaveBeenCalled();
+      }
+    },
+  );
   it("does not create another conversation after the host received a check without returning an answer",async()=>{
     const {home,project}=fixture();
     const api=vi.fn((args:string[])=>{
