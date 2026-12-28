@@ -343,6 +343,17 @@ export function ensureSchema(db: DatabaseSync): void {
     db.exec("ALTER TABLE groups ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0");
   }
   const directCols = getTableColumns(db, "direct_threads");
+  if (!directCols.has("history_revision")) {
+    db.exec("ALTER TABLE direct_threads ADD COLUMN history_revision INTEGER NOT NULL DEFAULT 0");
+  }
+  // The implicit rowid suffix lets both directions of cursor pagination seek
+  // within a conversation, without sorting on every streaming refresh.
+  db.exec("CREATE INDEX IF NOT EXISTS direct_cursor ON direct_messages(thread_id)");
+  db.exec("CREATE INDEX IF NOT EXISTS group_cursor ON group_messages(group_id)");
+  // Latest-turn controls only need the last authored row. A long imported
+  // thread may have thousands of assistant entries before a user message.
+  db.exec("CREATE INDEX IF NOT EXISTS direct_last_user ON direct_messages(thread_id) WHERE role='user'");
+  db.exec("CREATE INDEX IF NOT EXISTS group_last_user ON group_messages(group_id) WHERE sender_kind='user'");
   if (!directCols.has("auto_title")) {
     // Preserve legacy titles. Their creation intent is unknown.
     db.exec("ALTER TABLE direct_threads ADD COLUMN auto_title INTEGER NOT NULL DEFAULT 0");

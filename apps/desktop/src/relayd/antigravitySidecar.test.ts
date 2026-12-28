@@ -15,6 +15,7 @@ import {
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  hostFailure,
   prepareSidecar,
   sidecarPath,
   connectSidecar,
@@ -54,6 +55,14 @@ afterEach(() => {
 });
 
 describe("Antigravity managed Sidecar", () => {
+  it("returns only known host errors and never command arguments",()=>{
+    for (const [stderr,message] of [["EADDRNOTAVAIL","端口"],["AI credits balance is too low","点数不足"],["unknown","宿主状态"]]) {
+      const error=hostFailure("new-conversation",{stderr:stderr+" A_PRIVATE_PROMPT"});
+      expect(error.message).toContain(message);
+      expect(error.message).not.toContain("A_PRIVATE_PROMPT");
+      expect(error.cause).toBeUndefined();
+    }
+  });
   it("does not infer logout from the independent desktop environment", async () => {
     const { home } = fixture();
     expect(await inspectAntigravityDesktop(home)).toMatchObject({
@@ -255,6 +264,73 @@ describe("Scoped native conversation", () => {
     expect(JSON.stringify(api.mock.calls)).not.toContain(opts.prompt);
     expect(created).not.toHaveBeenCalled();
     expect(onInput).not.toHaveBeenCalled();
+  });
+  it("does not create another conversation after the host received a check without returning an answer",async()=>{
+    const {home,project}=fixture();
+    const api=vi.fn((args:string[])=>{
+      if (args[0]==="new-conversation") {
+        writeSteps(transcript(args.at(-1)!,"").split("\n")[0]+"\n");
+        return sid;
+      }
+      return metadata([pathToFileURL(project).href]);
+    });
+    await startWorker(home,project,api);
+    const opts=options(home,project);
+    const result=await runAntigravityDesktopTurn({...opts,conversationId:""});
+    expect(result).toMatchObject({ok:false,unconfirmed:false,error:expect.stringMatching(/尚未发送.*额度/)});
+    expect(api.mock.calls.map(([a])=>a[0])).toEqual(["new-conversation","get-conversation-metadata"]);
+  });
+  it("honors the chosen model on both the check and original task, rejecting unrecognized aliases",async()=>{
+    const {home,project}=fixture();
+    const api=vi.fn((args:string[])=>{
+      if (args[0]==="new-conversation") {
+        const marker=args.at(-1)!.match(/[0-9a-f]{24}/)![0];
+        writeSteps(transcript(args.at(-1)!,marker));
+        return sid;
+      }
+      if (args[0]==="send-message") {
+        writeSteps(transcript(args.at(-1)!,"done"));
+        return "";
+      }
+      return metadata([pathToFileURL(project).href]);
+    });
+    await startWorker(home,project,api);
+    const opts={...options(home,project),conversationId:""};
+    expect(await runAntigravityDesktopTurn({...opts,model:"unknown"})).toMatchObject({ok:false});
+    expect(api).not.toHaveBeenCalled();
+    expect(await runAntigravityDesktopTurn({...opts,model:"flash"})).toMatchObject({ok:true,reply:"done"});
+    expect(api.mock.calls[0][0][1]).toBe("--model=flash");
+    expect(api.mock.calls.find(([a])=>a[0]==="send-message")?.[0])
+      .toEqual(["send-message","--as-user","--model=flash",sid,opts.prompt]);
+  });
+  it("retries only an unanswered bootstrap and submits once to the revalidated session",async()=>{
+    const {home,project}=fixture();
+    const cold="11234567-1234-4321-abcd-123456789abc";
+    const probes:string[]=[];
+    const sent:string[][]=[];
+    const onInput=vi.fn();
+    const api=(args:string[])=>{
+      if (args[0]==="new-conversation") {
+        const marker=args.at(-1)!.match(/[0-9a-f]{24}/)![0];
+        probes.push(marker);
+        if (probes.length===1) return cold;
+        writeSteps(transcript(args.at(-1)!,marker));
+        return sid;
+      }
+      if (args[0]==="send-message") {
+        sent.push(args);
+        writeSteps(transcript(args.at(-1)!,"done"));
+        return "";
+      }
+      return metadata([pathToFileURL(project).href],args[1]);
+    };
+    await startWorker(home,project,api);
+    const opts=options(home,project);
+    const r=await runAntigravityDesktopTurn({...opts,conversationId:"",onInput,idleTimeoutMs:1700});
+    expect(r).toMatchObject({ok:true,conversationId:sid,reply:"done"});
+    expect(new Set(probes).size).toBe(2);
+    expect(sent).toEqual([["send-message","--as-user",sid,opts.prompt]]);
+    expect(onInput).toHaveBeenCalledOnce();
   });
   it("sends once, ignores the bootstrap and old transcript, and returns a completed reply", async () => {
     const { home, project } = fixture();

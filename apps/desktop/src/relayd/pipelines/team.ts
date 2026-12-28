@@ -70,6 +70,28 @@ export function canAssign(member: TeamMemberDescriptor, assignment: TeamDelegati
     assignment.tools.every(tool => allowed.tools.includes(tool));
 }
 
+// The native Codex turn supports constrained output. Shape alone never
+// authorizes a worker, tool or file: parseLeaderPlan checks the actual roster.
+export function leaderPlanSchema(specialists:TeamMemberDescriptor[]) {
+  return {
+    type:"object", additionalProperties:false, required:["summary","delegations"],
+    properties:{
+      summary:{type:"string"},
+      delegations:{type:"array",items:{
+        type:"object", additionalProperties:false, required:["memberId","task","dependsOn","tools","files"],
+        properties:{
+          memberId:{type:"string",enum:specialists.map(m=>m.id)},task:{type:"string"},
+          dependsOn:{type:"array",items:{type:"integer"}},
+          tools:{type:"array",items:{type:"string",enum:TOOLS}},
+          files:{type:"array",items:{type:"string"}},
+        },
+      }},
+    },
+  };
+}
+
+export class IncompletePlan extends Error {}
+
 export function buildLeaderPlanPrompt(
   requirement: string, leader: TeamMemberDescriptor, specialists: TeamMemberDescriptor[], slides: boolean,
 ) {
@@ -85,7 +107,7 @@ export function buildLeaderPlanPrompt(
     "readRequiresWrite=true 的成员只在授权写入文件的任务内可以读取工作区，禁止分配独立读取任务。" +
     "read 读取工作区，shell 执行命令，write 写入清单中的文件，纯文字填 []。成员会先单独决定是否认领。" +
     (slides ? "每项负责 1–4 页正文。平台另加一页封面，总页数须包含封面。不分派工具或文件操作，tools 和 files 均填 []。" :
-      "普通文字、分析任务直接返回正文，files 填 []。仅当用户明确要求写文件时，为 writable=true 的成员列出要创建或修改的 UTF-8 文本文件的工作区相对路径。每个文件只给一项任务。只有用户明确指定路径时才能修改已有文件。不得委派删除、提交、二进制或密钥文件操作。无法满足时返回空计划。") +
+      "普通文字、分析任务直接返回正文，files 填 []。仅当用户明确要求写文件时，为 writable=true 的成员列出要创建或修改的 UTF-8 文本文件的工作区相对路径。每个文件只给一项任务。只有用户明确指定路径时才能修改已有文件。不得委派删除、提交、二进制或密钥文件操作。仅在确实没有可行分工时返回空计划，并在 summary 说明缺少的条件。") +
     '\n只返回 JSON：{"summary":"拆解思路","delegations":[{"memberId":"成员id","task":"子任务及验收标准","dependsOn":[],"tools":[],"files":[]}]}';
 }
 
@@ -114,8 +136,12 @@ export function checkDependencies(tasks: TeamDelegation[]) {
 export function parseLeaderPlan(
   result: Record<string, unknown>, specialists: TeamMemberDescriptor[], slides: boolean,
 ): TeamPlan {
-  if (!Array.isArray(result.delegations) || !result.delegations.length || result.delegations.length > MAX_TEAM_DELEGATIONS)
-    throw Error("负责人需要分配 1–" + MAX_TEAM_DELEGATIONS + " 项任务");
+  if (Array.isArray(result.delegations) && !result.delegations.length && typeof result.summary === "string" && result.summary.trim())
+    throw new IncompletePlan("未能分工：" + result.summary.trim());
+  if (!Array.isArray(result.delegations) || !result.delegations.length)
+    throw new IncompletePlan("负责人需要分配 1–" + MAX_TEAM_DELEGATIONS + " 项任务");
+  if (result.delegations.length > MAX_TEAM_DELEGATIONS)
+    throw Error("负责人分配的任务超过 " + MAX_TEAM_DELEGATIONS + " 项上限");
   const members = memberLookup(specialists);
   const owners = new Set<string>();
   const delegations = result.delegations.map(item => {

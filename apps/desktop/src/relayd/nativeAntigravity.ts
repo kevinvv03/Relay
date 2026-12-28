@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   agentApi,
+  antigravityModelArgs,
   conversationIdPattern,
   perform,
   workspaceUri,
@@ -338,6 +339,7 @@ type Turn = {
   conversationId: string;
   workspacePath: string;
   title: string;
+  model?: string;
   prompt: string;
   signal: AbortSignal;
   sourceProject?: string;
@@ -401,6 +403,7 @@ async function waitForReply(
   const started = Date.now();
   const expected = hash(input);
   let warned = false;
+  let progressShown = false;
   let activity = started,
     count = 0,
     previous = "";
@@ -446,6 +449,12 @@ async function waitForReply(
         return result;
       }
     }
+    if (!progressShown && Date.now()-started >= 15_000) {
+      progressShown=true;
+      if (marker) opts.onDelta?.("Antigravity 正在初始化，任务尚未发送…");
+      else if (!inputs.length) opts.onDelta?.("任务已发送，正在等待 Antigravity 确认…");
+      else if (!events.length) opts.onDelta?.("Antigravity 已接收任务，正在等待回复…");
+    }
     if (Date.now() - activity >= idle) {
       if (marker || !inputs.length) throw new ReplyTimeout("Antigravity 未确认接收本轮输入");
       if (!warned) {
@@ -466,24 +475,44 @@ export async function runAntigravityDesktopTurn(opts: Turn) {
     opts.signal.throwIfAborted();
     const call = await openForTurn(opts);
     opts.signal.throwIfAborted();
+    const model=opts.model;
+    if (model && await call({op:"model",model}) !== antigravityModelArgs(model)[0])
+      throw Error("请更新 Antigravity 连接后重试，任务尚未发送");
     if (sid) {
       if (!conversationIdPattern.test(sid))
         throw new Error("Antigravity 会话 ID 格式无效");
       await call({ op: "metadata", id: sid });
     } else {
-      const marker = randomBytes(12).toString("hex");
-      opts.onDelta?.("正在核对 Antigravity 会话和工作区…");
-      sid = await call({ op: "create", title: opts.title, marker }, () =>
-        opts.signal.throwIfAborted(),
-      );
-      if (!conversationIdPattern.test(sid))
-        throw new Error("Antigravity 会话 ID 格式无效");
-      await call({ op: "metadata", id: sid });
-      await waitForReply(opts, sid, 0, "", marker);
+      // A bootstrap contains only a nonce. Allow one fresh probe within
+      // the old wait budget, before the sole send. A failed scope check,
+      // a bad nonce and cancellation must never trigger a second attempt.
+      const allowance = Math.min(opts.idleTimeoutMs ?? 180000,opts.maxTimeoutMs ?? 180000);
+      const deadline = Date.now()+allowance;
+      for (let attempt=0;attempt<2;attempt++) {
+        opts.signal.throwIfAborted();
+        const marker=randomBytes(12).toString("hex");
+        opts.onDelta?.(attempt ? "尚未发送任务，正在重新连接 Antigravity…" : "正在核对 Antigravity 会话和工作区…");
+        const previous=sid;
+        sid=await call({op:"create",title:opts.title,marker,model},()=>opts.signal.throwIfAborted());
+        if (!conversationIdPattern.test(sid) || sid===previous)
+          throw new Error("Antigravity 未返回新的有效会话");
+        await call({op:"metadata",id:sid});
+        const remaining=Math.min(deadline-Date.now(),attempt ? allowance : Math.ceil(allowance/2));
+        if (remaining<=0) throw Error("Antigravity 初始化超时，任务尚未发送");
+        try {
+          await waitForReply({...opts,maxTimeoutMs:remaining},sid,0,"",marker);
+          break;
+        } catch (error) {
+          if (!(error instanceof ReplyTimeout)) throw error;
+          if (readTranscriptSteps(transcriptPath(sid)).length)
+            throw Error("Antigravity 收到连接检查后没有回复，任务尚未发送。请在应用中检查模型额度或错误提示。",{cause:error});
+          if (attempt || Date.now()>=deadline) throw Error("Antigravity 初始化超时，任务尚未发送，请检查应用后重试",{cause:error});
+        }
+      }
     }
     opts.signal.throwIfAborted();
     let start = 0;
-    await call({ op: "send", id: sid, prompt: opts.prompt }, () => {
+    await call({ op: "send", id: sid, prompt: opts.prompt, model }, () => {
       opts.signal.throwIfAborted();
       start = countCompleteLines(transcriptPath(sid));
       opts.beforeSend?.(sid, start, hash(opts.prompt));

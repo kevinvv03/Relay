@@ -1,3 +1,4 @@
+import { antigravityModelArgs } from "./antigravitySidecar.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomInt, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -458,6 +459,7 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
     status = String(info.status);
     detail = String(info.detail);
   } else if (kind === "antigravity_desktop") {
+    antigravityModelArgs(model);
     const info = await inspectAntigravityDesktop(dataDir);
     endpoint = endpoint || String(info.endpoint);
     status = String(info.status);
@@ -531,7 +533,7 @@ export async function saveAgent(dataDir: string, params: Data): Promise<Data> {
       "hasSecret" in params ? (params.hasSecret ? 1 : 0) : (existing?.has_secret ?? 0);
     if (existing && (existing.kind !== kind || existing.endpoint !== endpoint ||
         existing.model !== model || existing.protocol !== protocol || "hasSecret" in params)) {
-      db.prepare(`UPDATE groups SET revision = revision + 1 WHERE id IN
+      db.prepare(`UPDATE groups SET scope_revision=NULL, revision = revision + 1 WHERE id IN
         (SELECT group_id FROM group_members WHERE agent_id = ?)`).run(id);
       db.prepare("UPDATE group_members SET session_id = '' WHERE agent_id = ?").run(id);
       if (isClaude(kind) || isClaude(String(existing.kind))) {

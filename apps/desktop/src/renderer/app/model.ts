@@ -274,7 +274,12 @@ export type LastTurn = {messageId:string; editable:boolean; version:string; fres
 export type RevisionAction = "withdraw" | "edit";
 export type OriginalMessage = {id:string; role:string; content:string; name:string; error:string; imageCount:number};
 
+export type HistoryHit = {
+  cursor:number; id:string; senderKind:string; memberName:string; createdAt:string; content:string;
+};
+
 export type DirectMessage = {
+  cursor?:number;
   alternates?: DirectMessage[];
   revisionAction?:RevisionAction;
   id: string;
@@ -513,6 +518,15 @@ declare global {
       }): Promise<{ group: Group }>;
       pinGroup(id: string, pinned: boolean): Promise<{ group: Group }>;
       removeGroup(id: string): Promise<{ removed: boolean; id: string }>;
+      listWorktrees():Promise<{
+        rows:Array<{id:string;path:string;project:string;group:string;title:string;state:string;created:string;reason:string}>;
+        stats:{conversations:number;reviewed:number;accepted:number;retries:number};
+      }>;
+      inspectWorktree(id:string):Promise<{reason:string;head?:string;stamp?:string}>;
+      removeWorktree(id:string,stamp:string):Promise<{removed:boolean}>;
+      searchGroup(groupId:string,opts:{query:string;before?:number;anchor?:string}):Promise<{
+        messages:HistoryHit[];hasMore:boolean;
+      }>;
       chatState(groupId: string, page?:{limit?:number;after?:number;before?:number;refresh?:string[];preview?:boolean;pendingRunId?:string}): Promise<{
         hasOlder?:boolean;
         lastTurn?:LastTurn;
@@ -576,7 +590,11 @@ declare global {
       pinDirectThread(id: string, pinned: boolean): Promise<{ thread: DirectThread }>;
       removeDirectThread(id: string): Promise<{ removed: boolean; id: string }>;
       clearDirectThread(id: string): Promise<{ cleared: boolean; id: string }>;
-      directState(threadId: string): Promise<{
+      directState(threadId: string, page?:{limit?:number;before?:number;after?:number;historyRevision?:number;
+        runningId?:string;runningAt?:string}): Promise<{
+        historyRevision:number;
+        hasOlder:boolean;
+        hasNewer:boolean;
         canOpenClaude?: boolean;
         lastTurn?:LastTurn;
         thread: DirectThread;

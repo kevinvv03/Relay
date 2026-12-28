@@ -48,6 +48,8 @@ const allowed = new Set([
   "group.pin",
   "group.remove",
   "chat.state",
+  "chat.search",
+  "worktree.manage",
   "chat.memory",
   "chat.send",
   "chat.revise",
@@ -264,6 +266,7 @@ function connect() {
     if (method === "agent.connectAntigravity" || method === "agent.disconnectAntigravity") {
       return callBackend(method, { _reviewKey: reviewKey }, 60000);
     }
+    if (method === "worktree.manage") return callBackend(method,{...(params as object),_reviewKey:reviewKey},60_000);
     if (method.startsWith("review.") || method === "agent.prepareAntigravity" || method === "agent.input") {
       return callBackend(method, {...(params as object), _reviewKey:reviewKey});
     }
@@ -388,7 +391,7 @@ function connect() {
       const threadId = typeof raw.threadId === "string" ? raw.threadId.trim() : "";
       if (method === "direct.revise") raw._reviewKey = reviewKey;
       if (threadId && !(method === "direct.revise" && raw.action === "withdraw")) {
-        const st = await callBackend("direct.state", { threadId }, 10000) as {
+        const st = await callBackend("direct.state", { threadId,metadataOnly:true }, 10000) as {
           thread?: { agentId?: string };
         };
         const agentId = String(st.thread?.agentId ?? "").trim();
