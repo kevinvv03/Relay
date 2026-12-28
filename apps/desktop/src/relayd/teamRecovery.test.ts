@@ -65,10 +65,11 @@ function fixture(options: {hold?:string; write?:boolean; parallel?:boolean; limi
   return {db,dir,send,state,call,messages,point,host,release,interrupt,file};
 }
 
-it.each(["resume","change","block"] as const)("records a review conflict without repeating a writer (%s)",async scenario=>{
+it.each(["resume","change","block","counterexample"] as const)("records a review conflict without repeating a writer (%s)",async scenario=>{
   const f=fixture({write:true});
   let reviews=0;
-  const evidence=scenario==="block" ? "缺少关键材料，无法验收，必须补充。" : "校验器拒绝缺少字段的提交。";
+  const evidence=scenario==="block" ? "缺少关键材料，无法验收，必须补充。" :
+    scenario==="counterexample" ? "复算反例成立，截断后的表单只剩标题，缺少必填字段。" : "校验器拒绝缺少字段的提交。";
   const confirmed="表单核对了必填项，空输入无法提交。";
   const annotation="Bearer example-placeholder";
   f.host.mockImplementation(async ({prompt,readOnly})=>{
