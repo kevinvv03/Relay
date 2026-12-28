@@ -65,6 +65,65 @@ function fixture(options: {hold?:string; write?:boolean; parallel?:boolean; limi
   return {db,dir,send,state,call,messages,point,host,release,interrupt,file};
 }
 
+it("persists a generated plan constraint across a budget pause without replaying the bad draft",async()=>{
+  const f=fixture();
+  f.host.mockResolvedValueOnce({ok:true,reply:JSON.stringify({
+    ...plan,delegations:[{...job,task:"do not repeat "+"X".repeat(801)}],
+  }),error:"",threadId:""});
+  const {id:runId}=f.send({teamCallLimit:1});
+  await expect.poll(()=>f.state().state).toBe("paused");
+  expect(f.point().team.plan).toBeUndefined();
+  expect(JSON.stringify(f.point())).not.toContain("do not repeat");
+  expect(f.host).toHaveBeenCalledTimes(1);
+  closeDatabase(f.dir);
+  recoverStaleRuns(f.dir);
+  f.call("resume",{runId,teamCallLimit:5});
+  await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+  expect(f.host).toHaveBeenCalledTimes(5);
+  expect(f.host.mock.calls[1][0].prompt).toContain("任务 1 的说明超过 800 字");
+  expect(f.host.mock.calls[1][0].prompt).not.toContain("do not repeat");
+  expect(f.host.mock.calls[1][0].outputSchema).toEqual(f.host.mock.calls[0][0].outputSchema);
+  expect(f.host.mock.calls[1][0].outputSchema).toMatchObject({properties:{summary:{maxLength:400}}});
+  expect(f.host.mock.calls[2][0].prompt).toContain("reason 不超过 400 字");
+});
+
+it.each(["task","summary","repeat","empty","scope"] as const)("limits pre-claim plan correction (%s)",async scenario=>{
+  const f=fixture({write:true});
+  const badText="invalid-draft-"+"x".repeat(801);
+  const badPlan=scenario==="summary"
+    ? {summary:badText,delegations:[job]}
+    : {summary:"分工",delegations:[{...job,task:badText,files:[scenario==="scope"?"../outside.md":"notice.md"]}]};
+  const invalid={ok:true,reply:JSON.stringify(badPlan),error:"",threadId:""};
+  f.host.mockResolvedValueOnce(invalid);
+  if(scenario==="repeat") f.host.mockResolvedValueOnce(invalid);
+  if(scenario==="empty") f.host.mockResolvedValueOnce({...invalid,reply:'{"summary":"无法规划","delegations":[]}'});
+  f.send({content:"/分工 @Lead 在 notice.md 写出活动日期，保留报名截止时间"});
+  await expect.poll(()=>f.state().state).not.toBe("running");
+  if(scenario==="scope"){
+    expect(f.state().state).toBe("failed");
+    expect(f.messages().at(-1)?.content).toContain("相对路径");
+    expect(f.host).toHaveBeenCalledTimes(1);
+    return;
+  }
+  const retry=f.host.mock.calls[1]?.[0];
+  expect(retry).toMatchObject({readOnly:true,ephemeral:true});
+  expect(retry.prompt).toContain("保留报名截止时间");
+  expect(retry.prompt).toContain(scenario==="summary" ? "计划摘要超过 400 字" : "任务 1 的说明超过 800 字");
+  expect(retry.prompt).not.toContain("invalid-draft");
+  expect(JSON.stringify(f.messages())).not.toContain("invalid-draft");
+  if(scenario==="repeat" || scenario==="empty"){
+    expect(f.state().state).toBe("failed");
+    expect(f.host).toHaveBeenCalledTimes(2);
+    return;
+  }
+  expect(f.state()).toMatchObject({state:"awaiting_accept",teamCalls:{used:5}});
+  expect(f.host.mock.calls.filter(([o])=>o.prompt.includes("【任务认领】"))).toHaveLength(1);
+  expect(f.host.mock.calls.filter(([o])=>!o.readOnly)).toHaveLength(1);
+  expect(f.host.mock.calls[3][0].prompt).toContain("保留报名截止时间");
+  expect(f.host.mock.calls[4][0].prompt).toContain("600 字");
+  expect(f.point().team.planCorrection).toBeUndefined();
+});
+
 it.each(["resume","change","block","counterexample"] as const)("records a review conflict without repeating a writer (%s)",async scenario=>{
   const f=fixture({write:true});
   let reviews=0;

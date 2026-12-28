@@ -57,7 +57,7 @@ import {
   type PipelineArtifact,
 } from "./pipelines/artifacts.js";
 import { describeMember, needsProfile, parseProfile, profileTurn, teamInstructions } from "./teamRoster.js";
-import { canAssign, IncompletePlan, leaderPlanSchema, MAX_TEAM_DELEGATIONS, type TeamMemberDescriptor } from "./pipelines/team.js";
+import { canAssign, IncompletePlan, InvalidPlanText, leaderPlanSchema, MAX_TEAM_DELEGATIONS, type TeamMemberDescriptor } from "./pipelines/team.js";
 import { extendTeamCalls, MAX_TEAM_CALLS, newTeamCalls, revisionMinimum, teamCallLimit, type TeamCalls } from "./pipelines/teamCalls.js";
 import { recoverableTeam, teamWorkspaceDigest } from "./pipelines/teamRecovery.js";
 
@@ -2158,9 +2158,12 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
           if (!(error instanceof IncompletePlan) || turn.kind !== "team_plan" || state.plan || !readOnly) throw error;
           const reason = maskAgentInput(error.message).slice(0,240);
           if (state.planCorrection) throw Error(reason,{cause:error});
-          // Only a plan with no assignments may be clarified. Re-enter the
-          // scheduler so the next turn is persisted, budgeted and stoppable.
-          state.planCorrection = true;
+          // Never reclassify an invalid file scope as a text mistake. Keep
+          // only the generated field error, not the untrusted failed draft.
+          if (error instanceof InvalidPlanText) {
+            planFiles(workspacePath,error.paths,state.brief ?? "",beforeSnap,Boolean(rule));
+            state.planCorrection = {reason};
+          } else state.planCorrection = true;
           content = reason + " · 请负责人重新核对";
         }
       }
