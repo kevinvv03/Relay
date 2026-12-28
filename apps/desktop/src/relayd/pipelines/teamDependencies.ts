@@ -23,6 +23,17 @@ export function readyTeamTasks(state: TeamWork) {
     !jobs[item.task - 1].dependsOn?.some(id => pending.has(id) || !state.drafts[id]));
 }
 
+// The leader can verify routing without receiving private refusal text.
+// Keep the original digest format when no confirmed transfers were stored.
+function confirmedTransfers(draft: TeamWork["drafts"][number]) {
+  const records = (draft.declines ?? []).flatMap(({transfer}) => {
+    if (!transfer?.to) return [];
+    const {version, from, outcome, to} = transfer;
+    return [{version, from, outcome, to}];
+  });
+  return records.length ? records : undefined;
+}
+
 function versionOf(state: TeamWork, task: number): TeamVersion {
   const job = state.plan!.delegations[task - 1];
   const draft = state.drafts[task];
@@ -31,10 +42,12 @@ function versionOf(state: TeamWork, task: number): TeamVersion {
   if (!Number.isSafeInteger(version) || version < 1 || version > state.round) throw Error("任务成果版本无效");
   if (job.files.length !== draft.files.length || job.files.some((path,i) => path !== draft.files[i].path))
     throw Error("交付文件与分工不符");
+  const transfers = confirmedTransfers(draft);
   const digest = createHash("sha256").update(JSON.stringify([
     task, version, job.memberId, job.task, job.files, job.tools, job.dependsOn ?? [],
     draft.feedback, draft.pages, draft.result, draft.files, draft.inputs ?? [],
     ...(draft.unchangedReason ? [draft.unchangedReason] : []),
+    ...(transfers ? [transfers] : []),
   ])).digest("hex");
   return {task, version, digest};
 }
@@ -74,6 +87,7 @@ export function submissionPayload(state: TeamWork, inputs: TeamVersion[], files:
     const draft = state.drafts[task];
     return {
       task, version, owner:job.memberName, assignment:job.task, feedback:review && draft.feedback || undefined,
+      transfers:review ? confirmedTransfers(draft) : undefined,
       dependsOn:review ? draft.inputs?.map(({task,version}) => ({task,version})) : undefined,
       unchanged:review && draft.unchangedReason ? {reason:draft.unchangedReason,
         original: draft.files.map(({path,digest}) => ({path,digest}))} : undefined,

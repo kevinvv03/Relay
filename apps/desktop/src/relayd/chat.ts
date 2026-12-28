@@ -1,6 +1,6 @@
 import { GROUP_MESSAGE_BYTES, asksReadOnly, reviewPlan, teamPool, textOnlyApp, parseMentions, presentationRequest, teamDelivery, unknownMention } from "./mentions.js";
 export { parseMentions };
-import { applyTurn, nextTurn, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
+import { applyTurn, nextTurn, NoTeamReplacement, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
 import { readyTeamTasks } from "./pipelines/teamDependencies.js";
 import { beforeWriting, checkFileScope, checkStagedFiles, planFiles, verifiedFiles, writtenFiles } from "./pipelines/teamFiles.js";
 import { searchGroup } from "./historySearch.js";
@@ -2796,7 +2796,8 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
     insertMessage(dataDir, {
       groupId,
       senderKind: "system",
-      content: point.consultation ? "会商未完成，请核对后重试或由你裁决：" + message : `后台执行异常：${message}`,
+      content: err instanceof NoTeamReplacement ? message :
+        point.consultation ? "会商未完成，请核对后重试或由你裁决：" + message : `后台执行异常：${message}`,
       runId,
       mode,
       error: message,

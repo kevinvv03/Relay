@@ -235,3 +235,64 @@ it("hands off only declared, hash-verified text files and keeps write guards dur
   expect(() => run(s,0,files)).toThrow("版本");
   expect(run(s,0,[{...source,content:"更新统计"}]).prompt).toContain("更新统计");
 });
+
+it("keeps versioned assignment evidence in lead review only, even after restoring a checkpoint", () => {
+  let s=startTeam(false);
+  reply(s,plan(job("Draft"),job("Proof",[1])));
+  reply(s,claim);
+  const reason="Unavailable today - internal";
+  reply(s,{claimed:false,reason});
+  expect(run(s).prompt).toContain(reason);
+  reply(s,{memberId:"editor",reason:"Private dispatch rationale"});
+  expect(run(s).prompt).not.toContain(reason);
+  reply(s,claim);
+  reply(s,{result:"Notice"});
+  reply(s,claim);
+  const execution=run(s).prompt;
+  expect(execution).toContain("Notice");
+  expect(execution).not.toContain("transfers");
+  expect(execution).not.toContain(reason);
+  reply(s,{result:"Reviewed"});
+  s=resume(s);
+  const audit=run(s);
+  expect(audit.prompt).toContain('"transfers":[{"version":1,"from":"Writer","outcome":"认领后退出","to":"Editor"}]');
+  expect(audit.prompt).not.toContain(reason);
+  expect(audit.prompt).not.toContain("Private dispatch rationale");
+  const approved={decision:"approve",summary:"Draft checked",revisions:[],checks:[1,2].map(task=>({
+    task,version:1,status:"pass",evidence:"Notice and proof checked",
+  }))};
+  reply(s,approved,audit);
+  const legacy=resume(s);
+  delete legacy.drafts[1].declines[0].transfer;
+  expect(()=>teamFiles(legacy)).toThrow("版本已变化");
+  returnTeamTasks(s,[1],"Add date");
+  reply(s,claim);
+  reply(s,{result:"Notice with date"});
+  reply(s,claim);
+  reply(s,{result:"Date checked"});
+  expect(run(s).prompt).toContain('"transfers":[{"version":1,"from":"Writer","outcome":"认领后退出","to":"Editor"}]');
+  expect(run(s).prompt).not.toContain(reason);
+});
+
+it("preserves the ordered transfer chain and does not invent old checkpoint evidence", () => {
+  const s=startTeam(false);
+  const pool=[...members,{...writer,id:"backup",displayName:"Backup"}];
+  const turn=()=>nextTurn(s,"task",lead,pool);
+  const submit=(data:unknown)=>applyTurn(s,JSON.stringify(data),pool,3,turn());
+  submit(plan(job("Notice")));
+  submit({claimed:false,reason:"Cannot claim"});
+  submit({memberId:"editor",reason:"Can help"});
+  submit(claim);
+  submit({claimed:false,reason:"Unable to execute"});
+  submit({memberId:"backup",reason:"Available"});
+  submit(claim);
+  submit({result:"Done"});
+  const review=turn();
+  expect(review.prompt).toContain('"transfers":[{"version":1,"from":"Writer","outcome":"拒绝认领","to":"Editor"},' +
+    '{"version":1,"from":"Editor","outcome":"认领后退出","to":"Backup"}]');
+  expect(review.prompt).not.toContain("Cannot claim");
+  expect(review.prompt).not.toContain("Unable to execute");
+  for (const record of s.drafts[1].declines) delete record.transfer;
+  expect(turn().prompt).not.toContain('"transfers"');
+  expect(turn().inputs).not.toEqual(review.inputs);
+});
