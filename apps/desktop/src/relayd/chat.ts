@@ -2002,7 +2002,8 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
           throw Error("任务所需工具或权限与成员不符");
       }
       // A claim or reassignment never acquires the writer or consumes a baseline.
-      const paths = turn.kind === "team_delegate" ? job?.files ?? [] : [];
+      const shortening = turn.kind === "team_delegate" && turn.correcting;
+      const paths = turn.kind === "team_delegate" && !shortening ? job?.files ?? [] : [];
       const readOnly = !paths.length;
       if (!readOnly && (state.slides || point.remoteReadOnly || !workspacePath || role.accessMode !== "workspace_write"))
         throw Error("当前成员无文件写入权限");
@@ -2041,13 +2042,14 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
       // Codex defaults to the daemon's cwd when no directory is passed.
       // Planning, claims and text-only work never need the project as cwd.
       const isolated = String(member.agentKind).startsWith("codex_") &&
-        (turn.kind !== "team_delegate" || !job?.tools.length)
+        (turn.kind !== "team_delegate" || shortening || !job?.tools.length)
         ? mkdtempSync(join(tmpdir(), "relay-team-turn-")) : undefined;
       const result = await executeMember({
         messageId: String(msg.id),
         dataDir, runId, ctx, member, workspacePath:textOnlyApp(member.agentKind) ? "" : isolated ?? workspacePath,
-        images:turn.kind === "team_profile" ? undefined : images, secrets, readOnly, ephemeral:true,
-        systemPrompt:teamInstructions(role, descriptor, leaderPrompt, state.slides, !readOnly, turn.kind) +
+        images:turn.kind === "team_profile" || shortening ? undefined : images, secrets, readOnly, ephemeral:true,
+        systemPrompt:teamInstructions(role, shortening ? {...descriptor,tools:[],writable:false} : descriptor,
+          leaderPrompt, state.slides, !readOnly, shortening ? "shorten" : turn.kind) +
           (rule && turn.kind !== "team_profile" ? "\n" + rule : ""),
         assessmentSchema:turn.kind === "team_plan" && member.agentKind === "codex_desktop"
           ? leaderPlanSchema(specialists) : undefined,
@@ -3271,6 +3273,8 @@ export function resumeRun(dataDir: string, params: Data): Data {
   if (!active && point.team) {
     const calls = point.teamCalls;
     if (calls?.inFlight.length || point.team.step !== run.currentStep) throw Error("团队交接记录不完整，请先核对");
+    if (point.team.pending.some(item=>item.shorten))
+      verifiedFiles(String(group.workspacePath ?? ""),teamFiles(point.team));
     if (calls && !point.team.approved && point.team.step >= calls.limit)
       throw Error("调用次数已耗尽，请在桌面追加调用或停止任务");
   }

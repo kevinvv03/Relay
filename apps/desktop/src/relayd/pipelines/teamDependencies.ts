@@ -34,7 +34,7 @@ function confirmedTransfers(draft: TeamWork["drafts"][number]) {
   return records.length ? records : undefined;
 }
 
-function versionOf(state: TeamWork, task: number): TeamVersion {
+export function versionOf(state: TeamWork, task: number): TeamVersion {
   const job = state.plan!.delegations[task - 1];
   const draft = state.drafts[task];
   if (!draft || (state.slides ? !draft.pages?.length : !draft.result)) throw Error("仍有任务未完成");

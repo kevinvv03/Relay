@@ -4,7 +4,7 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function authoredText(content: string) {
+export function authoredText(content: string) {
   let fence = "";
   return content.split(/\r?\n/).filter(line => {
     if (/^\s*>/.test(line)) return false;
