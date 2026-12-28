@@ -370,13 +370,13 @@ export function MessageComposer({
           </div>}
           {team && (
             <div className="delivery-hint" role="status">
-              <span>{presentation ? presentation.error || "PPT · @" + presentation.leader?.displayName + " 分工复核，最多返修两次"
+              <span>{presentation ? presentation.error || "PPT · @" + presentation.leader?.displayName + " 分工复核，自动返修最多两次"
                 : team.consultation ? team.error || ("会商 · " + team.targets.map(m=>"@" + m.displayName).join("、") +
                     " 独立发言后互相回应，由 @" + team.targets[0].displayName + " 汇总")
                 : team.discussion ? team.targets.length
                 ? "逐一发言 · " + team.targets.map(m => "@" + m.displayName).join("、")
                 : "未找到受邀成员，请检查 @ 名称"
-                : team.error || ("@" + team.targets[0].displayName + " 分工并逐项复核，最多返修两次")}</span>
+                : team.error || ("@" + team.targets[0].displayName + " 分工并逐项复核，自动返修最多两次")}</span>
               {pool && !issue && <span>
                 {pool.limited ? "仅限 " : "可认领 "}
                 {pool.eligible.filter(m=>m!==lead).map(m=>"@" + m.displayName +
