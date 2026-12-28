@@ -3328,6 +3328,12 @@ function assertOnlyRun(dir:string,run:Data) {
 }
 
 export function resumeRun(dataDir: string, params: Data): Data {
+  return continueRun(dataDir, params, "resume");
+}
+
+// Review actions already record why work is continuing. Keep their transient
+// paused checkpoint out of the conversation.
+function continueRun(dataDir: string, params: Data, source: "resume" | "review"): Data {
   const runId = validText(params.runId, 128).trim();
   const run = getRun(dataDir, runId);
   if (!run) throw new Error("找不到该执行记录");
@@ -3371,7 +3377,7 @@ export function resumeRun(dataDir: string, params: Data): Data {
       state: "running",
       controlEpoch: Number(run.controlEpoch) + 1,
     });
-    insertMessage(dataDir, {
+    if (source === "resume") insertMessage(dataDir, {
       groupId: String(run.groupId),
       senderKind: "system",
       content: "已恢复自动交接。",
@@ -3404,7 +3410,7 @@ export function resumeRun(dataDir: string, params: Data): Data {
       state: "running",
       controlEpoch: Number(run.controlEpoch) + 1,
     });
-    insertMessage(dataDir, {
+    if (source === "resume") insertMessage(dataDir, {
       groupId: String(run.groupId),
       senderKind: "system",
       content: (extending ? "已将团队调用上限调整至 " + point.teamCalls!.limit + " 次。" : "") +
@@ -3556,7 +3562,7 @@ function returnTeamDelivery(dir:string, params:Data) {
       content:message + (exhausted ? "\n已达到调用上限，请在桌面追加调用或停止任务。" : "")});
     return !exhausted;
   });
-  return resume ? resumeRun(dir,{...params,teamCallLimit:undefined}) : {run:getRun(dir,runId)};
+  return resume ? continueRun(dir,{...params,teamCallLimit:undefined},"review") : {run:getRun(dir,runId)};
 }
 
 function recoverReview(dir:string,params:Data):Data {
@@ -3615,7 +3621,7 @@ function recoverReview(dir:string,params:Data):Data {
     insertMessage(dir,{groupId,runId,mode:String(run.mode),senderKind:"system",
       content:"已核对原工作树，仅重试独立审查。"});
   });
-  return resumeRun(dir,params);
+  return continueRun(dir,params,"review");
 }
 
 function testDelivery(dir:string,params:Data) {
@@ -3788,7 +3794,7 @@ function reviewControl(dir: string, params: Data): Data {
       controlEpoch:Number(run.controlEpoch)+1, ...(resume ? {latestVerdict:""}:{})});
     insertMessage(dir,{groupId:String(run.groupId),runId,senderKind:"system",mode:String(run.mode),content:message});
   });
-  return resume ? resumeRun(dir,params) : {run:getRun(dir,runId)};
+  return resume ? continueRun(dir,params,"review") : {run:getRun(dir,runId)};
 }
 
 export function chatDispatch(dataDir: string, method: string, params: Data): Data {

@@ -80,7 +80,22 @@ it("keeps self-assessment in chat and out of independent review across a pause",
   expect(review.prompt).toContain("original requirement");
   expect(review.prompt).toContain("version 1");
   expect(review.prompt).not.toMatch(/SELF_ASSESSMENT|LEGACY_COMMENT/);
-  expect(t.call("state").messages).toContainEqual(expect.objectContaining({ content: "SELF_ASSESSMENT" }));
+  const messages = t.call("state").messages as Data[];
+  expect(messages).toContainEqual(expect.objectContaining({ content: "SELF_ASSESSMENT" }));
+  expect(messages).toContainEqual(expect.objectContaining({
+    senderKind: "system", content: expect.stringContaining("已从暂停状态恢复"),
+  }));
+});
+
+it("announces an explicit resume while the original turn is still active", async () => {
+  const t = fixture();
+  const runId = t.send().id;
+  t.call("pause", { runId });
+  t.call("resume", { runId, source: "review" });
+  expect((await t.idle()).latestVerdict).toBe("approved");
+  const notices = (t.call("state").messages as Data[]).filter(m=>m.content==="已恢复自动交接。");
+  expect(notices).toHaveLength(1);
+  expect(t.turn).toHaveBeenCalledTimes(2);
 });
 
 it("routes a failed test once, requires fresh evidence and honors the round limit", { timeout: 20000 }, async () => {
@@ -110,6 +125,9 @@ it("routes a failed test once, requires fresh evidence and honors the round limi
   t.call("reviewControl", { runId, epoch: exhausted.controlEpoch, action: "extend", version: third.version });
   expect((await t.idle()).round).toBe(4);
   expect(t.turn.mock.calls[6][0].prompt).toContain(fail.detail);
+  const notices = (t.call("state").messages as Data[]).filter(m=>m.senderKind==="system");
+  expect(notices.filter(m=>String(m.content).includes(fail.detail))).toHaveLength(3);
+  expect(notices.some(m=>String(m.content).includes("从暂停状态恢复"))).toBe(false);
 });
 
 const rejection = (blocking: string[], resolved: { id: string; evidence: string }[] = []) =>
@@ -785,6 +803,9 @@ it.each(["无","DONE"])("reopens legacy placeholder %j closures for a fresh revi
   const prompt = t.turn.mock.calls.at(-1)![0].prompt;
   expect(prompt).toContain("old blocker");
   expect(prompt).not.toContain("unrelated");
+  const messages = t.call("state").messages as Data[];
+  expect(messages.filter(m=>String(m.content).includes("已交还"))).toHaveLength(1);
+  expect(messages.some(m=>String(m.content).includes("从暂停状态恢复"))).toBe(false);
 });
 
 it("rechecks reviewer availability between agreement and a new write", {timeout:15000}, async () => {
