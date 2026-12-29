@@ -1,6 +1,6 @@
 import { GROUP_MESSAGE_BYTES, asksReadOnly, reviewPlan, teamPool, textOnlyApp, parseMentions, presentationRequest, teamDelivery, unknownMention } from "./mentions.js";
 export { parseMentions };
-import { applyTurn, continueTeamRevision, nextTurn, NoTeamReplacement, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
+import { applyTurn, continueTeamRevision, nextTurn, NoTeamReplacement, ReviewEvidenceConflict, type ReviewDispute, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
 import { readyTeamTasks } from "./pipelines/teamDependencies.js";
 import { beforeWriting, checkFileScope, checkStagedFiles, planFiles, verifiedFiles, writtenFiles } from "./pipelines/teamFiles.js";
 import { searchGroup } from "./historySearch.js";
@@ -1908,6 +1908,10 @@ async function verifyBlockers(
   return null;
 }
 
+function reviewExcerpts(disputes: ReviewDispute[]) {
+  return disputes.map(d=>"任务 " + d.task + " · v" + d.version + " · " + maskAgentInput(d.evidence)).join("\n");
+}
+
 // Only an isolated, read-only reservation can reach this boundary. A missing
 // input record alone never proves non-delivery. Require the adapter signal
 // and reconcile the journal before making the pending stage resumable.
@@ -2136,7 +2140,14 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
       } else {
         try {
           content = applyTurn(state, result.reply, specialists, limit, turn, outputs);
+          if (turn.kind === "team_synthesize" && state.reviewCorrection?.disputes) {
+            const issues=state.reviewCorrection.disputes;
+            for (const issue of issues) issue.evidence=maskAgentInput(issue.evidence);
+            content+="\n\n"+reviewExcerpts(issues);
+          }
         } catch (error) {
+          if (error instanceof ReviewEvidenceConflict)
+            updateMessage(dataDir,String(msg.id),{content:reviewExcerpts(error.disputes)});
           if (!(error instanceof IncompletePlan) || turn.kind !== "team_plan" || state.plan || !readOnly) throw error;
           const reason = maskAgentInput(error.message).slice(0,240);
           if (state.planCorrection) throw Error(reason,{cause:error});
@@ -2863,7 +2874,7 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
     insertMessage(dataDir, {
       groupId,
       senderKind: "system",
-      content: err instanceof NoTeamReplacement ? message :
+      content: err instanceof NoTeamReplacement || err instanceof ReviewEvidenceConflict ? message :
         point.consultation ? "会商未完成，请核对后重试或由你裁决：" + message : `后台执行异常：${message}`,
       runId,
       mode,
@@ -3338,7 +3349,7 @@ export function resumeRun(dataDir: string, params: Data): Data {
     if (calls?.preflight && calls.workspaceDigest &&
         teamWorkspaceDigest(snapshotWorkspaceChanges(workspace))!==calls.workspaceDigest)
       throw Error("暂停期间工作区已变化，请先核对后重新发起");
-    if (calls?.preflight || point.team.pending.some(item=>item.shorten))
+    if (calls?.preflight || point.team.reviewCorrection || point.team.pending.some(item=>item.shorten))
       verifiedFiles(workspace,teamFiles(point.team));
     if (calls && !point.team.approved && point.team.step >= calls.limit)
       throw Error("调用次数已耗尽，请在桌面追加调用或停止任务");

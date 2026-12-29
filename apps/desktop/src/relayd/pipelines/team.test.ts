@@ -113,6 +113,71 @@ describe("delegated team work", () => {
     expect(s.approved).toBeUndefined();
   });
 
+  function reviewFixture() {
+    const s=startTeam(false);
+    apply(s,{summary:"分工",delegations:[{memberId:dev.id,task:"核对归档"}]});
+    apply(s,claim);
+    apply(s,{result:"解析器在写入前校验结束标记，失败则保留原文件"});
+    return s;
+  }
+
+  it.each([
+    "校验器拒绝缺少结束块的归档，保留上一份快照。",
+    "未提供必填字段时会拦截请求。",
+    "The validator rejects archives with missing data.",
+  ])("clarifies a possible description of rejected input on the same versions: %s",evidence=>{
+    const s=reviewFixture();
+    const review=next(s);
+    const response={...approval,checks:[{...checks[0],evidence}]};
+    expect(apply(s,response)).toContain("重新核对");
+    expect(s.approved).toBeUndefined();
+    const restored=JSON.parse(JSON.stringify(s)) as TeamWork;
+    const retry=next(restored);
+    expect(retry).toMatchObject({kind:"team_synthesize",memberId:lead.id,correcting:true,inputs:review.inputs});
+    expect(retry.prompt).toContain(evidence);
+    expect(retry.prompt).toContain("处理的异常");
+    expect(()=>apply(s,response,review)).toThrow("失效");
+    expect(()=>apply(s,response)).toThrow("冲突");
+    const stale=JSON.parse(JSON.stringify(s)) as TeamWork;
+    stale.drafts[1].result="新稿";
+    expect(()=>next(stale)).toThrow("变化");
+    const resolved={...approval,checks:[{...checks[0],evidence:"解析器在写入前检查两个结束块，异常时拒绝覆盖原文件"}]};
+    expect(apply(restored,resolved,retry)).toContain("复核通过");
+    expect(restored.reviewCorrection).toBeUndefined();
+    expect(restored.drafts[1].version).toBe(1);
+  });
+
+  it.each([
+    "缺少第三组数据",
+    "校验器拒绝缺少结束块的归档，但未提供测试。",
+    "拒绝缺少字段的输入，交付仍缺少必需的说明。",
+    "校验器无法拒绝缺少结束块的归档。",
+    "The code rejects missing data but is missing required tests.",
+    "校验器拒绝缺少结束块的归档，仍存在阻塞。",
+  ])("keeps outstanding requirements blocked: %s",evidence=>{
+    const s=reviewFixture();
+    expect(()=>apply(s,{...approval,checks:[{...checks[0],evidence}]})).toThrow("冲突");
+    expect(s.approved).toBeUndefined();
+    expect(s.reviewCorrection).toBeUndefined();
+  });
+
+  it("never lets ambiguous evidence hide a stale check, a return, or missing information",()=>{
+    const s=startTeam(false);
+    apply(s,plan);
+    for(const result of ["one","two"]) { apply(s,claim); apply(s,{result}); }
+    const pass={...checks[0],evidence:"校验器拒绝缺少结束块的归档"};
+    expect(()=>apply(s,{...approval,checks:[pass]})).toThrow("冲突");
+    expect(()=>apply(s,{...approval,checks:[pass,{...checks[1],version:2}]})).toThrow("版本");
+    expect(()=>apply(s,{...approval,checks:[pass,{...checks[1],evidence:"缺少第三组数据"}]})).toThrow("冲突");
+    expect(s.reviewCorrection).toBeUndefined();
+    const revise={decision:"revise",summary:"补交内容",checks:[pass,{...checks[1],status:"revise"}],
+      revisions:[{task:2,feedback:"补齐图片说明"}]};
+    expect(apply(s,revise)).toContain("重新核对");
+    expect(next(s).prompt).toContain("保留上次要求返修的任务：2");
+    expect(()=>apply(s,approval)).toThrow("保留原返修");
+    expect(s.approved).toBeUndefined();
+  });
+
   it("binds each check to the submitted version and refuses approval over negative evidence", () => {
     const s = startTeam(false);
     apply(s, {summary:"分工", delegations:[{memberId:dev.id,task:"收集三组数据"}]});
