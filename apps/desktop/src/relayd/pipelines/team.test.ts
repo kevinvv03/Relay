@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { teamDelivery } from "../mentions.js";
-import { buildLeaderPlanPrompt, parseLeaderPlan } from "./team.js";
+import { buildLeaderPlanPrompt, IncompletePlan, leaderPlanSchema, parseLeaderPlan } from "./team.js";
 import { beforeWriting, planFiles, writtenFiles, verifiedFiles } from "./teamFiles.js";
 import { applyTurn, continueTeamRevision, nextTurn, startTeam, type TeamWork } from "./teamWork.js";
 
@@ -47,6 +47,51 @@ describe("delegated team work", () => {
       [{...task, files:["Résumé.txt","résumé.txt".normalize("NFD")]}], [{...task, files:"foo"}]]) {
       expect(() => apply(startTeam(false), {...plan, delegations})).toThrow();
     }
+  });
+
+  it("advertises the same task and summary limits in the prompt and native schema",()=>{
+    const prompt=buildLeaderPlanPrompt("长需求",lead,specialists,false);
+    expect(prompt).toContain("summary 不超过 400 字");
+    expect(prompt).toContain("task 不超过 800 字");
+    expect(prompt).toContain("原始需求");
+    const schema=leaderPlanSchema(specialists).properties;
+    expect(schema.summary).toMatchObject({minLength:1,maxLength:400});
+    expect(schema.delegations.items.properties.task).toMatchObject({minLength:1,maxLength:800});
+    const exact={summary:"摘".repeat(400),delegations:[{memberId:dev.id,task:"事".repeat(800)}]};
+    expect(parseLeaderPlan(exact,specialists,false).delegations[0].task).toBe(exact.delegations[0].task);
+    exact.delegations[0].task="文".repeat(799)+"\u{1F4C5}";
+    expect(parseLeaderPlan(exact,specialists,false).delegations[0].task).toBe(exact.delegations[0].task);
+  });
+
+  it.each(["",null,23,"  ","bad\u0000text","文".repeat(801)])(
+    "returns only the invalid assignment index and constraint for replanning (%#)",task=>{
+      const bad={...plan,delegations:[plan.delegations[0],{...plan.delegations[1],task}]};
+      expect(()=>parseLeaderPlan(bad,specialists,false)).toThrow(IncompletePlan);
+      expect(()=>parseLeaderPlan(bad,specialists,false)).toThrow(/任务 2.*800/);
+    });
+
+  it("rejects invalid routing before considering text correction",()=>{
+    const long={memberId:dev.id,task:"x".repeat(801)};
+    for(const other of [
+      {memberId:"unknown",task:"other"},
+      {memberId:reviewer.id,task:"other",files:["draft.md"]},
+      {memberId:dev.id,task:"other",tools:["unsupported"]},
+      {memberId:dev.id,task:"other",dependsOn:[2]},
+      {memberId:dev.id,task:"other",files:["draft.md"]},
+    ]){
+      const invalid={summary:"Plan",delegations:[{...long,files:["draft.md"]},other]};
+      expect(()=>parseLeaderPlan(invalid,specialists,false)).toThrow();
+      expect(()=>parseLeaderPlan(invalid,specialists,false)).not.toThrow(IncompletePlan);
+    }
+  });
+
+  it("does not reuse a stale response after asking for a corrected plan",()=>{
+    const s=startTeam(false);
+    const first=next(s);
+    s.planCorrection=true;
+    expect(()=>apply(s,plan,first)).toThrow("无效");
+    expect(s.plan).toBeUndefined();
+    expect(apply(s,plan)).toContain("@Jack");
   });
 
   it("requires a complete claim and exhaustive numbered evidence on every review", () => {
