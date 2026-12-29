@@ -116,6 +116,7 @@ Withdrawing a turn leaves the host transcript and file changes in place. It cann
 **Reconnect.** If Team shows **待连接 Antigravity**, the current task was never sent. Check the app, then select **恢复** on the desktop. Completed work stays in place. The interrupted attempt counts toward the call limit. Check the original app first if delivery is uncertain.
 
 **Limit a member’s response.** Add `Deliverable limit: 350 characters.` as a separate sentence in the member’s prompt. The lead sees the limit. It covers each delegated text result, including punctuation and whitespace. Files and slides are excluded. An overlong result gets one read-only rewrite within the call budget. A second excess stops delivery.
+For example, `API 1` counts as five characters. The author sees the measured length and excess. The suggested rewrite length leaves your original limit in place.
 
 **Continue a revision.** If the third review still finds problems, the team pauses. Add test results on the desktop and choose **再返修一轮** to authorize one more round, or stop. This keeps the existing call limit. When the lead only requests evidence, an author may keep a verified file unchanged with a reason and new evidence. The lead must review it again.
 

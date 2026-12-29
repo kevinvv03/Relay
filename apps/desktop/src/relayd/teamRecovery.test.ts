@@ -336,6 +336,7 @@ it.each([true,false])("counts a read-only rewrite after an actual file task (alt
   expect(f.messages().at(-2)?.content).toContain("超出");
   expect(f.host.mock.calls[1][0].prompt).toContain('"resultMaxChars":4');
   expect(f.host.mock.calls[1][0].prompt).not.toContain("个人内部细节");
+  expect(f.host.mock.calls[3][0].prompt).toContain("按 Unicode 码点");
   expect(writes).toBe(1);
   if(altered){
     writeFileSync(f.file,"新内容");
@@ -352,6 +353,7 @@ it.each([true,false])("counts a read-only rewrite after an actual file task (alt
   expect(correction.readOnly).toBe(true);
   expect(correction.workspacePath).not.toBe(join(f.dir,"project"));
   expect(correction.prompt).toContain(verbose);
+  expect(correction.prompt).toContain("原稿 12 字，超出 8 字");
   expect(correction.prompt).not.toContain("必须实际完成写入");
   expect(f.host.mock.calls[5][0].prompt).not.toContain(verbose);
   expect(f.host.mock.calls[5][0].prompt).toContain("周五截止");
