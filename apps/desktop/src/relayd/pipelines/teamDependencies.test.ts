@@ -202,6 +202,39 @@ it("allows unchanged outputs only with fresh inputs and a reason bound into the 
   }
 });
 
+it("requires an explicit file recheck, fresh evidence and a concrete explanation",()=>{
+  const s=startTeam(false);
+  const doc={path:"note.md",content:"周五截止"};
+  const file={path:doc.path,digest:createHash("sha256").update(doc.content).digest("hex"),sizeBytes:Buffer.byteLength(doc.content)};
+  reply(s,plan({...job("日期"),files:[doc.path]},job("检查日期",[1])));
+  reply(s,claim);
+  applyTurn(s,JSON.stringify({result:"已填写日期"}),members,3,run(s),[file]);
+  reply(s,claim);
+  reply(s,{result:"日期无误"},run(s,0,[doc]));
+  const review=run(s,0,[doc]);
+  const revise={decision:"revise",summary:"请补证",
+    checks:[{task:1,version:1,status:"revise",evidence:"请补充引文"},
+      {task:2,version:1,status:"pass",evidence:"检查了周五的日期"}]};
+  const ask=(task:number,evidenceOnly:unknown)=>reply(s,{...revise,revisions:[{task,feedback:"补充引文",evidenceOnly}]},review);
+  expect(()=>ask(2,true)).toThrow("文件任务");
+  expect(()=>ask(1,"yes")).toThrow("标记");
+  ask(1,true);
+  reply(s,claim);
+  const turn=run(s);
+  expect(turn.prompt).toContain("补交新的可核实依据");
+  const submit=(result:string,unchangedReason?:string)=>applyTurn(s,JSON.stringify({result,unchangedReason}),members,3,turn,[file]);
+  const updated="首行原文为周五截止";
+  const reason="首行已有截止日期，无需重写";
+  expect(()=>submit("已填写日期",reason)).toThrow("新的验证依据");
+  expect(()=>submit(updated)).toThrow();
+  expect(()=>submit(updated,"无变化")).toThrow("为何");
+  expect(submit(updated,reason)).toContain("沿用原文件");
+  reply(s,claim);
+  expect(run(s,0,[doc]).prompt).toContain(updated);
+  expect(run(s,0,[doc]).prompt).toContain("任务 1 v2");
+  expect(s.approved).toBeUndefined();
+});
+
 it("hands off a large verified file separately from the author's response", () => {
   const s = startTeam(false);
   const file = {path:"notes.md", content:"part-".repeat(3600) + "final line"};

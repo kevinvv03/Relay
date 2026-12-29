@@ -89,9 +89,9 @@ export function checkStagedFiles(workspace: string, paths: string[]) {
     throw Error("不能修改存在暂存变更或无法核验的文件");
 }
 
-// A dependency-only recheck may retain every file. The task reducer also
-// verifies the prior digests, updated inputs and the worker's justification.
-export function writtenFiles(workspace: string, before: FileBaseline, revision: boolean | "dependency" = false): TeamFile[] {
+// Dependency and evidence rechecks may retain all files. The reducer checks
+// prior digests, fresh inputs or evidence, and the worker's justification.
+export function writtenFiles(workspace: string, before: FileBaseline, revision: boolean | "recheck" = false): TeamFile[] {
   const files = before.map(({path, digest}) => {
     const output = readOutput(workspace, path);
     if (!output?.content.trim() || (!revision && output.revision.digest === digest))

@@ -1,6 +1,6 @@
 import { GROUP_MESSAGE_BYTES, asksReadOnly, reviewPlan, teamPool, textOnlyApp, parseMentions, presentationRequest, teamDelivery, unknownMention } from "./mentions.js";
 export { parseMentions };
-import { applyTurn, nextTurn, NoTeamReplacement, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
+import { applyTurn, continueTeamRevision, nextTurn, NoTeamReplacement, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
 import { readyTeamTasks } from "./pipelines/teamDependencies.js";
 import { beforeWriting, checkFileScope, checkStagedFiles, planFiles, verifiedFiles, writtenFiles } from "./pipelines/teamFiles.js";
 import { searchGroup } from "./historySearch.js";
@@ -1965,7 +1965,7 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
     return member && ["openai_compat","codex_desktop"].includes(String(member.agentKind));
   };
 
-  while (!ctx.paused && !ctx.controller.signal.aborted && !state.approved) {
+  while (!ctx.paused && !ctx.controller.signal.aborted && !state.approved && !state.reviewPause) {
     const files = verifiedFiles(workspacePath, teamFiles(state));
     // Only the owner sees its full instructions. A per-run routing summary
     // is frozen with the roster, never reused across groups or executions.
@@ -2067,7 +2067,7 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
           throw Error(readOnly ? "只读期间工作区变化" : "存在分工清单之外的工作区变化");
       }
       const rechecking = previous && state.pending.find(item => item.task === task)?.allowUnchanged;
-      const outputs = writtenFiles(workspacePath, before, rechecking ? "dependency" : Boolean(previous));
+      const outputs = writtenFiles(workspacePath, before, rechecking ? "recheck" : Boolean(previous));
       let content: string;
       if (turn.kind === "team_profile") {
         const description = parseProfile(result.reply, role);
@@ -2096,6 +2096,10 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
       const artifacts: PipelineArtifact[] = (turn.kind === "team_synthesize" ? teamFiles(state) : outputs)
         .map(file => ({kind:"file", label:file.path, path:file.path, sizeBytes:file.sizeBytes}));
       if (state.approved) point.deliveryMessageId = String(msg.id);
+      if (state.reviewPause) {
+        state.reviewPause.messageId = String(msg.id);
+        point.needsDesktop = true;
+      }
       point.round = state.round;
       const pending = calls.inFlight.filter(entry => entry.stepId !== stepId);
       const completed = {...point, teamCalls:{...calls, inFlight:pending}};
@@ -2105,7 +2109,10 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
           content:state.approved ? "已完成复核，等待交付。" : content, status:"succeeded",
         });
         finishRunStep(dataDir, stepId, {status:"succeeded", outputSummary:content, artifacts, startedAtMs});
-        if (state.approved && !ctx.paused) publishTeam({...opts, point:completed});
+        if (state.reviewPause) {
+          updateRun(dataDir,runId,{state:"paused",activeMemberId:"",
+            controlEpoch:Number(getRun(dataDir,runId)?.controlEpoch) + 1});
+        } else if (state.approved && !ctx.paused) publishTeam({...opts, point:completed});
       });
       calls.inFlight = pending;
     }));
@@ -2898,6 +2905,7 @@ export function getChatState(dataDir: string, params: Data): Data {
             canExtend: canExtend(activeRun, point), steps: stepRows.map(rowToRunStep),
             teamCalls:point?.team && point.teamCalls ? {
               used:point.team.step, limit:point.teamCalls.limit, estimatedTotal:activeRun.maxSteps,
+              revisionTasks:activeRun.state === "paused" ? point.team.reviewPause?.pending.map(item => item.task) : undefined,
               exhausted:!point.team.approved && !point.teamCalls.inFlight.length && point.team.step >= point.teamCalls.limit,
             } : undefined,
             teamTasks:!lightweight && activeRun.state === "awaiting_accept" && point?.team?.approved && point.teamCalls &&
@@ -3247,6 +3255,7 @@ export function resumeRun(dataDir: string, params: Data): Data {
   assertOnlyRun(dataDir,run);
   const point = readCheckpoint(dataDir, runId);
   if (point.takeover) throw new Error("请先交还任务");
+  if (point.team?.reviewPause) throw Error("请在桌面确认追加一轮返修或停止任务");
   if ((point.context || point.consultation || point.constraints) && typeof params._remoteWrite === "boolean")
     throw Error("群记忆或会商任务请在桌面恢复");
   if (point.needsDesktop && typeof params._remoteWrite === "boolean")
@@ -3409,28 +3418,41 @@ function verifyTeamDelivery(dir:string, run:Data, point:Checkpoint, params:Data,
 function returnTeamDelivery(dir:string, params:Data) {
   if (typeof params._remoteWrite === "boolean") throw Error("请在桌面选择团队返修任务");
   const runId = validText(params.runId,128);
+  const continuing = params.action === "teamContinue";
   const resume = withTx(dir, db => {
     const run = getRun(dir,runId);
-    if (!run || run.mode !== "team" || run.state !== "awaiting_accept" || params.epoch !== run.controlEpoch)
+    if (!run || run.mode !== "team" || run.state !== (continuing ? "paused" : "awaiting_accept") || params.epoch !== run.controlEpoch)
       throw Error("任务已更新，请刷新");
     const groupId = String(run.groupId);
     assertOpen(dir,"group",groupId);
-    if (db.prepare("SELECT 1 FROM group_runs WHERE group_id=? AND state IN ('running','paused')").get(groupId) ||
-        [...activeRuns.keys()].some(id => getRun(dir,id)?.groupId === groupId))
+    assertOnlyRun(dir,run);
+    if ([...activeRuns.keys()].some(id => getRun(dir,id)?.groupId === groupId))
       throw Error("请等待本群当前任务结束再退回");
     const point = readCheckpoint(dir,runId);
     const {team,teamCalls:calls} = point;
-    if (!team?.profiles || !calls || point.remoteReadOnly || point.takeover || point.needsDesktop ||
-        !params.version || params.version !== point.deliveryMessageId)
+    if (!team?.profiles || !calls || point.takeover || calls.inFlight.length || team.step !== run.currentStep)
       throw Error("请先核对团队版本与授权");
     const group = getGroup(dir,{id:groupId});
     assertBinding(dir,group,point);
     const workspace = String(group.workspacePath ?? "");
-    verifyTeamDelivery(dir,run,point,params,workspace);
+    if (continuing) {
+      const pause = team.reviewPause;
+      if (params._desktop !== true || !pause?.messageId || !point.needsDesktop || point.deliveryMessageId ||
+          team.round !== run.maxRounds || team.round !== run.round || point.round !== team.round ||
+          !db.prepare("SELECT 1 FROM group_messages WHERE id=? AND run_id=? AND member_id=? AND " +
+            "sender_kind='agent' AND status='succeeded' AND content=?")
+            .get(pause.messageId,runId,team.leaderId ?? "",pause.content))
+        throw Error("请在桌面核对最新返修要求");
+      verifiedFiles(workspace,teamFiles(team));
+    } else {
+      if (point.remoteReadOnly || point.needsDesktop || !params.version || params.version !== point.deliveryMessageId)
+        throw Error("请先核对团队版本与授权");
+      verifyTeamDelivery(dir,run,point,params,workspace);
+    }
     if (workspace) availableRoot(db,workspace);
     if (calls.workspaceDigest && calls.workspaceDigest !== teamWorkspaceDigest(snapshotWorkspaceChanges(workspace)))
       throw Error("交付后工作区已变化，请核对后重新发起");
-    const message = returnTeamTasks(team,params.tasks,params.detail);
+    const message = continuing ? continueTeamRevision(team,params.detail) : returnTeamTasks(team,params.tasks,params.detail);
     const minimum = team.step + revisionMinimum(team.pending.length);
     if (minimum > MAX_TEAM_CALLS) throw Error("剩余调用次数不足以完成返修，请重新发起");
     teamCallLimit(calls.limit);
@@ -3558,7 +3580,7 @@ function testDelivery(dir:string,params:Data) {
 function reviewControl(dir: string, params: Data): Data {
   if (params.action === "autoTest") return testDelivery(dir,params);
   if (params.action === "retryReview") return recoverReview(dir,params);
-  if (params.action === "teamReturn") return returnTeamDelivery(dir,params);
+  if (params.action === "teamReturn" || params.action === "teamContinue") return returnTeamDelivery(dir,params);
   const runId = validText(params.runId, 128);
   const run = getRun(dir, runId);
   if (!run || !["repair_review","review_once"].includes(String(run.mode)) ||

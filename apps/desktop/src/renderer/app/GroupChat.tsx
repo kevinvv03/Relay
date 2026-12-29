@@ -4,7 +4,7 @@ import { RevisedTurn, TurnActions } from "./TurnRevision";
 import { flushSync } from "react-dom";
 import { memberLabel } from "./memberLabel";
 import { retainedScope, ScopeList } from "./ScopeList";
-import { DEFAULT_TEAM_CALLS, MAX_TEAM_CALLS, revisionPreview } from "../../relayd/pipelines/teamCalls";
+import { DEFAULT_TEAM_CALLS, MAX_TEAM_CALLS, revisionMinimum, revisionPreview } from "../../relayd/pipelines/teamCalls";
 import { teamDelivery } from "../../relayd/mentions";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -361,6 +361,8 @@ export function GroupChat({
   const teamCallLimit = mode === "team" && !teamDelivery(input, group.members).discussion ? callLimit : undefined;
   const review = activeRun && reviewState(activeRun);
   const calls = activeRun?.teamCalls;
+  const revision = calls?.revisionTasks;
+  const cannotContinue = (calls?.used ?? 0) + revisionMinimum(revision?.length ?? 0) > MAX_TEAM_CALLS;
   const tasks = activeRun?.teamTasks ?? [];
   const {affected,minimum:requiredCalls,exceedsCap} = revisionPreview(tasks,returnedTasks,calls?.used ?? 0);
   const downstream = tasks.filter(item=>affected.has(item.id) && !returnedTasks.includes(item.id));
@@ -415,7 +417,7 @@ export function GroupChat({
     }
   };
 
-  const control = async (action: "stop" | "pause" | "resume" | "accept" | "takeover" | "handback" | "return" | "teamReturn" | "test" | "extend" | "retryReview" | "autoTest") => {
+  const control = async (action: "stop" | "pause" | "resume" | "accept" | "takeover" | "handback" | "return" | "teamReturn" | "teamContinue" | "test" | "extend" | "retryReview" | "autoTest") => {
     if (!activeRun) return;
     try {
       if (action === "stop") await window.relay.chatStop(activeRun.id);
@@ -728,6 +730,7 @@ export function GroupChat({
               <div className="run-banner-meta">
                 <span className={`run-dot ${activeRun.state}`} />
                 <strong>{activeRun.state === "failed" ? "执行失败" : activeRun.takeover ? "人工接管" :
+                  revision ? "待返修 · 任务 " + revision.join("、") :
                   review?.label ?? runStateLabels[activeRun.state]}</strong>
                 {review?.report && activeRun.state === "awaiting_accept" && <span>无代码变更</span>}
                 {activeRun.partial && <small>部分片段</small>}
@@ -762,6 +765,10 @@ export function GroupChat({
                 <p>{failure?.error || failure?.content || "请核对连接和项目改动。"}</p>
                 {failure?.error && failure.content && failure.error !== failure.content && <p>{failure.content}</p>}
               </details>}
+              {revision && !cannotContinue && <div className="review-actions">
+                <input aria-label="补充返修要求" placeholder="补充要求（可选）" maxLength={600}
+                  value={note} onChange={e=>setNote(e.target.value)}/>
+              </div>}
               <div className="run-banner-actions">
                 {activeRun.state === "running" && (
                   <>
@@ -786,7 +793,10 @@ export function GroupChat({
                 {activeRun.takeover && <button className="run-btn primary" onClick={() => void control("handback")}>交还并重审</button>}
                 {activeRun.state === "paused" && !activeRun.takeover && (
                   <>
-                    <button
+                    {revision ? <button type="button" className="run-btn primary" disabled={cannotContinue}
+                      onClick={()=>void control("teamContinue")}>
+                      {cannotContinue ? "剩余调用不足" : "再返修一轮"}
+                    </button> : <button
                       type="button"
                       className="run-btn primary"
                       disabled={calls?.exhausted && calls.limit >= MAX_TEAM_CALLS}
@@ -794,7 +804,7 @@ export function GroupChat({
                     >
                       <Play size={12} />
                       {extension && calls ? extension > calls.limit ? "追加 " + (extension - calls.limit) + " 次并恢复" : "已达最高上限" : "恢复"}
-                    </button>
+                    </button>}
                     <button
                       type="button"
                       className="run-btn danger"

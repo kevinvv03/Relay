@@ -101,17 +101,18 @@ export function submissionPayload(state: TeamWork, inputs: TeamVersion[], files:
   });
 }
 
-export function revisionQueue(state: TeamWork, revisions: {task:number; detail:string}[]): Pending[] {
+export function revisionQueue(state: TeamWork, revisions: {task:number; detail:string; evidenceOnly?:boolean}[]): Pending[] {
   const jobs = state.plan!.delegations;
-  const reasons = new Map(revisions.map(r => [r.task,r.detail]));
+  const reasons = new Map(revisions.map(r => [r.task,r]));
   const stale = revisionImpact(jobs,reasons.keys());
   return jobs.flatMap((job,i) => {
     const task = i + 1;
     if (!stale.has(task)) return [];
     const upstream = job.dependsOn?.filter(id => stale.has(id)) ?? [];
     const refresh = upstream.length ? "任务 " + upstream.join("、") + " 返修，请依据最新成果重新交付本项。" : "";
-    const feedback = [reasons.get(task), refresh].filter(Boolean).join(" ");
+    const request = reasons.get(task);
+    const feedback = [request?.detail, refresh].filter(Boolean).join(" ");
     return [{task, feedback, phase:"claim", refreshInputs:Boolean(refresh), declines:state.drafts[task].declines,
-      allowUnchanged:upstream.length > 0 && !reasons.has(task) && job.files.length > 0}];
+      allowUnchanged:request?.evidenceOnly ? "evidence" : upstream.length > 0 && !request && job.files.length > 0}];
   });
 }
