@@ -305,6 +305,7 @@ describe("independent claims and bounded reassignment", () => {
     expect(next(s).prompt).toContain("Original");
     expect(apply(s,{result:"Replacement"})).toContain("已修改任务 1");
     expect(next(s).prompt).toContain("Replacement");
+    expect(next(s).prompt).toContain('"transfers":[{"version":2,"from":"Jack","outcome":"拒绝认领","to":"Eric"}]');
     expect(next(s).prompt).toContain("Unaffected");
     apply(s, {...revision,checks:[{...revision.checks[0],version:2},checks[1]]});
     expect(next(s)).toMatchObject({kind:"team_claim",memberId:reviewer.id});

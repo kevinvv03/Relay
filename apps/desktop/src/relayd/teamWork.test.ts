@@ -604,6 +604,7 @@ it("retains the refusal and stops before writing if no other member has the requ
     expect(JSON.parse(f.requests[1]).sandbox).toBe("read-only");
     expect(f.messages().at(-2)?.content).toContain(declineClaim.reason);
     expect(f.messages().at(-1)?.error).toContain("无符合条件的替补");
+    expect(f.messages().at(-1)?.content).toMatch(/^任务 1 无符合条件的替补.*重新发起/);
   } finally { f.close(); rmSync(dir,{recursive:true,force:true}); }
 });
 
