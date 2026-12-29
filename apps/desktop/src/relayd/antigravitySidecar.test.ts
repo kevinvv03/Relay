@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chmodSync,
@@ -22,6 +23,7 @@ import {
   serveSidecar,
 } from "./antigravitySidecar.js";
 import {
+  observeAntigravityTurn,
   inspectAntigravityDesktop,
   checkAntigravityScope,
   runAntigravityDesktopTurn,
@@ -941,8 +943,6 @@ describe("Antigravity task cancellation and incomplete host answers", () => {
   });
 
   it("ignores mismatched senders, fake receipts and foreign output during reconciliation", async () => {
-    const {observeAntigravityTurn}=await import("./nativeAntigravity.js");
-    const {createHash}=await import("node:crypto");
     fixture();
     const digest=createHash("sha256").update("request").digest("hex");
     const observe=()=>observeAntigravityTurn(sid,0,digest);
@@ -988,5 +988,80 @@ describe("Antigravity task cancellation and incomplete host answers", () => {
       .toEqual([expect.objectContaining({status:"failed",content:"Available answer",error:expect.stringContaining("截断")})]);
     expect(db.prepare("SELECT * FROM workspace_writers").all()).toHaveLength(0);
     expect(sent).toBe(1);
+  });
+});
+
+describe("complete Antigravity turn records",()=>{
+  const when="2026-02-01T00:00:00Z";
+  const user={step_index:2,source:"USER_EXPLICIT",status:"DONE",created_at:when,type:"USER_INPUT"};
+  const model={step_index:3,source:"MODEL",status:"DONE",created_at:when,type:"PLANNER_RESPONSE"};
+  const prompt="first " + "票数为43张".repeat(300) + " last";
+  const request="<USER_REQUEST>\n"+prompt+"\n</USER_REQUEST>\n<ADDITIONAL_METADATA>local</ADDITIONAL_METADATA>";
+  const reply="written " + "通知".repeat(850) + " together";
+  const clipped=(s:string)=>s.slice(0,45)+"\n<truncated "+Buffer.byteLength(s.slice(45,-55))+" bytes>\n"+s.slice(-55);
+  const input={...user,content:clipped(request),truncated_fields:["content"]};
+  const output={...model,content:clipped(reply),truncated_fields:["content"]};
+  const json=(...rows:object[])=>rows.map(row=>JSON.stringify(row)+"\n").join("");
+  const full=()=>join(transcriptPath(sid),"..","transcript_full.jsonl");
+  const record={...user,content:request};
+  const completed={...model,content:reply};
+  const digest=(s:string)=>createHash("sha256").update(s).digest("hex");
+  it("waits for the complete input and reply without repeating a single send",async()=>{
+    const {home,project}=fixture();
+    const opts={...options(home,project),prompt};
+    let sends=0;
+    await startWorker(home,project,args=>{
+      if(args[0]==="send-message"){
+        sends++;
+        writeSteps(json(input,output));
+        const whole=json(record,{...completed,thinking:"not-visible"});
+        writeFileSync(full(),whole.slice(0,-1));
+        setTimeout(()=>writeFileSync(full(),whole),100);
+      }
+      return metadata([pathToFileURL(project).href]);
+    });
+    const result=await runAntigravityDesktopTurn(opts);
+    expect(result).toMatchObject({ok:true,reply,unconfirmed:false,truncated:false});
+    expect(JSON.stringify(result)).not.toContain("not-visible");
+    expect(sends).toBe(1);
+  });
+  it("requires the complete submitted text even when both ends match",()=>{
+    fixture();
+    writeSteps(json(input,completed));
+    expect(observeAntigravityTurn(sid,0,digest(prompt))).not.toBe("reply");
+    writeFileSync(full(),json(record,completed));
+    expect(observeAntigravityTurn(sid,0,digest(prompt))).toBe("reply");
+    const other=prompt.replace(/43张(?=.{200})/u,"44张");
+    expect(observeAntigravityTurn(sid,0,digest(other))).toBe("conflict");
+    const middle=request.slice(0,125)+request.slice(125).replace("43张","42张");
+    writeFileSync(full(),json({...record,content:middle},completed));
+    expect(observeAntigravityTurn(sid,0,digest(prompt))).toBe("conflict");
+  });
+  it("keeps a clipped answer incomplete with a mismatched or non-terminal record",()=>{
+    fixture();
+    writeSteps(json(record,output));
+    const observed=()=>observeAntigravityTurn(sid,0,digest(prompt));
+    for(const item of [{source:"SYSTEM"},{type:"GENERIC"},{step_index:4},{created_at:when+"0"},{status:"RUNNING"},
+        {content:"wrong"+reply},{content:reply.slice(0,60)+reply.slice(61)},
+        {truncated_fields:["content"]},{tool_calls:[{name:"read"}]}]) {
+      writeFileSync(full(),json(record,{...completed,...item}));
+      expect(observed()).not.toBe("reply");
+    }
+    writeFileSync(full(),json({...record,content:"other request"},completed));
+    expect(observed()).not.toBe("reply");
+    writeFileSync(full(),json(record,completed,{...record,step_index:4}));
+    expect(observed()).not.toBe("reply");
+    writeFileSync(full(),json(record,completed));
+    expect(observed()).toBe("reply");
+    writeSteps(json({...record,step_index:4}));
+    expect(observed()).toBe("conflict");
+  });
+  it("does not follow links or trust partial records",()=>{
+    const {home}=fixture();
+    writeSteps(json(input,completed));
+    const other=join(home,"other.jsonl");
+    writeFileSync(other,json(record,completed));
+    symlinkSync(other,full());
+    expect(observeAntigravityTurn(sid,0,digest(prompt))).not.toBe("reply");
   });
 });

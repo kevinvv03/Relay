@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { clippedContent, completeTurn } from "./antigravityTranscript.js";
 import type { InputRecorder } from "./agentInput.js";
 import { automatic, beginAutomatic, ensureProject, waitForPrivate } from "./antigravityAuto.js";
 import { createHash, randomBytes } from "node:crypto";
@@ -312,7 +313,25 @@ function terminalReply(sid: string, steps: Data[]) {
   }
   const reply = last.content.trim();
   if (pending.size || !reply) return;
-  return { reply, truncated: Array.isArray(last.truncated_fields) && last.truncated_fields.includes("content") };
+  return { reply, truncated: clippedContent(last) };
+}
+
+// Keep the compact log authoritative for activity, tool completion and the
+// number of inputs. Recover text only once a specific terminal step exists.
+function checkedTurn(sid:string,steps:Data[],input:Data,digest:string) {
+  const partial = clippedContent(input);
+  if (!partial && !matchesPrompt(input.content,digest)) return {conflict:true};
+  const result = terminalReply(sid,steps);
+  if (!result || (!partial && !result.truncated)) return {result};
+  // Older logs may signal clipping without a step ID or an omission marker.
+  // There is no way to corroborate those excerpts, even after a later flush.
+  const last = steps.at(-1)!;
+  if (!partial && (!Number.isSafeInteger(input.step_index) || !Number.isSafeInteger(last.step_index) ||
+      !/\n<truncated [1-9]\d* bytes>\n/.test(String(last.content)))) return {result};
+  const full = completeTurn(transcriptPath(sid),steps);
+  if (!full) return {incomplete:true,result:partial ? undefined : result};
+  if (!matchesPrompt(full.input,digest)) return {conflict:true};
+  return {result:{reply:full.reply,truncated:false}};
 }
 
 // A late reply is evidence for a human reconciliation, never a second completion.
@@ -323,8 +342,10 @@ export function observeAntigravityTurn(sid: string, offset: number, digest: stri
     const steps = readTranscriptSteps(transcriptPath(sid), offset);
     const inputs = steps.filter(s => s.type === "USER_INPUT");
     if (!inputs.length) return "unknown";
-    if (inputs.length !== 1 || !matchesPrompt(inputs[0].content, digest)) return "conflict";
-    const result = terminalReply(sid, steps);
+    if (inputs.length !== 1) return "conflict";
+    const {conflict,result,incomplete} = checkedTurn(sid,steps,inputs[0],digest);
+    if (conflict) return "conflict";
+    if (incomplete && !result) return "unknown";
     return !result ? "pending" : result.truncated ? "truncated" : "reply";
   } catch {
     return "unknown";
@@ -404,6 +425,7 @@ async function waitForReply(
   const expected = hash(input);
   let warned = false;
   let progressShown = false;
+  let incompleteSince = 0;
   let activity = started,
     count = 0,
     previous = "";
@@ -435,18 +457,27 @@ async function waitForReply(
     const inputs = steps.filter((s) => s.type === "USER_INPUT");
     if (inputs.length > 1) throw new Error("会话有其他输入，请核对执行结果");
     if (inputs.length) {
-      const text = String(inputs[0].content ?? "");
-      if (
-        !(marker
-          ? text.includes(marker)
-          : matchesPrompt(text, expected))
-      )
-        throw new Error("会话输入与本次任务不一致，请核对执行结果");
-      const result = terminalReply(sid, steps);
-      if (result) {
-        if (marker && (result.truncated || result.reply !== marker))
-          throw new Error("Antigravity 会话初始化未确认");
-        return result;
+      if (marker) {
+        if (!String(inputs[0].content ?? "").includes(marker)) throw Error("Antigravity 会话初始化未确认");
+        const result = terminalReply(sid,steps);
+        if (result) {
+          if (result.truncated || result.reply !== marker) throw Error("Antigravity 会话初始化未确认");
+          return result;
+        }
+      } else {
+        const {conflict,incomplete,result} = checkedTurn(sid,steps,inputs[0],expected);
+        if (conflict) throw Error("会话输入与本次任务不一致，请核对执行结果");
+        if (incomplete) {
+          // The optional complete record can be flushed after the excerpt.
+          // Poll the same turn briefly without ever issuing a second send.
+          incompleteSince ||= Date.now();
+          if (Date.now()-incompleteSince < Math.min(1500,(opts.maxTimeoutMs ?? 1800000)/2)) {
+            await delay(250,undefined,{signal:opts.signal});
+            continue;
+          }
+          if (!result) throw Error("Antigravity 的输入记录已截断，无法核对全文，请检查原会话");
+        }
+        if (result) return result;
       }
     }
     if (!progressShown && Date.now()-started >= 15_000) {
