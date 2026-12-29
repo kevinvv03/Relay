@@ -125,6 +125,10 @@ describe("delegated team work", () => {
     "校验器拒绝缺少结束块的归档，保留上一份快照。",
     "未提供必填字段时会拦截请求。",
     "The validator rejects archives with missing data.",
+    "复算截断反例成立，数据为 1.5 KiB，只剩头和正文，缺少两个结束块。",
+    "故障样本中，提交的表单缺少必填项。",
+    "For the counterexample, the decoded input has missing data.",
+    "The test fixture is missing required headers. The parser stops before writing.",
   ])("clarifies a possible description of rejected input on the same versions: %s",evidence=>{
     const s=reviewFixture();
     const review=next(s);
@@ -136,6 +140,10 @@ describe("delegated team work", () => {
     expect(retry).toMatchObject({kind:"team_synthesize",memberId:lead.id,correcting:true,inputs:review.inputs});
     expect(retry.prompt).toContain(evidence);
     expect(retry.prompt).toContain("处理的异常");
+    for (const prompt of [review.prompt,retry.prompt]) {
+      expect(prompt).toContain("反例");
+      expect(prompt).toContain("summary");
+    }
     expect(()=>apply(s,response,review)).toThrow("失效");
     expect(()=>apply(s,response)).toThrow("冲突");
     const stale=JSON.parse(JSON.stringify(s)) as TeamWork;
@@ -149,6 +157,17 @@ describe("delegated team work", () => {
 
   it.each([
     "缺少第三组数据",
+    "复算反例成立，交付缺少第三组数据。",
+    "核对了反例，缺少必要的测试与说明。",
+    "分析反例后仍未覆盖真实输入。",
+    "反例验证完毕。缺少对应数据。",
+    "反例通过；缺少对应数据。",
+    "反例通过\n缺少对应数据。",
+    "识别缺少字段的请求并且缺少必填项测试。",
+    "反例成立，然而报告未提供结论。",
+    "The test fixture passes. The submission is missing required data.",
+    "A counterexample was checked, but the implementation is missing required headers.",
+    "In a counterexample, the request has missing data, the report is missing evidence.",
     "校验器拒绝缺少结束块的归档，但未提供测试。",
     "拒绝缺少字段的输入，交付仍缺少必需的说明。",
     "校验器无法拒绝缺少结束块的归档。",
