@@ -43,11 +43,13 @@ export function versionOf(state: TeamWork, task: number): TeamVersion {
   if (job.files.length !== draft.files.length || job.files.some((path,i) => path !== draft.files[i].path))
     throw Error("交付文件与分工不符");
   const transfers = confirmedTransfers(draft);
+  const revisions = state.userRevisions?.filter(note => note.tasks.includes(task));
   const digest = createHash("sha256").update(JSON.stringify([
     task, version, job.memberId, job.task, job.files, job.tools, job.dependsOn ?? [],
     draft.feedback, draft.pages, draft.result, draft.files, draft.inputs ?? [],
     ...(draft.unchangedReason ? [draft.unchangedReason] : []),
     ...(transfers ? [transfers] : []),
+    ...(revisions?.length ? [revisions] : []),
   ])).digest("hex");
   return {task, version, digest};
 }
