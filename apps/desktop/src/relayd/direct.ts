@@ -68,6 +68,7 @@ function parseImagesJson(raw: string | undefined): string[] {
 }
 
 interface DirectMessageRow {
+  cursor?:number;
   revised?:string;
   id: string;
   thread_id: string;
@@ -125,10 +126,11 @@ function rowToThread(r: DirectThreadRow, lastSnippet = ""): Data {
 }
 
 function rowToMessage(r: DirectMessageRow): Data {
-  if (r.revised) return {id:r.id,threadId:r.thread_id,role:"system",...marker(r.revised),
+  if (r.revised) return {id:r.id,cursor:r.cursor,threadId:r.thread_id,role:"system",...marker(r.revised),
     status:"sent",createdAt:r.created_at,updatedAt:r.updated_at};
   return {
     id: r.id,
+    cursor:r.cursor,
     threadId: r.thread_id,
     role: r.role,
     content: r.content,
@@ -278,7 +280,7 @@ export function clearDirectThread(dataDir: string, params: Data): Data {
     forgetOwner(db, "direct", id);
     db.prepare("DELETE FROM direct_bindings WHERE id=?").run(id);
     db.prepare("DELETE FROM direct_messages WHERE thread_id = ?").run(id);
-    db.prepare("UPDATE direct_threads SET last_message_at = '', updated_at = ? WHERE id = ?").run(
+    db.prepare("UPDATE direct_threads SET history_revision=history_revision+1, last_message_at = '', updated_at = ? WHERE id = ?").run(
       nowIso(),
       id,
     );
@@ -286,32 +288,62 @@ export function clearDirectThread(dataDir: string, params: Data): Data {
   return { cleared: true, id };
 }
 
-export function getDirectState(dataDir: string, threadId: string): Data {
+export function getDirectState(dataDir: string, threadId: string, page:Data = {}): Data {
   const thread = queryThread(dataDir, threadId);
   if (!thread) throw new Error("私聊会话不存在");
-  const messages = withDb(dataDir, (db) =>
-    db
-      .prepare(
-        `SELECT id, thread_id, role, content, reasoning, status, error, model_used, images_json, created_at, updated_at,
-           (SELECT action FROM turn_revisions t WHERE t.kind='direct' AND t.message_id=direct_messages.id) AS revised
-         FROM direct_messages WHERE thread_id = ? AND ${visibleDirect} ORDER BY rowid`,
-      )
-      .all(threadId),
-  ) as unknown as DirectMessageRow[];
+  if (page.metadataOnly === true) return {thread:rowToThread(thread)};
+  const {messages,historyRevision,hasOlder,hasNewer} = withDb(dataDir, db=>{
+    const historyRevision = Number(db.prepare("SELECT history_revision FROM direct_threads WHERE id=?")
+      .get(threadId)?.history_revision);
+    // A revision or answer selection can replace a row behind the cursor.
+    const reset = page.historyRevision !== undefined && historyRevision !== page.historyRevision;
+    const cursor = (v:unknown)=>!reset && typeof v === "number" && Number.isSafeInteger(v) && v>0 ? v : 0;
+    const after = cursor(page.after);
+    const before = cursor(page.before);
+    const limit = typeof page.limit === "number" && Number.isSafeInteger(page.limit)
+      ? Math.min(120,Math.max(1,page.limit)) : 60;
+    const fields = `rowid AS cursor, id,thread_id,role,content,reasoning,status,error,model_used,images_json,created_at,updated_at,
+      (SELECT action FROM turn_revisions t WHERE t.kind='direct' AND t.message_id=direct_messages.id) AS revised`;
+    const messages = db.prepare(`SELECT ${fields} FROM direct_messages WHERE thread_id=? AND ${visibleDirect}
+      AND rowid ${after ? ">" : "<"} ? ORDER BY rowid ${after ? "ASC" : "DESC"} LIMIT ?`)
+      .all(threadId,after || before || Number.MAX_SAFE_INTEGER,limit+1) as unknown as DirectMessageRow[];
+    const more = messages.length > limit;
+    if (more) messages.pop();
+    if (!after) messages.reverse();
+    if (after && typeof page.runningId === "string") {
+      const stream = db.prepare(`SELECT ${fields} FROM direct_messages WHERE thread_id=? AND id=?
+        AND role='assistant' AND rowid<=? AND ${visibleDirect} AND (status!='running' OR updated_at!=?)`)
+        .get(threadId,page.runningId,after,String(page.runningAt ?? "")) as unknown as DirectMessageRow|undefined;
+      if (stream) messages.unshift(stream);
+    }
+    return {messages,historyRevision,hasOlder:!after && more,hasNewer:Boolean(after && more)};
+  });
   return {
-    thread: rowToThread(thread),
+    thread: rowToThread(thread),historyRevision,hasOlder,hasNewer,
     canOpenClaude: thread.agent_kind === "claude_desktop" && withDb(dataDir, db => Boolean(
       db.prepare("SELECT 1 FROM direct_bindings WHERE id=? AND endpoint=?").get(threadId, thread.agent_endpoint ?? ""),
     )),
     messages: withDb(dataDir, db => {
-      const prior = db.prepare(`SELECT m.* FROM direct_alternates a JOIN direct_messages m ON m.id=a.message_id
-        WHERE a.selected_id=? AND m.thread_id=? ORDER BY m.rowid DESC`);
+      // Start at the page of selected IDs. A normal join with ORDER BY
+      // rowid may scan every message in the thread once for *each* reply.
+      const ids = messages.filter(m=>m.role==="assistant" && !m.revised).map(m=>m.id);
+      const byAnswer = new Map<string, Data[]>();
+      if (ids.length) {
+        const prior = db.prepare(`SELECT a.selected_id,m.* FROM json_each(?) page
+          CROSS JOIN direct_alternates a ON a.selected_id=page.value
+          CROSS JOIN direct_messages m ON m.id=a.message_id
+          WHERE m.thread_id=? AND m.role='assistant' ORDER BY m.rowid DESC`)
+          .all(JSON.stringify(ids),threadId) as unknown as (DirectMessageRow & {selected_id:string})[];
+        for (const row of prior) {
+          const previous=byAnswer.get(row.selected_id) ?? [];
+          previous.push(rowToMessage(row));
+          byAnswer.set(row.selected_id,previous);
+        }
+      }
       return messages.map(row=>{
         const item = rowToMessage(row);
-        if (row.role === "assistant" && !row.revised) {
-          const previous = prior.all(row.id,threadId) as unknown as DirectMessageRow[];
-          if (previous.length) item.alternates = previous.map(rowToMessage);
-        }
+        const previous=byAnswer.get(row.id);
+        if (previous) item.alternates=previous;
         return item;
       });
     }),
@@ -377,6 +409,11 @@ function updateAssistantMessage(
     }
     args.push(msgId);
     db.prepare(`UPDATE direct_messages SET ${sets.join(", ")} WHERE id = ?`).run(...args);
+    // A failed candidate appears under its prior answer even though its own
+    // row was hidden from the incremental feed during regeneration.
+    if (patch.status === "failed" || patch.status === "cancelled")
+      db.prepare(`UPDATE direct_threads SET history_revision=history_revision+1 WHERE id IN
+        (SELECT m.thread_id FROM direct_messages m JOIN direct_alternates a ON a.message_id=m.id WHERE m.id=?)`).run(msgId);
   });
 }
 
@@ -561,6 +598,7 @@ function prepareAssistantGeneration(
           conversationId: bound?.session ?? "",
           workspacePath: "",
           title: "Relay · 私聊",
+          model,
           prompt: latestUser,
           signal: controller.signal,
           onDelta: (t) => flushDelta(t, ""),
@@ -707,6 +745,7 @@ function sendOrRevise(dataDir:string, params:Data, revision:boolean):Data {
   const started = withTx(dataDir, (db) => {
     if (revision) {
       revise(db,{kind:"direct",id:threadId},params);
+      db.prepare("UPDATE direct_threads SET history_revision=history_revision+1 WHERE id=?").run(threadId);
       db.prepare("DELETE FROM direct_bindings WHERE id=?").run(threadId);
     }
     const isFirstMessage = !db.prepare(`SELECT 1 FROM direct_messages WHERE thread_id=? AND ${activeDirect} LIMIT 1`)
@@ -749,7 +788,7 @@ function selectAnswer(dir:string,threadId:string,replaced:string,assistantId:str
     db.prepare("UPDATE direct_alternates SET selected_id=? WHERE selected_id=?").run(assistantId,replaced);
     db.prepare("INSERT INTO direct_alternates VALUES (?,?)").run(replaced,assistantId);
     db.prepare("DELETE FROM direct_bindings WHERE id=?").run(threadId);
-    db.prepare("UPDATE direct_threads SET updated_at=? WHERE id=?").run(nowIso(),threadId);
+    db.prepare("UPDATE direct_threads SET history_revision=history_revision+1,updated_at=? WHERE id=?").run(nowIso(),threadId);
   });
 }
 
@@ -830,7 +869,7 @@ export function directDispatch(
   if (method === "direct.remove") return removeDirectThread(dataDir, params);
   if (method === "direct.clear") return clearDirectThread(dataDir, params);
   if (method === "direct.state") {
-    return getDirectState(dataDir, validText(params.threadId, 128).trim());
+    return getDirectState(dataDir, validText(params.threadId, 128).trim(),params);
   }
   if (method === "direct.send") return sendDirectMessage(dataDir, params);
   if (method === "direct.revise") return sendOrRevise(dataDir,params,true);

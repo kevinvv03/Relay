@@ -3,7 +3,8 @@ export { parseMentions };
 import { applyTurn, nextTurn, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
 import { readyTeamTasks } from "./pipelines/teamDependencies.js";
 import { beforeWriting, checkFileScope, checkStagedFiles, planFiles, verifiedFiles, writtenFiles } from "./pipelines/teamFiles.js";
-import { inputRecorder } from "./agentInput.js";
+import { searchGroup } from "./historySearch.js";
+import { inputRecorder, maskAgentInput } from "./agentInput.js";
 import { marker, revise, revisionPreview, visibleGroup } from "./turnRevision.js";
 import { deliverCodexMessage } from "./codexQueue.js";
 import { availableRoot, releaseWriter, reserveWriter, writingGroup } from "./workspaceWriters.js";
@@ -56,7 +57,7 @@ import {
   type PipelineArtifact,
 } from "./pipelines/artifacts.js";
 import { describeMember, needsProfile, parseProfile, profileTurn, teamInstructions } from "./teamRoster.js";
-import { canAssign, MAX_TEAM_DELEGATIONS, type TeamMemberDescriptor } from "./pipelines/team.js";
+import { canAssign, IncompletePlan, leaderPlanSchema, MAX_TEAM_DELEGATIONS, type TeamMemberDescriptor } from "./pipelines/team.js";
 import { extendTeamCalls, MAX_TEAM_CALLS, newTeamCalls, teamCallLimit, type TeamCalls } from "./pipelines/teamCalls.js";
 import { recoverableTeam, teamWorkspaceDigest } from "./pipelines/teamRecovery.js";
 
@@ -205,6 +206,7 @@ export function ensureChatTables(db: DatabaseSync): void {
       }>
     ).map((r) => r.name),
   );
+  if (!runCols.has("retry_count")) db.exec("ALTER TABLE group_runs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0");
   if (!runCols.has("pipeline_kind")) {
     db.exec("ALTER TABLE group_runs ADD COLUMN pipeline_kind TEXT NOT NULL DEFAULT 'chat'");
   }
@@ -536,12 +538,14 @@ function startRunStep(
     role?: string;
     title: string;
     inputSummary?: string;
+    retry?: boolean;
   },
 ): string {
   const id = randomUUID().replaceAll("-", "");
   const now = nowIso();
   withTx(dataDir, (db) => {
     ensureChatTables(db);
+    if (opts.retry) db.prepare("UPDATE group_runs SET retry_count=retry_count+1 WHERE id=?").run(opts.runId);
     db.prepare(
       `INSERT INTO run_steps
        (id, run_id, group_id, step_index, kind, member_id, member_name, role, title,
@@ -1183,7 +1187,7 @@ async function executeMember(opts: MemberCall) {
     return runAntigravityDesktopTurn({
       onInput: inputRecorder(opts.dataDir, "group", opts.messageId, "antigravity_desktop"),
       dataDir:opts.dataDir, runId:opts.runId, conversationId:"", workspacePath:"",
-      title:"Relay · 阻塞核验", prompt:promptText,
+      title:"Relay · 阻塞核验", prompt:promptText, model:String(opts.member.agentModel ?? ""),
       signal:opts.ctx.controller.signal,
       beforeSend: sid => {
         if (opts.ctx.paused || getRun(opts.dataDir, opts.runId)?.state !== "running")
@@ -1372,6 +1376,7 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
         conversationId: sessionId,
         workspacePath: opts.workspacePath,
         title: `Relay · ${String(opts.member.displayName ?? "成员")}`,
+        model: String(agent.model ?? ""),
         prompt: fullPrompt,
         signal: opts.ctx.controller.signal,
         desktopProject: opts.ctx.desktop && !opts.readOnly && opts.workspacePath
@@ -2020,6 +2025,7 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         });
         const stepId = startRunStep(dataDir, {
           groupId, runId, stepIndex, ...actor, kind:turn.kind, title:turn.title,
+          retry:turn.kind!=="team_profile" && turn.correcting,
           inputSummary:turn.kind === "team_profile" ? turn.title :
             state.pending.find(p => p.task === task)?.feedback || job?.task || opts.requirement,
         });
@@ -2042,6 +2048,8 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         images:turn.kind === "team_profile" ? undefined : images, secrets, readOnly, ephemeral:true,
         systemPrompt:teamInstructions(role, descriptor, leaderPrompt, state.slides, !readOnly, turn.kind) +
           (rule && turn.kind !== "team_profile" ? "\n" + rule : ""),
+        assessmentSchema:turn.kind === "team_plan" && member.agentKind === "codex_desktop"
+          ? leaderPlanSchema(specialists) : undefined,
         prompt:turn.prompt,
       }).finally(() => {
         if (isolated) rmSync(isolated, {recursive:true, force:true});
@@ -2066,10 +2074,20 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         Object.defineProperty(profiles, descriptor.id, {value:description, enumerable:true});
         content = "职责与限制 · " + description;
       } else {
-        content = applyTurn(state, result.reply, specialists, limit, turn, outputs);
+        try {
+          content = applyTurn(state, result.reply, specialists, limit, turn, outputs);
+        } catch (error) {
+          if (!(error instanceof IncompletePlan) || turn.kind !== "team_plan" || state.plan || !readOnly) throw error;
+          const reason = maskAgentInput(error.message).slice(0,240);
+          if (state.planCorrection) throw Error(reason,{cause:error});
+          // Only a plan with no assignments may be clarified. Re-enter the
+          // scheduler so the next turn is persisted, budgeted and stoppable.
+          state.planCorrection = true;
+          content = reason + " · 请负责人重新核对";
+        }
       }
-      if (turn.kind === "team_plan") {
-        const paths = state.plan!.delegations.flatMap(item => item.files);
+      if (turn.kind === "team_plan" && state.plan) {
+        const paths = state.plan.delegations.flatMap(item => item.files);
         state.baseline = planFiles(workspacePath, paths, state.brief ?? "", beforeSnap, Boolean(rule));
         delete state.brief;
       }
@@ -2569,6 +2587,7 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
         groupId,
         stepIndex: (roundNum - 1) * 2 + 2,
         kind: "goal_verify",
+        retry: point.reviewOnlyRetry,
         memberId: String(reviewer.id),
         memberName: String(reviewer.displayName),
         role: String(reviewer.role),
@@ -3683,6 +3702,7 @@ export function chatDispatch(dataDir: string, method: string, params: Data): Dat
   }
   if (method === "chat.reviewControl") return reviewControl(dataDir,params);
   if (method === "chat.owner") return { groupId: getRun(dataDir, validText(params.runId, 128))?.groupId };
+  if (method === "chat.search" && typeof params._remoteWrite !== "boolean") return searchGroup(dataDir,params);
   if (method === "chat.state") return getChatState(dataDir, params);
   if (method === "chat.send") return sendChat(dataDir, params);
   if (method === "chat.revise") return reviseChat(dataDir, params);

@@ -174,13 +174,25 @@ export function prepareSidecar(dataDir: string, path: string) {
 export type Action =
   | { op: "probe" }
   | { op: "metadata"; id: string }
-  | { op: "create"; title: string; marker: string }
-  | { op: "send"; id: string; prompt: string };
+  | { op: "model"; model: string }
+  | { op: "create"; title: string; marker: string; model?: string }
+  | { op: "send"; id: string; prompt: string; model?: string };
 export type AgentApi = (args: string[]) => string;
 export type Channel = (
   request: Action,
   beforeWrite?: () => void,
 ) => Promise<string>;
+
+// Process errors expose argv and may contain private task content. Never
+// forward stderr, an Error object or its cause across the channel.
+export function hostFailure(op:string,err:unknown) {
+  const status=String((err as {stderr?:string})?.stderr ?? "");
+  if (/EADDRNOTAVAIL|can(?:not|'t) assign requested address/i.test(status))
+    return Error("本机无法分配网络端口，请检查系统网络连接");
+  if (/AI credits balance is too low|AI 点数不足/i.test(status))
+    return Error("Antigravity 的 AI 点数不足，请在应用中查看用量");
+  return Error("Antigravity " + op + " 失败，请查看宿主状态与授权");
+}
 
 export function agentApi(binary: string): AgentApi {
   return (args) => {
@@ -190,9 +202,8 @@ export function agentApi(binary: string): AgentApi {
         stdio: ["ignore", "pipe", "pipe"],
         timeout: 35000,
       });
-    } catch {
-      // The process error includes argv (which may contain a private prompt).
-      throw new Error("Antigravity " + args[0] + " 失败，请查看宿主状态与授权");
+    } catch (err) {
+      throw hostFailure(args[0],err);
     }
   };
 }
@@ -217,11 +228,22 @@ function validateMetadata(api: AgentApi, id: string, uri: string) {
     throw new Error("Antigravity 会话目录与当前授权范围不一致，已阻止发送");
 }
 
+export function antigravityModelArgs(model?: string): string[] {
+  if (model === undefined || model === "") return [];
+  if (model !== "flash_lite" && model !== "flash" && model !== "pro")
+    throw Error("所选 Antigravity 模型不受支持");
+  return ["--model=" + model];
+}
+
 // Only the host-launched worker invokes agentapi. Never forward the host's environment.
 export function perform(api: AgentApi, uri: string, req: Action): string {
   switch (req.op) {
     case "probe":
       return protocol;
+    case "model":
+      // Older workers ignore extra fields on create/send. Refuse to run
+      // through one of those workers with a different model than requested.
+      return antigravityModelArgs(req.model)[0] ?? "";
     case "metadata":
       validateMetadata(api, req.id, uri);
       return req.id;
@@ -231,6 +253,7 @@ export function perform(api: AgentApi, uri: string, req: Action): string {
       // agentapi cannot set the workspace on the command line. No task data before validation.
       const raw = api([
         "new-conversation",
+        ...antigravityModelArgs(req.model),
         "--title=" + req.title.slice(0, 100),
         "Reply only with " +
           req.marker +
@@ -248,7 +271,7 @@ export function perform(api: AgentApi, uri: string, req: Action): string {
       )
         throw new Error("消息参数无效");
       validateMetadata(api, req.id, uri);
-      api(["send-message", "--as-user", req.id, req.prompt]);
+      api(["send-message", "--as-user", ...antigravityModelArgs(req.model), req.id, req.prompt]);
       return req.id;
     default:
       throw new Error("不支持的 Sidecar 操作");

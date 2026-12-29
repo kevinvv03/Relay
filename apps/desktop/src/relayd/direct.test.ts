@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CodexCliStreamState } from "./adapters/codexCliParser.js";
 import { saveAgent } from "./agents.js";
 import { checkAgentCompatibility } from "./compatibility.js";
-import { closeDatabase } from "./db.js";
+import { closeDatabase, openDatabase, type Data } from "./db.js";
 import {
   clearDirectThread,
   createDirectThread,
@@ -98,6 +98,50 @@ describe("compatibility & codexCliParser resilience", () => {
       "item:future_item",
     ]);
   });
+});
+
+it("pages a long private thread, refreshes only a changed stream and drops stale pages",()=>{
+  const dir=makeTmpDir();
+  const db=openDatabase(dir);
+  db.prepare(`INSERT INTO agent_connections (id,name,kind,endpoint,model,status,detail,checked_at,created_at)
+    VALUES ('a','test','openai_compat','','model','available','','','')`).run();
+  const threadId=String(createDirectThread(dir,{agentId:"a"}).id);
+  const other=String(createDirectThread(dir,{agentId:"a"}).id);
+  const insert=db.prepare(`INSERT INTO direct_messages
+    (id,thread_id,role,content,reasoning,status,images_json,created_at,updated_at)
+    VALUES (?,?,'assistant',?,'reason',?,?,?,?)`);
+  db.exec("BEGIN");
+  for(let i=0;i<2000;i++)
+    insert.run("id"+i,threadId,"answer "+i,i===1999?"running":"succeeded",
+      i===1950?JSON.stringify(["data:image/png;base64,"+"a".repeat(160000)]):"[]","0","0");
+  insert.run("elsewhere",other,"not shared","running","[]","0","0");
+  db.exec("COMMIT");
+  const get=(page:Data={})=>directDispatch(dir,"direct.state",{threadId,...page});
+  const first=get();
+  const items=first.messages as Data[];
+  expect(items).toHaveLength(60);
+  expect(items[0].id).toBe("id1940");
+  expect(first.hasOlder).toBe(true);
+  const prior=get({before:items[0].cursor,limit:10}).messages as Data[];
+  expect(prior.map(m=>m.id)).toEqual(Array.from({length:10},(_,i)=>"id"+(1930+i)));
+  expect(get({metadataOnly:true})).not.toHaveProperty("messages");
+  const params={after:items.at(-1)!.cursor,runningId:"id1999",runningAt:"0",historyRevision:first.historyRevision};
+  expect(get(params).messages).toEqual([]);
+  db.prepare("UPDATE direct_messages SET content='done', status='succeeded',updated_at='1' WHERE id='id1999'").run();
+  const change=get(params);
+  expect(change.messages).toMatchObject([{id:"id1999",content:"done"}]);
+  expect(JSON.stringify(change).length).toBeLessThan(JSON.stringify(first).length/20);
+  expect(get({...params,runningId:"elsewhere"}).messages).toEqual([]);
+  insert.run("extra1",threadId,"prior","succeeded","[]","0","0");
+  insert.run("extra2",threadId,"older","succeeded","[]","0","0");
+  db.exec("INSERT INTO direct_alternates VALUES ('extra1','id1998'),('extra2','id1997'),('elsewhere','id1998')");
+  const page=get().messages as Data[];
+  expect(page.find(m=>m.id==="id1998")?.alternates).toMatchObject([{id:"extra1"}]);
+  expect(page.find(m=>m.id==="id1997")?.alternates).toMatchObject([{id:"extra2"}]);
+  clearDirectThread(dir,{id:threadId});
+  insert.run("fresh",threadId,"fresh","succeeded","[]","0","0");
+  expect(get(params)).toMatchObject({messages:[{id:"fresh"}],hasOlder:false});
+  expect(get(params).historyRevision).not.toBe(first.historyRevision);
 });
 
 describe("multi-provider transport & direct chat", () => {

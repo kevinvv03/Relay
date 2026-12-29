@@ -222,6 +222,7 @@ export function AgentsPanel({
   onDetect: () => Promise<void>;
   onStartCodexDaemon?: () => Promise<void>;
   onSave: (params: {
+    id?: string;
     name: string;
     kind: AgentKind;
     endpoint: string;
@@ -689,6 +690,16 @@ export function AgentsPanel({
                     <div className="detect-info">
                       <b>{displayName}</b>
                       {summary && <small>{summary}</small>}
+                      {agent.kind === "antigravity_desktop" && !needsSetup && (
+                        <select aria-label="Antigravity 模型" value={agent.model || ""} disabled={busy || connecting}
+                          onChange={event => void onSave({id:agent.id,kind:agent.kind,name:agent.name,
+                            endpoint:agent.endpoint,model:event.target.value})}>
+                          <option value="">跟随 Antigravity</option>
+                          <option value="flash_lite">Flash Lite</option>
+                          <option value="flash">Flash</option>
+                          <option value="pro">Pro</option>
+                        </select>
+                      )}
                       {agent.checkedAt && <small>上次检查 {new Date(agent.checkedAt).toLocaleString()}</small>}
                       {(agent.kind === "antigravity_desktop" || responseTest) && !needsSetup &&
                         <small title={detail}>{detail}</small>}

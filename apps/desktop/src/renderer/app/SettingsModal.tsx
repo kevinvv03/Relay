@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Check,
   Info,
+  GitBranch,
   Monitor,
   Moon,
   Pencil,
@@ -35,6 +36,7 @@ import type {
   RoleSpec,
 } from "./model";
 import { RemoteControlPanel } from "./RemoteControlPanel";
+import { WorktreeManager } from "./WorktreeManager";
 import { RolesPanel } from "./RolesPanel";
 import {
   AVATAR_PRESETS,
@@ -47,6 +49,7 @@ import {
 export type SettingsTab =
   | "agents"
   | "roles"
+  | "worktrees"
   | "profile"
   | "remote"
   | "appearance"
@@ -60,6 +63,7 @@ const NAV_ITEMS: {
   { id: "profile", label: "个人资料", icon: UserCircle2 },
   { id: "agents", label: "Agent 连接", icon: Zap },
   { id: "roles", label: "角色与提示词", icon: ShieldCheck },
+  { id: "worktrees", label: "任务与工作树", icon: GitBranch },
   { id: "remote", label: "手机远程控制", icon: Smartphone },
   { id: "appearance", label: "外观与主题", icon: Sun },
   { id: "about", label: "关于与快捷键", icon: Info },
@@ -393,6 +397,7 @@ export function SettingsModal({
               </div>
             )}
 
+            {activeTab === "worktrees" && <WorktreeManager />}
             {activeTab === "remote" && <RemoteControlPanel onNotify={onNotify} />}
 
             {activeTab === "appearance" && (

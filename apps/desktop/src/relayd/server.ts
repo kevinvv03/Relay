@@ -8,6 +8,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { readAgentInput } from "./agentInput.js";
 import { agentDispatch } from "./agents.js";
+import { manageWorktree } from "./worktreeInventory.js";
 import { chatDispatch } from "./chat.js";
 import { ensureDataDir, type Data } from "./db.js";
 import { conversationDispatch } from "./conversations.js";
@@ -64,7 +65,11 @@ export async function dispatch(
   const startedAt = Date.now();
   try {
     let result: Data;
-    if (method === "agent.input") {
+    if (method === "worktree.manage") {
+      if (!reviewKey || params._reviewKey !== reviewKey || typeof params._remoteWrite === "boolean")
+        throw Error("仅限本机桌面管理工作树");
+      result = await manageWorktree(dataDir,params);
+    } else if (method === "agent.input") {
       if (!reviewKey || params._reviewKey !== reviewKey || typeof params._remoteWrite === "boolean")
         throw new Error("仅限本机桌面查看 Agent 输入");
       result = readAgentInput(dataDir, params);

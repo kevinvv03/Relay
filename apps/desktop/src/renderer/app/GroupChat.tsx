@@ -1,3 +1,4 @@
+import { HistorySearch } from "./HistorySearch";
 import { AgentInputButton } from "./AgentInputButton";
 import { RevisedTurn, TurnActions } from "./TurnRevision";
 import { flushSync } from "react-dom";
@@ -172,16 +173,6 @@ export function GroupChat({
   );
 
   const allArtifacts = useMemo(() => collectArtifacts(messages), [messages]);
-
-  const filteredMessages = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return messages;
-    return messages.filter(
-      (m) =>
-        m.content.toLowerCase().includes(q) ||
-        m.memberName.toLowerCase().includes(q),
-    );
-  }, [messages, searchQuery]);
 
   const activeMember = useMemo(
     () =>
@@ -656,12 +647,9 @@ export function GroupChat({
             <input
               ref={searchInputRef}
               value={searchQuery}
-              placeholder="搜索当前群聊消息…"
+              placeholder="搜索当前群聊消息…" maxLength={128}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
-            {searchQuery && (
-              <small className="gc-search-count">{filteredMessages.length} 条</small>
-            )}
             <button
               type="button"
               className="icon-btn-tiny"
@@ -881,7 +869,8 @@ export function GroupChat({
             <button className="run-btn danger" onClick={()=>void control("stop")}>结束审查</button>
             </div>
           </details>}
-        {/* Open Message Feed */}
+        {searchQuery.trim() ?
+          <HistorySearch key={group.id+":"+searchQuery.trim()} groupId={group.id} query={searchQuery.trim()}/> :
         <div className="chat-canvas-wrap">
           <div
             className="chat-canvas scroll"
@@ -889,9 +878,8 @@ export function GroupChat({
             onScroll={handleFeedScroll}
           >
             {hasOlder && <button className="run-btn" onClick={()=>void refresh(true)}>加载更早消息</button>}
-            {filteredMessages.length === 0 ? (
+            {messages.length === 0 ? (
               <div className="empty-chat">
-                {searchQuery.trim() ? <p>没有找到匹配的消息</p> : <>
                   <h3>{mode === "chat" ? "选择成员开始对话" : MODE_OPTIONS.find(m=>m.id===mode)?.label}</h3>
                   <p>{mode === "chat" ? "点选成员填入 @，再输入你的问题。" : MODE_OPTIONS.find(m=>m.id===mode)?.desc}</p>
                   <div className="empty-chat-avatars">
@@ -905,13 +893,12 @@ export function GroupChat({
                       </button>
                     ))}
                   </div>
-                </>}
               </div>
             ) : (
-              filteredMessages.map((msg, idx) => {
+              messages.map((msg, idx) => {
                 if (msg.revisionAction) return <RevisedTurn key={msg.id} kind="group" ownerId={group.id}
                   messageId={msg.id} label={msg.content}/>;
-                const prev = idx > 0 ? filteredMessages[idx - 1] : undefined;
+                const prev = idx > 0 ? messages[idx - 1] : undefined;
                 const showDate = shouldShowDateDivider(prev, msg);
                 const collapsed = !showDate && shouldCollapseMessage(prev, msg);
                 const member = group.members.find((m) => m.id === msg.memberId);
@@ -1197,7 +1184,7 @@ export function GroupChat({
               新消息
             </button>
           )}
-        </div>
+        </div>}
 
         {(fresh || delivery) && <div className="group-context-options">
           {fresh && <button type="button" onClick={()=>setFresh(false)} disabled={sending}

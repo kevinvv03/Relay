@@ -62,6 +62,11 @@ contextBridge.exposeInMainWorld("relay", {
   reviewScope: (id:string) => ipcRenderer.invoke("relay","review.scope",{id}),
   approveReview: (id:string,sections:number[]) => ipcRenderer.invoke("relay","review.approve",{id,sections}),
   closeReview: (id:string) => ipcRenderer.invoke("relay","review.close",{id}),
+  listWorktrees: () => ipcRenderer.invoke("relay","worktree.manage",{action:"list"}),
+  inspectWorktree: (id:string) => ipcRenderer.invoke("relay","worktree.manage",{action:"inspect",id}),
+  removeWorktree: (id:string,stamp:string) => ipcRenderer.invoke("relay","worktree.manage",{action:"remove",id,stamp}),
+  searchGroup: (groupId:string, options:object) =>
+    ipcRenderer.invoke("relay","chat.search",{...options,groupId}),
   chatState: (groupId: string, page: object = {}) =>
     ipcRenderer.invoke("relay", "chat.state", { ...page, groupId }),
   chatMemory: (params: unknown) => ipcRenderer.invoke("relay", "chat.memory", params),
@@ -97,8 +102,8 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "direct.remove", { id }),
   clearDirectThread: (id: string) =>
     ipcRenderer.invoke("relay", "direct.clear", { id }),
-  directState: (threadId: string) =>
-    ipcRenderer.invoke("relay", "direct.state", { threadId }),
+  directState: (threadId: string, page:object={}) =>
+    ipcRenderer.invoke("relay", "direct.state", { ...page,threadId }),
   directSend: (params: unknown) =>
     ipcRenderer.invoke("relay", "direct.send", params),
   selectDirectReply: (threadId:string,selectedId:string,messageId:string) =>

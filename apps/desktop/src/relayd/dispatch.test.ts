@@ -903,3 +903,32 @@ it("requires an explicit remote section selection and reconciles a missing mobil
   expect(t.turn).toHaveBeenCalledTimes(1);
   expect(t.turn.mock.calls[0][0].prompt).not.toContain("b.txt");
 });
+
+it("searches whole group history with literal filters and bounded context, excluding revised turns",()=>{
+  const t=fixture();
+  const groupId=String((t.call("state").group as Data).id);
+  const other=String(t.group(""));
+  const add=t.db.prepare(`INSERT INTO group_messages(id,group_id,sender_kind,member_name,content,created_at,updated_at)
+    VALUES (?,?,'user','River',?,'1','1')`);
+  t.db.exec("BEGIN");
+  for(let n=0;n<180;n++) add.run("m"+n,groupId,"fact "+n+(n===7?" 100%_":""));
+  add.run("txt",other,"other 100%_");
+  t.db.exec("COMMIT");
+  const page=t.call("search",{query:"RIVER"});
+  expect(page.hasMore).toBe(true);
+  const rows=page.messages as Data[];
+  expect(rows).toHaveLength(30);
+  expect(rows[0].id).toBe("m179");
+  const before=rows.at(-1)?.cursor;
+  expect((t.call("search",{query:"river",before}).messages as Data[])[0].id).toBe("m149");
+  const needle={query:"100%_"};
+  expect(t.call("search",needle).messages).toMatchObject([{id:"m7"}]);
+  const anchor={...needle,anchor:"m7"};
+  const context=t.call("search",anchor).messages as Data[];
+  expect(context.map(m=>m.id)).toEqual(Array.from({length:13},(_,i)=>"m"+(i+1)));
+  expect(()=>t.call("search",{...needle,anchor:"txt"})).toThrow();
+  t.db.prepare("INSERT INTO turn_revisions VALUES ('group',?,'m7','m7','','withdraw','1')").run(groupId);
+  expect(t.call("search",needle).messages).toEqual([]);
+  expect(()=>t.call("search",anchor)).toThrow("已变更");
+  expect(()=>t.call("search",{...needle,_remoteWrite:true})).toThrow();
+});

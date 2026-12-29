@@ -1,5 +1,5 @@
 import {
-  buildLeaderPlanPrompt, canAssign, capability, memberLookup, parseLeaderPlan, record, text,
+  buildLeaderPlanPrompt, IncompletePlan, canAssign, capability, memberLookup, parseLeaderPlan, record, text,
   type TeamDelegation, type TeamMemberDescriptor, type TeamPlan,
 } from "./team.js";
 import type { FileBaseline, TeamFile } from "./teamFiles.js";
@@ -46,6 +46,7 @@ export interface TeamWork {
   drafts: Record<number, Draft>;
   pending: Pending[];
   returned?: boolean;
+  planCorrection?:boolean;
   reviewCorrection?: { returned:number[]; inputs:TeamVersion[] };
   approved?: { content: string; presentation?: Presentation; inputs?: TeamVersion[] };
 }
@@ -161,8 +162,11 @@ export function nextTurn(
   if (state.approved) throw Error("团队任务已复核通过");
   if (!plan) {
     return {
-      kind: "team_plan", memberId: leader.id, round, title: slides ? "拆分 PPT 制作任务" : "拆解并分配任务",
-      prompt: buildLeaderPlanPrompt(requirement, leader, specialists, slides),
+      kind: "team_plan", memberId: leader.id, round, correcting:state.planCorrection,
+      title: state.planCorrection ? "重新核对分工" : slides ? "拆分 PPT 制作任务" : "拆解并分配任务",
+      prompt: buildLeaderPlanPrompt(requirement, leader, specialists, slides) + (state.planCorrection ?
+        "\n上次没有可用的任务列表。请核对原需求、可用工具和成员，返回含 delegations 的完整计划。" +
+        "不得扩大权限或虚构可行性。若仍无法分工，返回空列表并在 summary 说明缺少什么。" : ""),
     };
   }
   if (state.leaderId !== leader.id) throw Error("团队负责人已变更");
@@ -348,12 +352,18 @@ export function applyTurn(
   if (state.plan && turn.kind === "team_synthesize") checkInputs(teamInputs(state), turn.inputs);
   const raw = reply.trim().replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i, "$1");
   let data: unknown;
-  try { data = JSON.parse(raw); } catch { throw Error("团队任务需要单个有效 JSON 对象"); }
+  try { data = JSON.parse(raw); } catch {
+    if (turn.kind === "team_plan" && !state.plan) throw new IncompletePlan("负责人未返回有效的计划格式");
+    throw Error("团队任务需要单个有效 JSON 对象");
+  }
+  if (turn.kind === "team_plan" && !state.plan && (!data || typeof data !== "object" || Array.isArray(data)))
+    throw new IncompletePlan("负责人未返回任务列表");
   const result = record(data);
   if (!state.plan) {
     if (turn.kind !== "team_plan" || !turn.memberId || files.length ||
         specialists.some(m => m.id === turn.memberId)) throw Error("无效的负责人计划");
     const plan = parseLeaderPlan(result, specialists, state.slides);
+    delete state.planCorrection;
     state.plan = plan;
     state.leaderId = turn.memberId;
     state.pending = plan.delegations.map((_, index) => ({

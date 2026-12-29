@@ -105,32 +105,65 @@ export function DirectChat({
     }
   };
 
-  const refresh = useCallback(async () => {
+  const [hasOlder,setHasOlder] = useState(false);
+  const page = useRef<{owner:string;rows:DirectMessage[];revision?:number;pending?:number}>({owner:thread.id,rows:[]});
+  const seq = useRef(0);
+  const refresh = useCallback(async (reason:"update"|"older"|"poll"="update") => {
+    const cache = page.current;
+    if (cache.owner !== thread.id || (reason === "poll" && cache.pending)) return;
+    const request = ++seq.current;
+    cache.pending = request;
+    const older = reason === "older";
+    const after = !older ? cache.rows.at(-1)?.cursor : undefined;
+    const running = cache.rows.find(m=>m.status==="running");
     try {
-      const state = await window.relay.directState(thread.id);
-      setMessages(state.messages);
+      const state = await window.relay.directState(thread.id,{
+        limit:60,historyRevision:cache.revision,after,before:older ? cache.rows[0]?.cursor : undefined,
+        runningId:running?.id,runningAt:running?.updatedAt,
+      });
+      if (page.current !== cache || cache.pending !== request) return;
+      const reset = cache.revision !== state.historyRevision;
+      if (!after || reset) setHasOlder(state.hasOlder);
+      if (state.messages.length || reset) {
+        const map = new Map((reset ? [] : cache.rows).map(m=>[m.id,m]));
+        for (const m of state.messages) map.set(m.id,m);
+        cache.rows = [...map.values()].sort((a,b)=>(a.cursor ?? 0)-(b.cursor ?? 0));
+        cache.revision = state.historyRevision;
+        if (older && !reset && feedRef.current) {
+          nearBottomRef.current=false;
+          const feed=feedRef.current, gap=feed.scrollHeight-feed.scrollTop;
+          requestAnimationFrame(()=>{ if (page.current===cache) feed.scrollTop=feed.scrollHeight-gap; });
+        }
+        setMessages(cache.rows);
+      }
       setLastTurn(state.lastTurn);
-      setStreaming(state.streaming);
+      // An older page can arrive just after streaming finished. Its rows
+      // cannot settle the in-flight tail, so fetch one final delta.
+      setStreaming(state.streaming || state.hasNewer || (older && !reset && Boolean(running)));
       setCanOpenClaude(state.canOpenClaude === true);
-      onThreadUpdated(state.thread);
+      if (reason!=="poll" || !state.streaming) onThreadUpdated(state.thread);
     } catch {
-      /* ignore transient poll failure */
+      if (reason!=="poll" && page.current===cache && cache.pending===request) onNotify("暂时无法读取私聊记录");
+    } finally {
+      if (cache.pending === request) cache.pending=undefined;
     }
-  }, [thread.id, onThreadUpdated]);
+  }, [thread.id, onThreadUpdated,onNotify]);
 
   useEffect(() => {
+    page.current = {owner:thread.id,rows:[]};
     setMessages([]);
+    setLastTurn(undefined);
+    setHasOlder(false);
     setCanOpenClaude(false);
     setStreaming(false);
     nearBottomRef.current = true;
     void refresh();
+    return ()=>{page.current={owner:"",rows:[]};};
   }, [thread.id, refresh]);
 
   useEffect(() => {
     if (!streaming) return;
-    const id = setInterval(() => {
-      void refresh();
-    }, 300);
+    const id = setInterval(() => { void refresh("poll"); }, 300);
     return () => clearInterval(id);
   }, [streaming, refresh]);
 
@@ -278,6 +311,7 @@ export function DirectChat({
               if (isNear) setShowJumpBottom(false);
             }}
           >
+            {hasOlder && <button type="button" className="run-btn" onClick={()=>void refresh("older")}>加载更早消息</button>}
             {messages.length === 0 ? (
               <div className="empty-chat">
                 <MemberAvatar

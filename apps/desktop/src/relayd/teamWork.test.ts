@@ -688,3 +688,43 @@ it("rejects cyclic plans without starting any member", async () => {
     expect(f.claims).toHaveLength(0);
   } finally {f.close();}
 });
+
+it("does not retry an oversized plan as though it were missing", async()=>{
+  const f = await fixture(async () => ({summary:"Seven assignments",
+    delegations:Array.from({length:7},(_,i)=>({memberId:"Research",task:"Count "+i}))}));
+  try {
+    f.send("/分工 @Lead count");
+    await expect.poll(()=>f.state().state).toBe("failed");
+    expect(f.requests).toHaveLength(1);
+    expect(f.claims).toHaveLength(0);
+    expect(f.messages().at(-1)?.content).toContain("超过 6 项上限");
+  } finally { f.close(); }
+});
+
+it("clarifies an empty plan exactly once before any claim and accounts for both calls", async()=>{
+  const jobs = [{summary:"missing roster",delegations:[]},
+    {summary:"one task",delegations:[{memberId:"Research",task:"Count"}]},
+    {result:"43"}, {decision:"approve",summary:"43",revisions:[],
+      checks:[{task:1,status:"pass",version:1,evidence:"17 + 26 equals 43"}]}];
+  const f=await fixture(async n=>jobs[n-1]);
+  try {
+    f.send("/分工 @Lead count 17+26");
+    await expect.poll(()=>f.state().state).not.toBe("running");
+    expect(f.state()).toMatchObject({state:"awaiting_accept",teamCalls:{used:5}});
+    expect(f.claims).toHaveLength(1);
+    expect(f.requests[1]).toContain("上次没有可用的任务列表");
+    expect(f.requests[1]).toContain("count 17+26");
+    expect(f.messages().some(m=>String(m.content).includes("missing roster"))).toBe(true);
+  } finally { f.close(); }
+});
+
+it("preserves the final reason on repeated unavailability without dispatching a worker",async()=>{
+  const f=await fixture(async()=>({summary:"缺少照片",delegations:[]}));
+  try {
+    f.send("/分工 @Lead 完成图册");
+    await expect.poll(()=>f.state().state).toBe("failed");
+    expect(f.requests).toHaveLength(2);
+    expect(f.claims).toHaveLength(0);
+    expect(f.messages().at(-1)?.content).toContain("缺少照片");
+  } finally { f.close(); }
+});

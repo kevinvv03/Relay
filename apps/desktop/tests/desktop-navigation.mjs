@@ -48,11 +48,14 @@ try {
   assert.ok(await page.locator(".settings-nav").evaluate(nav => {
     const bounds = nav.getBoundingClientRect();
     const items = Array.from(nav.querySelectorAll("button"));
-    return items.length === 6 && items.every(el => {
+    return items.length === 7 && items.every(el => {
       const box = el.getBoundingClientRect();
       return box.left >= bounds.left && box.right <= bounds.right && box.bottom <= bounds.bottom && box.top >= bounds.top;
     });
   }));
+  await tab("任务与工作树").click();
+  await see("暂无独立工作树");
+  await noOverflow();
   await tab("个人资料").click();
   assert.equal(await height(), original);
   await page.locator(".settings-dialog input[type=file]").setInputFiles({
