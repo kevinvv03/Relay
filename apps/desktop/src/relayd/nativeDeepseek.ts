@@ -238,7 +238,7 @@ export async function runDeepseekTurn(opts: {
   onSpawn?: (proc: ChildProcess | undefined) => void;
   onDelta?: (text: string) => void;
   onInput?: InputRecorder;
-}): Promise<AgentRunResult> {
+}): Promise<AgentRunResult & {promptTimedOut?:true}> {
   if (opts.signal.aborted) {
     return Promise.resolve({ ok: false, reply: "", error: "任务已取消" });
   }
@@ -283,6 +283,8 @@ export async function runDeepseekTurn(opts: {
     if (!result.ok || !result.reply) return {
       ok: false, reply: "", error: opts.signal.aborted ? "任务已取消" : harnessGuidance(result.error),
       unconfirmed: opts.readOnly === false && result.unconfirmed,
+      ...(result.promptTimedOut && opts.readOnly && !safeSession && !opts.signal.aborted
+        ? {promptTimedOut:true} : {}),
     };
     return { ok:true, reply:result.reply, error:"", sessionId:result.sessionId };
   }

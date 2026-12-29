@@ -731,6 +731,7 @@ export function GroupChat({
                 <span className={`run-dot ${activeRun.state}`} />
                 <strong>{activeRun.state === "failed" ? "执行失败" : activeRun.takeover ? "人工接管" :
                   calls?.preflight ? "待连接 Antigravity" :
+                  calls?.retryTask ? "任务 " + calls.retryTask + " 超时" :
                   revision ? "待返修 · 任务 " + revision.join("、") :
                   review?.label ?? runStateLabels[activeRun.state]}</strong>
                 {review?.report && activeRun.state === "awaiting_accept" && <span>无代码变更</span>}
@@ -804,7 +805,9 @@ export function GroupChat({
                       onClick={() => void control("resume")}
                     >
                       <Play size={12} />
-                      {extension && calls ? extension > calls.limit ? "追加 " + (extension - calls.limit) + " 次并恢复" : "已达最高上限" : "恢复"}
+                      {extension && calls ? extension > calls.limit ? "追加 " + (extension - calls.limit) +
+                        (calls.retryTask ? " 次并重试" : " 次并恢复") : "已达最高上限" :
+                        calls?.retryTask ? "重试本步" : "恢复"}
                     </button>}
                     <button
                       type="button"

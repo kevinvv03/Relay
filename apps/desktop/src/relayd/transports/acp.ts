@@ -44,6 +44,8 @@ export interface AcpSessionOptions {
 
 export interface AcpSessionResult {
   unconfirmed?: boolean;
+  /** A local deadline expired during session/prompt, independent of host error text. */
+  promptTimedOut?: true;
   ok: boolean;
   reply: string;
   error: string;
@@ -562,6 +564,7 @@ export async function runAcpSession(
       reply: accumulated.trim(),
       error: reason,
       unconfirmed: prompting,
+      ...(prompting && timedOutReason && !opts.signal.aborted ? {promptTimedOut:true} : {}),
       sessionId: activeSessionId,
       capabilities,
       agentInfo,

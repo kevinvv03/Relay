@@ -29,6 +29,8 @@ export interface TeamCalls {
   inFlight: {stepId:string; messageId:string; readOnly:boolean}[];
   workspaceDigest?: string;
   preflight?: true;
+  /** A fresh, text-only handoff timed out after dispatch. Requires an explicit retry. */
+  timedOut?: {task:number; memberId:string; messageId:string; inputDigest:string};
 }
 
 export function teamCallLimit(value: unknown): number {

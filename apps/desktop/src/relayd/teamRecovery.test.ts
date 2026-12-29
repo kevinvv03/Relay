@@ -7,6 +7,7 @@ import { closeDatabase, openDatabase, type Data } from "./db.js";
 import { createGroup } from "./groups.js";
 import * as codex from "./nativeCodex.js";
 import * as ag from "./nativeAntigravity.js";
+import * as deepseek from "./nativeDeepseek.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -22,7 +23,7 @@ const job = {memberId:"Writer",task:"撰写通知"};
 const plan = {summary:"先撰写通知",delegations:[job]};
 const approval = {decision:"approve",summary:"通知内容已包含活动时间和地址",revisions:[],
   checks:[{task:1,version:1,status:"pass",evidence:"活动日程和地点齐全"}]};
-function fixture(options: {hold?:string; write?:boolean; parallel?:boolean; limit?:number; antigravity?:boolean} = {}) {
+function fixture(options: {hold?:string; write?:boolean; parallel?:boolean; limit?:number; antigravity?:boolean; harness?:boolean} = {}) {
   const dir = mkdtempSync(join(tmpdir(),"relay-team-recovery-"));
   dirs.push(dir);
   const workspace = join(dir,"project");
@@ -31,9 +32,11 @@ function fixture(options: {hold?:string; write?:boolean; parallel?:boolean; limi
   ensureChatTables(db);
   db.prepare("INSERT INTO agent_connections (id,name,kind,endpoint,model,status,detail,checked_at,created_at) VALUES ('c','API','codex_desktop','fixture','','available','','','')").run();
   if (options.antigravity) db.prepare("INSERT INTO agent_connections (id,name,kind,endpoint,model,status,detail,checked_at,created_at) VALUES ('ag','AG','antigravity_desktop','fixture','','available','','','')").run();
+  if (options.harness) db.prepare("INSERT INTO agent_connections (id,name,kind,endpoint,model,status,detail,checked_at,created_at) VALUES ('ds','Harness','deepseek_desktop','fixture','','available','','','')").run();
   const group = createGroup(dir,{name:"Test",workspacePath:options.write ? workspace : "",
     members:["Lead","Writer","Editor"].map(displayName=>({displayName,
-      agentId:options.antigravity && displayName==="Editor" ? "ag" : "c",role:displayName==="Writer" ? "developer":"general",
+      agentId:displayName==="Editor" ? options.antigravity ? "ag" : options.harness ? "ds" : "c" : "c",
+      role:displayName==="Writer" ? "developer":"general",
       ...(options.limit && displayName==="Writer" ? {promptMode:"inherit_append",promptText:"个人内部细节。交付限 "+options.limit+" 字。"} : {})}))});
   const call = (method:string,params:Data={}) => chatDispatch(dir,"chat."+method,{groupId:group.id,...params});
   const send = (params:Data={}) => call("send",{mode:"team",content:"/分工 @Lead 整理活动通知",...params}).run as Data;
@@ -227,9 +230,8 @@ it.each(["resolve","repeat","block","change"] as const)("isolates summary disagr
   }
 });
 
-function interruptedClaim(fault:"preflight"|"unknown"|"sent"|"recorded"="preflight") {
-  const f=fixture({write:true,antigravity:true});
-  const scope=vi.spyOn(ag,"checkAntigravityScope").mockResolvedValue({ready:true,detail:"ready"});
+function withDelivery(harness=false) {
+  const f=fixture({write:true,antigravity:!harness,harness});
   f.host.mockImplementation(async ({prompt,readOnly})=>{
     if (!readOnly) writeFileSync(f.file,"活动通知");
     const response = prompt.includes("【团队规划】") ?
@@ -239,6 +241,12 @@ function interruptedClaim(fault:"preflight"|"unknown"|"sent"|"recorded"="preflig
       {...approval,checks:[...approval.checks,{task:2,version:1,status:"pass",evidence:"周一上午与日程一致"}]};
     return {ok:true,reply:JSON.stringify(response),error:"",threadId:""};
   });
+  return f;
+}
+
+function interruptedClaim(fault:"preflight"|"unknown"|"sent"|"recorded"="preflight") {
+  const f=withDelivery();
+  const scope=vi.spyOn(ag,"checkAntigravityScope").mockResolvedValue({ready:true,detail:"ready"});
   let attempt=0;
   const host=vi.spyOn(ag,"runAntigravityDesktopTurn").mockImplementation(async opts=>{
     if (++attempt===1) {
@@ -257,6 +265,101 @@ function interruptedClaim(fault:"preflight"|"unknown"|"sent"|"recorded"="preflig
   };
   return {...f,start,reviewer:host,scope};
 }
+
+async function interruptedReview(fault:"timeout"|"missing"|"text"|"claim"="timeout", limit=5) {
+  const f=withDelivery(true);
+  let interrupted=false;
+  const reviewer=vi.spyOn(deepseek,"runDeepseekTurn").mockImplementation(async opts=>{
+    const claim=opts.prompt.includes("【任务认领】");
+    if (fault!=="missing") opts.onInput?.({resumed:false,messages:[{role:"user",content:opts.prompt}]});
+    if (!interrupted && (!claim || fault==="claim")) {
+      interrupted=true;
+      return {ok:false,reply:"",error:"DeepSeek Harness 响应超时，请稍后重试",
+        ...(fault==="text" ? {} : {promptTimedOut:true as const})};
+    }
+    return {ok:true,reply:JSON.stringify(claim ?
+      {claimed:true,reason:"可核查日期"} : {result:"已核实日期为周一上午"}),error:""};
+  });
+  const {id:runId}=f.send({content:"/分工 @Lead 创建 notice.md 并复核日期",teamCallLimit:limit,_desktop:true});
+  await expect.poll(()=>f.state().state).not.toBe("running");
+  return {...f,runId,reviewer};
+}
+
+it("retries only a timed-out text handoff after desktop confirmation, preserving the draft and spent calls",async()=>{
+  const f=await interruptedReview();
+  const {runId}=f;
+  expect(f.state(),String(f.messages().at(-1)?.content)).toMatchObject({state:"paused",desktopResume:true,
+    teamCalls:{retryTask:2,used:5,limit:5,exhausted:true}});
+  expect(f.point().teamCalls.inFlight).toEqual([]);
+  expect(f.point().team.drafts[1].version).toBe(1);
+  expect(f.messages().at(-2)).toMatchObject({status:"cancelled",content:expect.stringContaining("超时")});
+  expect(f.messages().at(-1)?.content).toContain("@Editor");
+  expect(f.messages().at(-1)?.content).not.toContain("未收到");
+  expect(f.reviewer).toHaveBeenCalledTimes(2);
+  closeDatabase(f.dir);
+  recoverStaleRuns(f.dir);
+  expect(f.state()).toMatchObject({state:"paused",teamCalls:{retryTask:2,used:5}});
+  expect(()=>f.call("resume",{runId,_remoteWrite:true,epoch:f.state().controlEpoch})).toThrow("桌面");
+  expect(()=>f.call("resume",{runId})).toThrow("桌面");
+  expect(()=>f.call("resume",{runId,_desktop:true})).toThrow("耗尽");
+  f.call("resume",{runId,_desktop:true,teamCallLimit:7});
+  await expect.poll(()=>f.state().state).not.toBe("running");
+  expect(f.state()).toMatchObject({state:"awaiting_accept",teamCalls:{used:7,limit:7}});
+  expect((f.state().teamCalls as Data).retryTask).toBeUndefined();
+  const [,first,retry]=f.reviewer.mock.calls.map(([opts])=>opts);
+  expect(f.reviewer).toHaveBeenCalledTimes(3);
+  expect(first.prompt).toContain("活动通知");
+  expect(retry.prompt).toBe(first.prompt);
+  expect(retry.workspacePath).not.toBe(first.workspacePath);
+  expect(retry.sessionId).toBeUndefined();
+  expect(retry.readOnly).toBe(true);
+  expect(f.host.mock.calls.filter(([o])=>!o.readOnly)).toHaveLength(1);
+  f.call("accept",{runId});
+  expect(f.state().state).toBe("accepted");
+});
+
+it("spends remaining calls on one retry and a leader review even if resume is clicked twice",async()=>{
+  const f=await interruptedReview("timeout",12);
+  expect(f.state()).toMatchObject({state:"paused",teamCalls:{retryTask:2,used:5,limit:12,exhausted:false}});
+  const action={runId:f.runId,_desktop:true};
+  f.call("resume",action);
+  expect(()=>f.call("resume",action)).toThrow("不可恢复");
+  await expect.poll(()=>f.state().state).not.toBe("running");
+  expect(f.state()).toMatchObject({state:"awaiting_accept",teamCalls:{used:7,limit:12}});
+  expect(f.reviewer).toHaveBeenCalledTimes(3);
+  expect(f.host.mock.calls.filter(([o])=>!o.readOnly)).toHaveLength(1);
+  expect(f.messages().filter(m=>String(m.content).startsWith("正在新会话重试任务 2"))).toHaveLength(1);
+});
+
+it.each(["file","input","payload"])("blocks a timed-out handoff after a change to the %s",async change=>{
+  const f=await interruptedReview();
+  expect(f.state().state).toBe("paused");
+  const messageId=String(f.messages().at(-2)?.id);
+  if (change==="file") writeFileSync(f.file,"updated outside the run");
+  else if (change==="input") f.db.prepare("DELETE FROM agent_inputs WHERE message_id=?").run(messageId);
+  else f.db.prepare("UPDATE agent_inputs SET payload=json_set(payload,'$.messages[0].content','other') WHERE message_id=?")
+    .run(messageId);
+  expect(()=>f.call("resume",{runId:f.runId,_desktop:true,teamCallLimit:7})).toThrow(/变化|记录/);
+  expect(f.state()).toMatchObject({state:"paused",teamCalls:{used:5,limit:5}});
+  expect(f.reviewer).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the interrupted review stopped when the user declines to retry",async()=>{
+  const f=await interruptedReview();
+  expect(f.state().state).toBe("paused");
+  f.call("stop",{runId:f.runId,_desktop:true});
+  expect(f.state().state).toBe("stopped");
+  expect(f.reviewer).toHaveBeenCalledTimes(2);
+  expect(readFileSync(f.file,"utf8")).toBe("活动通知");
+});
+
+it("does not infer a retry from a missing input, error text or an interrupted claim",async()=>{
+  for (const fault of ["missing","text","claim"] as const) {
+    const f=await interruptedReview(fault);
+    expect(f.state().state).toBe("failed");
+    expect((f.state().teamCalls as Data).retryTask).toBeUndefined();
+  }
+});
 
 it("keeps earlier file work on a pre-delivery pause and resumes just the pending claim",async()=>{
   const f=interruptedClaim();

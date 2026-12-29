@@ -1,11 +1,35 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { readAgentInput } from "../agentInput.js";
 import { MAX_TEAM_CALLS, type TeamCalls } from "./teamCalls.js";
+import { readyTeamTasks } from "./teamDependencies.js";
 import type { TeamWork } from "./teamWork.js";
 
 export function teamWorkspaceDigest(snapshot: Map<string,string> | null) {
   if (!snapshot) return undefined;
   return createHash("sha256").update(JSON.stringify([...snapshot.entries()].sort())).digest("hex");
+}
+
+type Handoff = NonNullable<TeamCalls["timedOut"]>;
+
+// Only the original, still-pending dependency consumer may be requested again.
+// Check the dispatch receipt independently of the stored assignment.
+export function timedOutHandoff(
+  db: DatabaseSync, dataDir: string, groupId: string, runId: string, state: TeamWork,
+  attempt: Omit<Handoff, "inputDigest">, status: "running" | "cancelled",
+): Handoff {
+  const {task, memberId, messageId} = attempt;
+  const next = readyTeamTasks(state)[0];
+  const job = state.plan?.delegations[task - 1];
+  const {input} = readAgentInput(dataDir, {kind:"group", ownerId:groupId, messageId});
+  if (next?.task !== task || next.phase !== "work" || next.shorten || !job?.dependsOn?.length ||
+      job.memberId !== memberId || job.files.length || job.tools.length ||
+      input?.agentKind !== "deepseek_desktop" || input.resumed || !input.messages.length ||
+      !db.prepare("SELECT 1 FROM group_messages WHERE id=? AND run_id=? AND member_id=? AND status=?")
+        .get(messageId, runId, memberId, status)) {
+    throw Error("团队交接记录不完整，请先核对");
+  }
+  return {task, memberId, messageId, inputDigest:createHash("sha256").update(JSON.stringify(input)).digest("hex")};
 }
 
 // A checkpoint alone cannot prove the host never started a write. Match the
