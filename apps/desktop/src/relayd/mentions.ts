@@ -147,9 +147,24 @@ function hasEditInstruction(text: string) {
   });
 }
 
+// Only strip complete format constraints. Leave unknown restrictions in
+// place so a broader write ban can still narrow the entire request.
+const zhFormat = "(?:存储|恢复|归档|快照|文件|数据|输入|输出|传输|序列化)";
+const zhFormatConstraint = new RegExp(
+  `(?:不要|禁止|不得|请勿|不能)(?:修改|改动|更改|改变|改)(?:现有|原有)?${zhFormat}(?:[或和与]${zhFormat})?格式` +
+  "(?=\\s*(?:[,，。.!！；;、\\n]|$))", "gu",
+);
+const enFormat = "(?:storage|restore|recovery|archive|snapshot|file|data|input|output|wire|serialization)";
+const enFormatConstraint = new RegExp(
+  `\\bdo not (?:modify|change) (?:the )?(?:existing )?${enFormat}(?: (?:or|and) ${enFormat})? formats?` +
+  "(?=\\s*(?:[,.!;\\n]|$))", "giu",
+);
+
 export function asksReadOnly(body:string,repair=false) {
   let intent = authoredText(body);
   const scoped = intent
+    .replace(zhFormatConstraint, " ")
+    .replace(enFormatConstraint, " ")
     .replace(/(?:不要|禁止|不得|请勿)(?:修改|改动|更改)(?:其[他它]|无关)(?:文件|模块|代码|目录)(?=\s*(?:[,，。.!！；;、\n]|$))/gu," ")
     .replace(/\bdo not (?:edit|modify|change) (?:other|unrelated) files(?=\s*(?:[,.!;\n]|$))/giu," ");
   if (scoped !== intent) {
