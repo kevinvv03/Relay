@@ -416,6 +416,9 @@ it("returns the selected tasks and dependent work, preserving unrelated outputs 
     expect(f.state().version).not.toBe(version);
     expect(f.state().round).toBe(2);
     expect(f.claims).toHaveLength(5);
+    const notices = f.messages().filter(m=>m.senderKind==="system").map(m=>String(m.content));
+    expect(notices.filter(s=>s.includes("已退回任务"))).toEqual([expect.stringContaining(cmd.detail)]);
+    expect(notices.some(s=>s.includes("从暂停状态恢复"))).toBe(false);
     expect(f.requests.at(-1)).toContain("日程为周二");
     expect(f.requests.at(-1)).not.toContain("日程为周一");
     expect(f.requests.at(-1)).toContain("费用10元");
@@ -438,8 +441,10 @@ it("pauses for more calls when returning at the budget, then supports ending the
     f.call("reviewControl",{runId,version,epoch,action:"teamReturn",tasks:[1],detail:"请增加日期"});
     expect(f.state()).toMatchObject({state:"paused",teamCalls:{used:4,limit:4,exhausted:true}});
     expect(f.claims).toHaveLength(1);
-    f.call("resume",{runId,teamCallLimit:7});
+    f.call("resume",{runId,teamCallLimit:7,action:"teamReturn"});
     await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+    const notices = f.messages().filter(m=>String(m.content).includes("从暂停状态恢复"));
+    expect(notices.map(m=>m.content)).toEqual([expect.stringContaining("上限调整至 7 次")]);
     expect(f.state().version).not.toBe(version);
     f.call("stop",{runId});
     expect(f.state().state).toBe("stopped");

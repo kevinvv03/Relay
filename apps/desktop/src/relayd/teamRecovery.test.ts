@@ -399,6 +399,8 @@ it.each([10,48])("pauses a blocked review at its round limit without granting ex
   }
   await expect.poll(()=>f.state().state).toBe("awaiting_accept");
   expect(f.state()).toMatchObject({round:4,maxRounds:4,teamCalls:{used:13}});
+  const resumes = f.messages().filter(m=>String(m.content).includes("从暂停状态恢复"));
+  expect(resumes).toHaveLength(teamCallLimit === 10 ? 1 : 0);
   expect(f.host).toHaveBeenCalledTimes(13);
   expect(f.host.mock.calls[11][0].prompt).toContain("请核对截止日期 3");
   expect(f.host.mock.calls[11][0].prompt).toContain("补充期限为周五");

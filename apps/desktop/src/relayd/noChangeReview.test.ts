@@ -370,6 +370,8 @@ it.each([true,false])("recovers only review after a terminal clipped result (dif
   expect(t.turn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({readOnly:true,ephemeral:true}));
   expect(t.turn.mock.calls[0][0].prompt).toContain(patch?"+limit=21":"用户从原应用补交");
   expect(t.messages()).toContainEqual(expect.objectContaining({status:"failed",content:partial}));
+  expect(t.messages().filter(m=>String(m.content).includes("仅重试独立审查"))).toHaveLength(1);
+  expect(t.messages().some(m=>String(m.content).includes("从暂停状态恢复"))).toBe(false);
   if (!patch) t.call("accept",{runId,version:reviewed.version});
 });
 
