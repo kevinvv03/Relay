@@ -34,7 +34,7 @@ Checking for an existing file before export still lets two windows write to the 
 
 Give your editor the **Leader** role. In **团队协作**, try `/分工 Write a lending notice for the community bookshelf. Two books per person, due in seven days. Check it before delivery.` The editor chooses a writer based on their role and permissions. Lin declines due to a scheduling conflict. The editor reassigns the same task to Yu, who accepts and drafts the notice. If Yu misses the deadline in the text, the editor sends the draft back to Yu for correction. Once the editor approves, you can accept the result in chat.
 
-For slides, choose **制作 PPT** or send `/PPT @主编 Make a three-slide reading club invitation, including a cover. Registration closes March 10. Limit attendance to 20.` The lead assigns two pages. When the signup page misses the deadline, only its author gets a revision request. The lead can request up to two rounds of changes. Once approved, preview and save the editable PPTX from the desktop chat or group files.
+For slides, choose **制作 PPT** or send `/PPT @主编 Make a three-slide reading club invitation, including a cover. Registration closes March 10. Limit attendance to 20.` The lead assigns two pages. When the signup page misses the deadline, only its author gets a revision request. After two automatic revisions, any remaining issues pause the team until you decide whether to authorize another round. Once approved, preview and save the editable PPTX from the desktop chat or group files.
 
 ![The lead assigns two pages and sends only the signup page back for corrections](.github/assets/team-presentation.png)
 
@@ -69,6 +69,8 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 | Discuss or deliver | 团队协作 · Team | Use `/讨论` for independent replies or `/会商` for a second round and a synthesis. Use `/分工` to assign work. Mention the lead first to select one. |
 | Check local changes | 仅审查 · Review | Name a reviewer and confirm the excerpts to share. Follow-ups on the same selection retain outstanding findings until resolved or withdrawn with evidence. A change of scope flags items left unreviewed. |
 | Fix and verify | Repair and review | A developer works in an isolated worktree. Both parties check blockers and agree on a plan before rework. Each review gets a fresh read-only session. Mentioning only a reviewer starts a read-only inquiry. |
+
+In Chat and Repair and review, `@Dev Please fix the snapshot bug in Sandbox.java. Do not modify other files.` retains the developer’s existing permissions. `@Dev Analyze the cause. Do not modify other files.` starts a read-only inquiry. Check the preview before sending. The file restriction travels with your message. The role, project and connection determine actual access.
 
 <p align="center">
   <img width="49%" src=".github/assets/workspace.png" alt="Home screen with group and direct chat actions">

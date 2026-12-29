@@ -137,16 +137,31 @@ export function reviewer(member:Recipient) {
   return ["code_reviewer","reviewer","design_reviewer"].includes(String(member.role)) || Boolean(member.structuredVerdict);
 }
 
+// An exclusion narrows an independent edit request. Its own verb and words
+// in quoted material must never turn an inquiry into a repair.
+function hasEditInstruction(text: string) {
+  return text.split(/[\n,，。！!；;：:、]/u).some(part => {
+    const clause = part.trim().replace(/^(?:@\S+\s+)+/u, "");
+    return /^(?:请|麻烦)?(?:帮我)?(?:先|直接|实际)?(?:(?:只|仅)?(?:修复|修正|返修|改成|修改|改动)|(?:只|仅)改(?!动))(?!建议|方案|思路|计划|方法|原因)/u.test(clause)
+      || /^(?:please\s+)?(?:only\s+)?(?:fix|repair|patch|edit|modify|change)\b(?!\s+(?:plan|proposal|ideas?|options?)\b)/iu.test(clause);
+  });
+}
+
 export function asksReadOnly(body:string,repair=false) {
-  // In a repair request a reviewer, a specific stage or unrelated files
-  // can be read-only. Keep every unqualified restriction in force.
   let intent = authoredText(body);
+  const scoped = intent
+    .replace(/(?:不要|禁止|不得|请勿)(?:修改|改动|更改)(?:其[他它]|无关)(?:文件|模块|代码|目录)(?=\s*(?:[,，。.!！；;、\n]|$))/gu," ")
+    .replace(/\bdo not (?:edit|modify|change) (?:other|unrelated) files(?=\s*(?:[,.!;\n]|$))/giu," ");
+  if (scoped !== intent) {
+    if (!hasEditInstruction(scoped)) return true;
+    intent = scoped;
+  }
+  // Only the repair pipeline has separate read-only review stages.
   if (repair && /修正|修复|返修|修改|改成|\b(?:fix|repair|patch)\b/iu.test(intent)) {
     intent = intent
       .replace(/(?:审查者|评审者|审查员|评审员|复核者)(?:保持|以)?只读/gu," ")
       .replace(/(?:(?:双方|两人|开发者和审查者)(?:共同|先)?只读(?:核验|复核|核对)(?:方案|阻塞项|修改计划)|(?:阻塞核验|复核|审查|复审)(?:时|阶段)(?:保持|仅)?只读)/gu," ")
-      .replace(/(?:不要|禁止|不得|请勿)(?:修改|改动|更改)(?:其[他它]|无关)(?:文件|模块|代码|目录)/gu," ")
-      .replace(/\b(?:read[- ]only (?:reviewer|verification phase)|do not (?:edit|modify|change) (?:other|unrelated) files)\b/giu," ");
+      .replace(/\bread[- ]only (?:reviewer|verification phase)\b/giu," ");
   }
   return /只读|(?:只|仅)(?:需|做|进行)?(?:调查|排查|分析|确认|定位|检查|解释|讨论|审查)|(?:不要|先别|禁止|不允许|不得|无需|不能|勿)(?:直接|进行|做|任何|对项目)?(?:修改|改动|更改|写入|修复|改|动代码)|\b(?:read[- ]only|do not (?:edit|modify|change|write|fix)|investigate only)\b/iu.test(intent);
 }
