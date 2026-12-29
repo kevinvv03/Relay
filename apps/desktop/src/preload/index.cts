@@ -101,6 +101,8 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "direct.state", { threadId }),
   directSend: (params: unknown) =>
     ipcRenderer.invoke("relay", "direct.send", params),
+  selectDirectReply: (threadId:string,selectedId:string,messageId:string) =>
+    ipcRenderer.invoke("relay","direct.selectReply",{threadId,selectedId,messageId}),
   directRegenerate: (threadId: string) =>
     ipcRenderer.invoke("relay", "direct.regenerate", { threadId }),
   directStop: (threadId: string) =>

@@ -51,7 +51,7 @@ export function teamDelivery<T extends {id?: unknown; displayName?: unknown; rol
   const discussion = explicit || (invited.length > 1 && /^(?:请)?(?:一起)?讨论/u.test(question)) || (collective.test(question) && opinions.test(question)) || english.test(question);
   if (!discussion) {
     const request = text.replace(/^\/分工(?:\s+|$)/u, "");
-    const firstMention = request.search(/(?<![^\s、，。,.!！?？:：;；])@/);
+    const firstMention = request.search(/(?<![^\s\u3400-\u9fff、，。,.!！?？:：;；])@(?![^\s、，。,.!！?？:：;；]+\/)/);
     if (firstMention !== -1) {
       const rest = request.slice(firstMention);
       const name = "@" + String(invited[0]?.displayName);
@@ -74,7 +74,7 @@ export function teamDelivery<T extends {id?: unknown; displayName?: unknown; rol
 export function unknownMention(content: string, members: {displayName?: unknown}[]) {
   const names = members.map(m => String(m.displayName ?? "")).filter(Boolean);
   const text = authoredText(content);
-  for (const hit of text.matchAll(/(?<![^\s、，。,.!！?？:：;；])@([^\s、，。,.!！?？:：;；]+)/gu)) {
+  for (const hit of text.matchAll(/(?<![^\s\u3400-\u9fff、，。,.!！?？:：;；])@([^\s、，。,.!！?？:：;；]+)/gu)) {
     const rest = text.slice(hit.index + 1);
     if (!hit[1].includes("/") && !names.some(name =>
       rest.startsWith(name) && /^(?:[\s、，。,.!！?？:：;；]|$)/u.test(rest.slice(name.length))))
@@ -95,7 +95,7 @@ export function parseMentions<T extends {id?: unknown; displayName?: unknown}>(c
   for (const member of ordered) {
     const name = String(member.displayName ?? "");
     if (!name) continue;
-    const re = new RegExp(`(?<![^\\s、，。,.!！?？:：;；])@${escapeRegExp(name)}(?=\\s|$|[、，。,.!！?？:：;；])`, "g");
+    const re = new RegExp(`(?<![^\\s\\u3400-\\u9fff、，。,.!！?？:：;；])@${escapeRegExp(name)}(?=\\s|$|[、，。,.!！?？:：;；])`, "g");
     for (const m of content.matchAll(re)) {
       const start = m.index ?? 0;
       const end = start + m[0].length;
@@ -129,4 +129,37 @@ export function presentationRequest<T extends {id?: unknown; displayName?: unkno
   if (!topic.replace(/^[\s、，。,.!！?？:：;；]+/u, ""))
     return { error: "请填写演示主题与要求" };
   return { leader };
+}
+
+type Recipient = {displayName?:unknown; role?:unknown; structuredVerdict?:unknown};
+
+export function reviewer(member:Recipient) {
+  return ["code_reviewer","reviewer","design_reviewer"].includes(String(member.role)) || Boolean(member.structuredVerdict);
+}
+
+export function asksReadOnly(body:string) {
+  return /只读|(?:只|仅)(?:需|做|进行)?(?:调查|排查|分析|确认|定位|检查|解释|讨论|审查)|(?:不要|先别|禁止|不允许|不得|无需|不能|勿)(?:直接|进行|做|任何|对项目)?(?:修改|改动|更改|写入|修复|改|动代码)|\b(?:read[- ]only|do not (?:edit|modify|change|write|fix)|investigate only)\b/iu.test(authoredText(body));
+}
+
+// Same recipient calculation for the send preview and the persisted execution.
+// A reviewer-only request never authorizes adding a writer.
+export function reviewPlan<T extends Recipient>(mode:string, members:T[], invited:T[], body:string) {
+  const repair = mode === "repair_review";
+  const dev = (m:T) => m.role === "developer";
+  const writers = invited.filter(dev);
+  const reviewers = invited.filter(reviewer);
+  const invalid = invited.some(m => !reviewer(m) && !(repair && dev(m)));
+  if (invalid) return {error:repair ? "修复与复审请点名开发者或独立审查者" : "仅审查请点名独立审查者", targets:[]};
+  if (repair && ((reviewers.length && !writers.length) || asksReadOnly(body))) {
+    const targets = invited.length ? invited : members.filter(dev).slice(0,1);
+    return targets.length ? {targets, inquiry:true} : {targets:[],error:"请先 @ 要调查的成员"};
+  }
+  if (writers.length > 1 || reviewers.length > 1)
+    return {error:"本轮限一位开发者和一位审查者，多人讨论请使用会商",targets:[]};
+  const check = reviewers[0] ?? (repair ? members.find(m => m.role === "code_reviewer" || m.role === "reviewer") : undefined) ??
+    members.find(reviewer);
+  if (!check) return {error:"请先配置独立审查者",targets:[]};
+  if (!repair) return {targets:[check]};
+  const writer = writers[0] ?? members.find(dev);
+  return writer ? {targets:[writer, check]} : {error:"请配置有写入权限的开发者和独立审查者", targets:[]};
 }

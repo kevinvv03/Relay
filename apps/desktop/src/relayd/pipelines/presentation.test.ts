@@ -7,10 +7,10 @@ const writer = {id: "2", displayName: "Writer", role: "general"};
 const team = [writer, lead];
 const plan = { summary: "Plan", delegations: [{memberId: writer.id, task: "Opening"}] };
 const draft = {claimed: true, pages: [{title: "Title", points: ["One"]}]};
-const checks = [{task:1, evidence:"Opening verified"}];
+const checks = [{task:1,version:1,status:"pass",evidence:"Opening verified"}];
 const approve = {checks, decision: "approve", summary: "OK", title: "Approved", revisions: []};
 const note = {task: 1, feedback: "Revise"};
-const revise = {checks, decision: "revise", summary: "Fix", revisions: [note]};
+const revise = {checks:[{...checks[0],status:"revise",evidence:"Opening needs sources"}], decision: "revise", summary: "Fix", revisions: [note]};
 const initial = () => startTeam(true);
 const claim = {claimed:true, reason:"I can draft slides"};
 const apply = (s: TeamWork, response: unknown) =>
@@ -75,8 +75,9 @@ describe("presentation routing", () => {
       expect(nextTurn(state, "brief", lead, [writer]).kind).toBe("team_delegate");
       apply(state, {pages:draft.pages});
       expect(nextTurn(state, "brief", lead, [writer]).memberId).toBe(lead.id);
-      if (i < 3) apply(state, revise);
-      else expect(() => apply(state, revise)).toThrow("上限");
+      const review = {...revise,checks:[{...revise.checks[0],version:i}]};
+      if (i < 3) apply(state, review);
+      else expect(() => apply(state, review)).toThrow("上限");
     }
     expect(state.approved).toBeUndefined();
   });

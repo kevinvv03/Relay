@@ -217,7 +217,7 @@ it("does not duplicate native history, and never loans a bound private thread to
 it.each([false,true])("reuses only an explicitly selected, accepted original and preserves full text and slides (slides=%s)", async slides=>{
   const f = await fixture();
   const summary = "长正文".repeat(800) + "尾部 @Design /会商";
-  const verdict = {decision:"approve",summary,title:"结论",checks:[{task:1,evidence:"依据"}],revisions:[]};
+  const verdict = {decision:"approve",summary,title:"结论",checks:[{task:1,version:1,status:"pass",evidence:"依据"}],revisions:[]};
   const delivery = [
     {summary:"计划",delegations:[{memberId:"Research",task:"一份报告"}]},
     {claimed:true,reason:"有依据"},
@@ -251,7 +251,10 @@ it.each([false,true])("reuses only an explicitly selected, accepted original and
   await f.send((slides ? "/PPT" : "/分工")+" @Lead 更新内容",{mode:"team",deliveryId},"awaiting_accept");
   expect(f.calls.slice(-4).every(call=>call.prompt?.includes(summary))).toBe(true);
   expect(JSON.stringify(f.state().steps)).not.toContain("尾部 @Design");
-  updateGroup(f.dir,{...f.a,name:"Changed"});
+  const renamed = updateGroup(f.dir,{...f.a,name:"Changed"});
+  expect(f.memory().deliveries).toMatchObject([{id:deliveryId,leader:"Lead"}]);
+  const members = renamed.members as Data[];
+  updateGroup(f.dir,{...renamed,members:[{...members[0],promptMode:"override",promptText:"new duties"},...members.slice(1)]});
   expect(f.memory().deliveries).toEqual([]);
   expect(()=>f.call("send",args)).toThrow("已验收");
 });
@@ -524,7 +527,7 @@ it("passes pinned constraints through planning, claim, work and acceptance witho
     {summary:"计划",delegations:[{memberId:"Research",task:"一份报告"}]},
     {claimed:true,reason:"有依据"},
     {result:"工作成果"},
-    {decision:"approve",summary:"验收结果",title:"结论",checks:[{task:1,evidence:"依据"}],revisions:[]},
+    {decision:"approve",summary:"验收结果",title:"结论",checks:[{task:1,version:1,status:"pass",evidence:"依据"}],revisions:[]},
   );
   await f.send("/分工 @Lead 研究",{mode:"team"},"awaiting_accept");
   expect(f.calls).toHaveLength(4);
@@ -626,4 +629,16 @@ it("detaches only the affected group's persistent recipients when a constraint i
   await f.send("@Lead after");
   expect(native.mock.calls.at(-1)?.[0]).toMatchObject({prompt:"@Lead after",sessionId:"",ephemeral:false});
   expect(f.messages()).toHaveLength(5);
+});
+
+it("keeps constraints across cosmetic saves but rotates scope on a real role change",async()=>{
+  const f = await fixture();
+  const {scope} = f.memory();
+  f.memory({action:"add",scope,text:"keep original",constraint:true});
+  const result = updateGroup(f.dir,{...f.a,name:"Renamed",description:"updated"});
+  const unchanged = updateGroup(f.dir,result);
+  expect(f.memory()).toMatchObject({scope,decisions:[{text:"keep original"}]});
+  const members = unchanged.members as Data[];
+  updateGroup(f.dir,{...unchanged,members:[{...members[0],role:"architect"},...members.slice(1)]});
+  expect(f.memory().decisions).toEqual([]);
 });

@@ -25,7 +25,7 @@ beforeEach(() => {
       VALUES ('reply','one','agent','','running','1',''), ('old','one','agent','','succeeded','1',''),
              ('user','one','user','','sent','1',''), ('system','one','system','','sent','1','');
     INSERT INTO direct_messages (id, thread_id, role, content, created_at, updated_at)
-      VALUES ('reply','one','assistant','','1',''), ('user','one','user','','0','');
+      VALUES ('user','one','user','','0',''), ('reply','one','assistant','','1','');
   `);
 });
 
@@ -97,16 +97,16 @@ it("stores only the allowed fields, masking credentials and inline images before
   expect(raw.messages[0].content).toBe(content);
 });
 
-it("discards the old input on regenerate and clear, even if a previous call reports late", () => {
+it("keeps the old input separate during regeneration and clears all versions together", () => {
   const late = record("direct");
   late(prompt("previous"));
   // The fixture has no Agent binding. Regeneration only exercises the local lifecycle.
   const next = regenerateDirectMessage(dir, {threadId:direct.ownerId});
   late(prompt("late"));
-  expect(count()).toBe(0);
+  expect(count()).toBe(1);
   expect(readAgentInput(dir, {...direct, messageId:next.messageId}).input).toBeNull();
   record("direct", String(next.messageId))(prompt("replacement"));
-  expect(count()).toBe(1);
+  expect(count()).toBe(2);
   clearDirectThread(dir, {id:direct.ownerId});
   expect(count()).toBe(0);
 });

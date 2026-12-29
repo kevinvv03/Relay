@@ -403,7 +403,7 @@ it("batches independent claims and resumes with the accepted work", async () => 
       delegations: ["A","B"].map(task => ({memberId:"m2",task})),
     }) : JSON.stringify(call <= 3 ? {claimed:true,reason:"I can do this"} : call === 6 ? {
       decision:"approve", summary:"Reviewed", revisions:[],
-      checks:[{task:1, evidence:"A checked"},{task:2, evidence:"B checked"}],
+      checks:[{task:1,version:1,status:"pass",evidence:"A checked"},{task:2,version:1,status:"pass",evidence:"B checked"}],
     } : {claimed:true, result:"ok"});
     setTimeout(() => {
       pending--;

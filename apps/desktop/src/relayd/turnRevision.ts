@@ -7,9 +7,11 @@ import { nowIso, validText, withDb, type Data } from "./db.js";
 // hides replies and replaces the user bubble with a link to the original turn.
 export const visibleGroup = `NOT EXISTS (SELECT 1 FROM turn_revisions t
   WHERE t.kind='group' AND t.message_id=group_messages.id AND t.user_id<>t.message_id)`;
-export const visibleDirect = `NOT EXISTS (SELECT 1 FROM turn_revisions t
+export const selectedDirect = `NOT EXISTS (SELECT 1 FROM direct_alternates a
+  WHERE a.message_id=direct_messages.id)`;
+export const visibleDirect = `${selectedDirect} AND NOT EXISTS (SELECT 1 FROM turn_revisions t
   WHERE t.kind='direct' AND t.message_id=direct_messages.id AND t.user_id<>t.message_id)`;
-export const activeDirect = `NOT EXISTS (SELECT 1 FROM turn_revisions t
+export const activeDirect = `${selectedDirect} AND NOT EXISTS (SELECT 1 FROM turn_revisions t
   WHERE t.kind='direct' AND t.message_id=direct_messages.id)`;
 
 export function marker(action:string) {
@@ -25,8 +27,8 @@ function latest(db:DatabaseSync, {kind,id}:Owner) {
     ORDER BY rowid DESC LIMIT 1`).get(id);
   if (!user || db.prepare("SELECT 1 FROM turn_revisions WHERE kind=? AND message_id=?").get(kind,user.id))
     return;
-  const rows = db.prepare(`SELECT id, status, updated_at, ${group ? "mode,run_id" : "role"}
-    FROM ${table} WHERE ${key}=? AND rowid>=? ORDER BY rowid`).all(id,user.cursor);
+  const rows = db.prepare(`SELECT id, status, updated_at, ${group ? "mode,run_id,local_note" : "role"}
+    FROM ${table} WHERE ${key}=? AND rowid>=? ${group ? "" : "AND " + selectedDirect} ORDER BY rowid`).all(id,user.cursor);
   if (rows[0]?.status !== "sent" || rows.some(row => row.status === "running")) return;
 
   let runId = "";
@@ -35,25 +37,33 @@ function latest(db:DatabaseSync, {kind,id}:Owner) {
   let binding: unknown;
   if (group) {
     if (rows.some(row => row.mode !== "chat")) return;
-    const run = db.prepare(`SELECT r.id,r.state,r.control_epoch,json_extract(c.payload,'$.turnSource.user') AS source,
-        json_extract(c.payload,'$.turnSource.plain') AS plain,json_extract(c.payload,'$.context.fresh') AS fresh,
-        json_extract(c.payload,'$.context.personal') AS personal, r.requirement,
-        EXISTS(SELECT 1 FROM group_history WHERE run_id=r.id) AS history
-      FROM group_runs r JOIN run_checkpoints c ON c.run_id=r.id WHERE r.group_id=? AND r.mode='chat'
-      ORDER BY r.rowid DESC LIMIT 1`).get(id);
-    // Legacy user rows do not carry run_id. Never infer ownership from text
-    // alone, or absorb a reply that belongs to another run.
-    if (!run || !["accepted","stopped","failed"].includes(String(run.state)) ||
-        rows.slice(1).some(row => row.run_id !== run.id)) return;
-    const plainLegacy = rows[1]?.run_id === run.id && run.history && run.personal && run.requirement === user.content;
-    if (run.source ? run.source !== user.id : !plainLegacy) return;
-    runId = String(run.id);
-    editable &&= Boolean(run.source ? run.plain : plainLegacy);
-    fresh = Boolean(run.fresh);
+    const note = rows.length === 1 && rows[0].local_note;
+    let epoch:unknown, state:unknown;
+    if (note) {
+      editable &&= note === 1;
+    } else {
+      const run = db.prepare(`SELECT r.id,r.state,r.control_epoch,json_extract(c.payload,'$.turnSource.user') AS source,
+          json_extract(c.payload,'$.turnSource.plain') AS plain,json_extract(c.payload,'$.context.fresh') AS fresh,
+          json_extract(c.payload,'$.context.personal') AS personal, r.requirement,
+          EXISTS(SELECT 1 FROM group_history WHERE run_id=r.id) AS history
+        FROM group_runs r JOIN run_checkpoints c ON c.run_id=r.id WHERE r.group_id=? AND r.mode='chat'
+        ORDER BY r.rowid DESC LIMIT 1`).get(id);
+      // Legacy user rows do not carry run_id. Never infer ownership from text
+      // alone, or absorb a reply that belongs to another run.
+      if (!run || !["accepted","stopped","failed"].includes(String(run.state)) ||
+          rows.slice(1).some(row => row.run_id !== run.id)) return;
+      const plainLegacy = rows[1]?.run_id === run.id && run.history && run.personal && run.requirement === user.content;
+      if (run.source ? run.source !== user.id : !plainLegacy) return;
+      runId = String(run.id);
+      editable &&= Boolean(run.source ? run.plain : plainLegacy);
+      fresh = Boolean(run.fresh);
+      epoch = run.control_epoch;
+      state = run.state;
+    }
     const members = db.prepare(`SELECT g.revision,m.id,m.agent_id,m.session_id,a.endpoint,a.model
       FROM groups g JOIN group_members m ON m.group_id=g.id LEFT JOIN agent_connections a ON a.id=m.agent_id
       WHERE g.id=? ORDER BY m.id`).all(id);
-    binding = [members,runId,run.control_epoch,run.state,editable,fresh];
+    binding = [members,runId,epoch,state,editable,fresh];
   } else {
     if (rows.length > 2 || (rows[1] && rows[1].role !== "assistant")) return;
     binding = db.prepare(`SELECT t.updated_at,t.agent_id,t.model,a.kind,a.endpoint,a.model AS agent_model,b.session

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { chatDispatch, ensureChatTables, recoverStaleRuns } from "./chat.js";
 import { closeDatabase, openDatabase, type Data } from "./db.js";
-import { createGroup } from "./groups.js";
+import { createGroup, updateGroup } from "./groups.js";
 import * as codex from "./nativeCodex.js";
 import * as antigravity from "./nativeAntigravity.js";
 
@@ -804,4 +804,36 @@ it("rechecks reviewer availability between agreement and a new write", {timeout:
   expect((await t.idle()).state).toBe("failed");
   expect(writes).toBe(1);
   expect(t.call("state").messages).toContainEqual(expect.objectContaining({content:expect.stringContaining("连接不可用")}));
+});
+
+it.each(["请@Review 确认下问题原因", "@Dev 先不要修改，只调查"])("keeps an inquiry isolated from repair writers: %s",async content=>{
+  const t = fixture();
+  const receipt = t.call("send",{mode:"repair_review",content});
+  expect(receipt.targets).toEqual([content.includes("@Review") ? "Review" : "Dev"]);
+  expect((await t.idle()).mode).toBe("chat");
+  expect(t.turn).toHaveBeenCalledTimes(1);
+  expect(t.turn.mock.calls[0][0]).toMatchObject({ephemeral:true,readOnly:true,workspacePath:t.repo});
+});
+
+it("never broadens an unresolved adjacent invitation into a broadcast",()=>{
+  const t = fixture();
+  expect(()=>t.send({mode:"team",content:"/讨论 请@Missing 核对"})).toThrow("没有匹配");
+  expect(t.turn).not.toHaveBeenCalled();
+});
+
+it("recovers a pending review after another chat and cosmetic settings changes",async()=>{
+  const t = fixture();
+  writeFileSync(join(t.repo,"note.txt"), "sample");
+  const version = t.call("preview").digest;
+  const runId = t.send({mode:"review_once",content:"@Review inspect",version}).id;
+  await t.idle();
+  const group = t.call("state").group as Data;
+  updateGroup(t.dir,{...group,description:"new label"});
+  t.send({mode:"chat",content:"@Review follow up"});
+  expect((await t.idle()).id).not.toBe(runId);
+  expect(t.call("state").pendingRuns).toMatchObject([{id:runId}]);
+  expect(t.call("state",{pendingRunId:runId}).activeRun).toMatchObject({id:runId,state:"awaiting_accept"});
+  expect(t.call("state",{pendingRunId:runId,_remoteWrite:false}).pendingRuns).toBeUndefined();
+  t.call("accept",{runId,version});
+  expect(t.call("state").pendingRuns).toEqual([]);
 });

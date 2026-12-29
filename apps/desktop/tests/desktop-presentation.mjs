@@ -9,11 +9,12 @@ import JSZip from "jszip";
 const profile = mkdtempSync(join(tmpdir(), "relay-ppt-ui-"));
 const destination = join(profile, "example.pptx");
 const title = "春季读书会";
-const checks = [{task:1,evidence:"主题已核对"},{task:2,evidence:"已核对报名要求"}];
+const checks = [{task:1,version:1,status:"pass",evidence:"主题已核对"},{task:2,version:2,status:"pass",evidence:"已核对报名要求"}];
 const plan = ["团队规划", {summary:"按读者问题安排内容和报名流程。", delegations:[
   {memberId:"研究员", task:"介绍活动内容"}, {memberId:"设计师", task:"说明报名流程"},
 ]}];
-const revise = ["逐项复核", {checks, decision:"revise", summary:"报名说明不完整。",
+const revise = ["逐项复核", {checks:[checks[0],{task:2,version:1,status:"revise",evidence:"未说明截止日期"}],
+  decision:"revise", summary:"报名说明不完整。",
   revisions:[{task:2, feedback:"请写明报名截止日。"}]}];
 const claim = task => ["任务认领", {claimed:true,reason:"可以完成这项工作"}, "任务 " + task];
 const pages = (headline, detail) => ({pages:[{title:headline, points:[detail]}]});

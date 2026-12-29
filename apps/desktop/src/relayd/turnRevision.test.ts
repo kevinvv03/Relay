@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
 import { chatDispatch } from "./chat.js";
 import { closeDatabase, openDatabase, type Data } from "./db.js";
-import { createDirectThread, directDispatch } from "./direct.js";
+import { createDirectThread, directDispatch, recoverStaleDirectRuns } from "./direct.js";
 import { createGroup, removeGroup } from "./groups.js";
 import { directSummaries, readDirectHistory } from "./remoteHistory.js";
 import { remoteMethods, sanitizeRemoteChatState } from "./remoteRpcPolicy.js";
@@ -241,4 +241,54 @@ it("rolls back all revision markers when preparing the replacement fails",async(
   expect(()=>direct("revise",{...turn,action:"edit",content:"edited"})).toThrow("cannot append");
   expect(direct("state").lastTurn).toEqual(turn);
   expect(db.prepare("SELECT 1 FROM turn_revisions").get()).toBeUndefined();
+});
+
+it("can add a recipient to a local note without detaching the previous conversation",async()=>{
+  const {group,calls,ready,db} = fixture();
+  group("send",{content:"@One earlier"});
+  await ready("group");
+  group("send",{content:"draft note"});
+  const note = await ready("group");
+  group("revise",{...note,action:"edit",content:"请@One help"});
+  await ready("group");
+  expect(calls).toHaveLength(2);
+  expect(db.prepare("SELECT COUNT(*) AS n FROM group_history").get()?.n).toBe(2);
+  expect(db.prepare("SELECT run_id FROM turn_revisions").get()?.run_id).toBe("");
+});
+
+it("retains the selected answer through failed, cancelled and interrupted regenerations",async()=>{
+  const {direct,ready,db,threadId,dir} = fixture();
+  direct("send",{content:"question"});
+  await ready("direct");
+  const current = () => (direct("state").messages as Data[]).at(-1)!;
+  const old = current();
+  const mock = vi.mocked(api.callOpenAiCompatibleStream);
+  mock.mockResolvedValueOnce({ok:false,reply:"partial",error:"rejected"});
+  direct("regenerate");
+  await ready("direct");
+  expect(current()).toMatchObject({id:old.id,alternates:[{status:"failed",error:"rejected"}]});
+  mock.mockImplementationOnce(async o=>new Promise(resolve=>o.signal?.addEventListener("abort",()=>resolve({ok:true,reply:"late",error:""}))));
+  direct("regenerate");
+  direct("stop");
+  await ready("direct");
+  expect(current().id).toBe(old.id);
+  db.prepare(`INSERT INTO direct_messages(id,thread_id,role,content,status,created_at,updated_at)
+    VALUES('interrupted',?,'assistant','partial','running','','')`).run(threadId);
+  db.prepare("INSERT INTO direct_alternates VALUES('interrupted',?)").run(old.id as string);
+  expect(recoverStaleDirectRuns(dir)).toBe(1);
+  expect(current().id).toBe(old.id);
+  mock.mockResolvedValueOnce({ok:true,reply:"replacement",error:""});
+  direct("regenerate");
+  await ready("direct");
+  expect(current().content).toBe("replacement");
+  expect(current().alternates).toContainEqual(expect.objectContaining({id:old.id,content:old.content}));
+  expect(mock.mock.calls.at(-1)?.[0].messages.map(m=>m.content)).toEqual(["question"]);
+  const replacement = current().id;
+  direct("selectReply",{messageId:old.id,selectedId:replacement});
+  expect(current().id).toBe(old.id);
+  direct("selectReply",{messageId:replacement,selectedId:old.id});
+  direct("send",{content:"continue"});
+  await ready("direct");
+  expect(()=>direct("selectReply",{messageId:old.id,selectedId:replacement})).toThrow("最新");
+  expect(mock.mock.calls.at(-1)?.[0].messages.map(m=>m.content)).toEqual(["question","replacement","continue"]);
 });

@@ -243,6 +243,13 @@ export function ensureSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS direct_alternates (
+      message_id TEXT PRIMARY KEY, selected_id TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_direct_alternates_selected ON direct_alternates(selected_id);
+    CREATE TRIGGER IF NOT EXISTS direct_message_delete_alternate AFTER DELETE ON direct_messages BEGIN
+      DELETE FROM direct_alternates WHERE message_id=OLD.id OR selected_id=OLD.id;
+    END;
     CREATE TABLE IF NOT EXISTS turn_revisions (
       kind TEXT NOT NULL, owner_id TEXT NOT NULL, message_id TEXT NOT NULL,
       user_id TEXT NOT NULL, run_id TEXT NOT NULL, action TEXT NOT NULL,
@@ -330,6 +337,8 @@ export function ensureSchema(db: DatabaseSync): void {
   }
 
   const groupCols = getTableColumns(db, "groups");
+  // NULL uses the existing revision, preserving all pre-migration bindings.
+  if (!groupCols.has("scope_revision")) db.exec("ALTER TABLE groups ADD COLUMN scope_revision INTEGER");
   if (!groupCols.has("pinned")) {
     db.exec("ALTER TABLE groups ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0");
   }
