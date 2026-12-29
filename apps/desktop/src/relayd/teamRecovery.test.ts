@@ -21,7 +21,7 @@ const job = {memberId:"Writer",task:"撰写通知"};
 const plan = {summary:"先撰写通知",delegations:[job]};
 const approval = {decision:"approve",summary:"通知内容已包含活动时间和地址",revisions:[],
   checks:[{task:1,version:1,status:"pass",evidence:"活动日程和地点齐全"}]};
-function fixture(options: {hold?:string; write?:boolean; parallel?:boolean} = {}) {
+function fixture(options: {hold?:string; write?:boolean; parallel?:boolean; limit?:number} = {}) {
   const dir = mkdtempSync(join(tmpdir(),"relay-team-recovery-"));
   dirs.push(dir);
   const workspace = join(dir,"project");
@@ -30,7 +30,8 @@ function fixture(options: {hold?:string; write?:boolean; parallel?:boolean} = {}
   ensureChatTables(db);
   db.prepare("INSERT INTO agent_connections (id,name,kind,endpoint,model,status,detail,checked_at,created_at) VALUES ('c','API','codex_desktop','fixture','','available','','','')").run();
   const group = createGroup(dir,{name:"Test",workspacePath:options.write ? workspace : "",
-    members:["Lead","Writer","Editor"].map(displayName=>({displayName,agentId:"c",role:displayName==="Writer" ? "developer":"general"}))});
+    members:["Lead","Writer","Editor"].map(displayName=>({displayName,agentId:"c",role:displayName==="Writer" ? "developer":"general",
+      ...(options.limit && displayName==="Writer" ? {promptMode:"inherit_append",promptText:"个人内部细节。交付限 "+options.limit+" 字。"} : {})}))});
   const call = (method:string,params:Data={}) => chatDispatch(dir,"chat."+method,{groupId:group.id,...params});
   const send = (params:Data={}) => call("send",{mode:"team",content:"/分工 @Lead 整理活动通知",...params}).run as Data;
   const state = () => call("state").activeRun as Data;
@@ -60,6 +61,50 @@ function fixture(options: {hold?:string; write?:boolean; parallel?:boolean} = {}
   };
   return {db,dir,send,state,call,messages,point,host,release,interrupt,file};
 }
+
+it.each([true,false])("counts a read-only rewrite after an actual file task (altered %s)",async altered=>{
+  const f=fixture({write:true,limit:4});
+  const verbose="周五截止，已填在第一行。";
+  let writes=0;
+  f.host.mockImplementation(async ({prompt,readOnly})=>{
+    if(!readOnly){writes++;writeFileSync(f.file,"周五截止");}
+    const response=prompt.includes("【能力说明】") ? {description:"可以填写活动公告"} :
+      prompt.includes("【团队规划】") ? {...plan,delegations:[{...job,files:["notice.md"]}]} :
+      prompt.includes("【任务认领】") ? {claimed:true,reason:"可以写通知"} :
+      prompt.includes("【执行任务】") ? {result:verbose} :
+      prompt.includes("【精简交付】") ? {result:"周五截止"} : approval;
+    return {ok:true,reply:JSON.stringify(response),error:"",threadId:""};
+  });
+  const {id:runId}=f.send({content:"/分工 @Lead 创建 notice.md",teamCallLimit:4});
+  await expect.poll(()=>f.state().state).not.toBe("running");
+  expect(f.state()).toMatchObject({state:"paused",teamCalls:{used:4,exhausted:true}});
+  expect(f.messages().at(-2)?.content).toContain("超出");
+  expect(f.host.mock.calls[1][0].prompt).toContain('"resultMaxChars":4');
+  expect(f.host.mock.calls[1][0].prompt).not.toContain("个人内部细节");
+  expect(writes).toBe(1);
+  if(altered){
+    writeFileSync(f.file,"新内容");
+    expect(()=>f.call("resume",{runId,teamCallLimit:6})).toThrow("变化");
+    expect(f.host).toHaveBeenCalledTimes(4);
+    expect(f.state()).toMatchObject({state:"paused",teamCalls:{used:4,limit:4}});
+    expect(readFileSync(f.file,"utf8")).toBe("新内容");
+    return;
+  }
+  f.call("resume",{runId,teamCallLimit:6});
+  await expect.poll(()=>f.state().state).toBe("awaiting_accept");
+  expect(f.host).toHaveBeenCalledTimes(6);
+  const correction=f.host.mock.calls[4][0];
+  expect(correction.readOnly).toBe(true);
+  expect(correction.workspacePath).not.toBe(join(f.dir,"project"));
+  expect(correction.prompt).toContain(verbose);
+  expect(correction.prompt).not.toContain("必须实际完成写入");
+  expect(f.host.mock.calls[5][0].prompt).not.toContain(verbose);
+  expect(f.host.mock.calls[5][0].prompt).toContain("周五截止");
+  expect(f.point().team.drafts[1]).toMatchObject({version:1,result:"周五截止"});
+  expect(writes).toBe(1);
+  f.call("accept",{runId});
+  expect(f.state().state).toBe("accepted");
+});
 
 it.each([10,48])("pauses a blocked review at its round limit without granting extra calls (limit %i)", async teamCallLimit => {
   const f = fixture();

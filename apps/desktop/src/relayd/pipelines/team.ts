@@ -10,6 +10,7 @@ export interface TeamMemberDescriptor {
   tools?: string[];
   writable?: boolean;
   readRequiresWrite?: boolean;
+  resultMaxChars?: number;
 }
 
 export interface TeamDelegation {
@@ -58,6 +59,7 @@ export function capability(member: TeamMemberDescriptor, slides: boolean) {
   return {
     id:member.id, displayName:member.displayName, role:member.roleName || member.role,
     description:member.description, tools, writable:tools.includes("write"),
+    ...(!slides && member.resultMaxChars ? {resultMaxChars:member.resultMaxChars} : {}),
     ...(tools.includes("read") && member.readRequiresWrite ? {readRequiresWrite:true} : {}),
   };
 }
@@ -103,6 +105,7 @@ export function buildLeaderPlanPrompt(
     "\n按交付顺序分配 1–" + MAX_TEAM_DELEGATIONS + " 项任务，每项写清交付要求与验收标准。尊重用户指定的分工。" +
     "按数组位置从 1 编号。每项 dependsOn 只列出本项必须使用的直接前置任务编号，如第 2 项须引用第 1 项数据则填 [1]。" +
     "独立任务填 []，可按宿主能力并行执行。禁止重复、自引用或循环依赖。前置任务全部完成后才可认领，执行时会收到其最新成果。前置返修会触发下游重新交付。" +
+    (roster.some(m=>m.resultMaxChars) ? "resultMaxChars 是该成员每项交付正文的字数上限，不含文件内容。按此安排可完成的工作。" : "") +
     "结合角色、能力说明和可用工具选择成员。每项 tools 列出必需的本地工具，必须是成员可用工具的子集。" +
     "readRequiresWrite=true 的成员只在授权写入文件的任务内可以读取工作区，禁止分配独立读取任务。" +
     "read 读取工作区，shell 执行命令，write 写入清单中的文件，纯文字填 []。成员会先单独决定是否认领。" +

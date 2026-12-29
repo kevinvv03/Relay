@@ -13,6 +13,42 @@ const run = (s:TeamWork, index = 0, files:TeamContent[] = []) => nextTurn(s,"用
 const reply = (s:TeamWork, data:unknown, turn = run(s)) => applyTurn(s, JSON.stringify(data), members, 3, turn);
 const resume = (s:TeamWork): TeamWork => JSON.parse(JSON.stringify(s));
 
+it("holds a long result until one verified rewrite, without forwarding or truncating it",()=>{
+  const s=startTeam(false);
+  const staff=[{...writer,resultMaxChars:4},members[1]];
+  const next=()=>nextTurn(s,"写通知",lead,staff);
+  const submit=(data:unknown,turn=next())=>applyTurn(s,JSON.stringify(data),staff,3,turn);
+  expect(next().prompt).toContain('"resultMaxChars":4');
+  submit(plan(job("日期"),{...job("通知",[1]),memberId:"editor"}));
+  expect(next().prompt).toContain('"resultMaxChars":4');
+  submit(claim);
+  const work=next();
+  expect(work.prompt).toContain("不超过 4 字");
+  expect(work.prompt).not.toContain("12000");
+  const long="周五截止，内容不应直接传递";
+  expect(submit({result:long})).toContain("超出");
+  expect(readyTeamTasks(s).map(item=>item.task)).toEqual([1]);
+  const fix=nextTurn(resume(s),"写通知",lead,staff);
+  expect(fix).toMatchObject({task:1,memberId:"writer",correcting:true});
+  expect(fix.prompt).toContain(long);
+  expect(()=>submit({result:"旧回复"},work)).toThrow();
+  expect(()=>submit({claimed:false,reason:"改派"})).toThrow();
+  expect(()=>submit({result:long})).toThrow("4 字");
+  const stale=resume(s);
+  stale.drafts[1].result="外部更改";
+  expect(()=>nextTurn(stale,"写通知",lead,staff)).toThrow("变化");
+  expect(()=>nextTurn(s,"写通知",lead,members)).toThrow("变化");
+  const short="周五止\u{1F4C5}";
+  expect(submit({result:short},fix)).toContain("任务 1 · v1");
+  expect(next().prompt).not.toContain(short);
+  submit(claim);
+  expect(next().prompt).toContain(short);
+  expect(next().prompt).not.toContain(long);
+  submit({result:"周五截止，已写入通知"});
+  expect(next().prompt).toContain(short);
+  expect(next().prompt).not.toContain(long);
+});
+
 it("rejects malformed dependency graphs before claiming any work", () => {
   const s = startTeam(false);
   expect(run(s).prompt).toContain("dependsOn");
