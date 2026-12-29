@@ -129,6 +129,8 @@ describe("delegated team work", () => {
     "故障样本中，提交的表单缺少必填项。",
     "For the counterexample, the decoded input has missing data.",
     "The test fixture is missing required headers. The parser stops before writing.",
+    "逐项检查后未发现需要返修的问题。",
+    "Invalid test input was rejected by the parser.",
   ])("clarifies a possible description of rejected input on the same versions: %s",evidence=>{
     const s=reviewFixture();
     const review=next(s);
@@ -179,6 +181,63 @@ describe("delegated team work", () => {
     expect(s.approved).toBeUndefined();
     expect(s.reviewCorrection).toBeUndefined();
   });
+
+  it.each([
+    "未发现需要返修的问题。逐项核验了当前版本。",
+    "未通过校验的请求会被拦截，有效请求正常保存。",
+    "Invalid test input is rejected. Valid submissions are stored.",
+  ])("requires a new review when only the narrative contradicts the checks: %s",summary=>{
+    const s=reviewFixture(), initial=next(s);
+    const answer={...approval,checks:[checks[0]],summary};
+    expect(apply(s,answer)).toContain("重新核对");
+    expect(s.approved).toBeUndefined();
+    expect(s.reviewCorrection?.disputes).toEqual([{summary:true,evidence:summary}]);
+    const resumed=structuredClone(s);
+    const retry=next(resumed);
+    expect(retry).toMatchObject({correcting:true,inputs:initial.inputs,memberId:lead.id});
+    expect(retry.prompt).toContain(summary);
+    expect(retry.prompt).toContain("交付摘要");
+    expect(()=>apply(s,answer)).toThrow("交付摘要");
+    expect(()=>apply(s,{...answer,checks:[]})).toThrow("交付摘要");
+    expect(()=>apply(s,{...answer,summary:"完成",checks:[]})).toThrow("版本");
+    expect(s.approved).toBeUndefined();
+    expect(apply(resumed,{...answer,summary:"两项输入校验已核实"},retry)).toContain("复核通过");
+    expect(resumed.drafts[1].version).toBe(1);
+    expect(resumed.reviewCorrection).toBeUndefined();
+  });
+
+  it("checks the versions and evidence before retrying a summary and accepts a real return",()=>{
+    const s=reviewFixture();
+    const answer={...approval,checks:[checks[0]],summary:"未发现需返修的问题"};
+    expect(()=>apply(s,{...answer,checks:[{...checks[0],version:2}]})).toThrow("版本");
+    expect(()=>apply(s,{...answer,checks:[]})).toThrow("交付摘要");
+    expect(()=>apply(s,{...answer,checks:[{...checks[0],evidence:"缺少第三份数据"}]})).toThrow("冲突");
+    expect(s.reviewCorrection).toBeUndefined();
+    const evidence="校验器拒绝缺少字段的输入";
+    apply(s,{...answer,checks:[{...checks[0],evidence}]});
+    const prompt=next(s).prompt;
+    expect(prompt).toContain(evidence);
+    expect(prompt).toContain(answer.summary);
+    expect(()=>apply(s,answer)).toThrow("交付摘要");
+    const revised={decision:"revise",summary:"复核发现实际遗漏",checks:[{...checks[0],status:"revise"}],
+      revisions:[{task:1,feedback:"补齐字段"}]};
+    expect(apply(s,revised)).toContain("补齐字段");
+    expect(s.approved).toBeUndefined();
+    expect(s.reviewCorrection).toBeUndefined();
+    expect(next(s)).toMatchObject({kind:"team_claim",task:1,memberId:dev.id});
+  });
+
+  it.each(["验收未通过。","仍需返修。","存在阻塞，无法交付。","证据不足。","Cannot approve the submission.",
+    "最终结论：未通过。","存在阻塞。","需要返修。","Rejected.","Data incomplete. Changes required.",
+    "第二项需要返修后再核对。","本版存在阻塞，保持上次决定。","本次未通过。","Changes required for task 2."])(
+    "does not retry a direct negative verdict in an approval summary: %s",summary=>{
+      const s=reviewFixture();
+      expect(()=>apply(s,{...approval,checks:[checks[0]],summary})).toThrow("交付摘要");
+      expect(s.approved).toBeUndefined();
+      expect(s.reviewCorrection).toBeUndefined();
+      expect(()=>apply(s,{...approval,checks:[{...checks[0],evidence:summary}]})).toThrow();
+      expect(s.reviewCorrection).toBeUndefined();
+    });
 
   it("never lets ambiguous evidence hide a stale check, a return, or missing information",()=>{
     const s=startTeam(false);

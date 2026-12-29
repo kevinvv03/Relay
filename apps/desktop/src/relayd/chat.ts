@@ -1,6 +1,6 @@
 import { GROUP_MESSAGE_BYTES, asksReadOnly, reviewPlan, teamPool, textOnlyApp, parseMentions, presentationRequest, teamDelivery, unknownMention } from "./mentions.js";
 export { parseMentions };
-import { applyTurn, continueTeamRevision, nextTurn, NoTeamReplacement, ReviewEvidenceConflict, type ReviewDispute, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
+import { applyTurn, continueTeamRevision, nextTurn, NoTeamReplacement, ReviewEvidenceConflict, type ReviewDispute, reviewSummaryExcerpt, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
 import { readyTeamTasks } from "./pipelines/teamDependencies.js";
 import { beforeWriting, checkFileScope, checkStagedFiles, planFiles, verifiedFiles, writtenFiles } from "./pipelines/teamFiles.js";
 import { searchGroup } from "./historySearch.js";
@@ -1908,8 +1908,16 @@ async function verifyBlockers(
   return null;
 }
 
+function safeReviewDisputes(disputes:ReviewDispute[]):ReviewDispute[] {
+  return disputes.map(d=>{
+    const masked=maskAgentInput(d.evidence);
+    return {...d,evidence:"summary" in d ? reviewSummaryExcerpt(masked) : masked};
+  });
+}
+
 function reviewExcerpts(disputes: ReviewDispute[]) {
-  return disputes.map(d=>"任务 " + d.task + " · v" + d.version + " · " + maskAgentInput(d.evidence)).join("\n");
+  return disputes.map(d=>("summary" in d ? "交付摘要" : "任务 " + d.task + " · v" + d.version) +
+    " · " + d.evidence).join("\n");
 }
 
 // Only an isolated, read-only reservation can reach this boundary. A missing
@@ -2141,13 +2149,12 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         try {
           content = applyTurn(state, result.reply, specialists, limit, turn, outputs);
           if (turn.kind === "team_synthesize" && state.reviewCorrection?.disputes) {
-            const issues=state.reviewCorrection.disputes;
-            for (const issue of issues) issue.evidence=maskAgentInput(issue.evidence);
-            content+="\n\n"+reviewExcerpts(issues);
+            state.reviewCorrection.disputes=safeReviewDisputes(state.reviewCorrection.disputes);
+            content+="\n\n"+reviewExcerpts(state.reviewCorrection.disputes);
           }
         } catch (error) {
           if (error instanceof ReviewEvidenceConflict)
-            updateMessage(dataDir,String(msg.id),{content:reviewExcerpts(error.disputes)});
+            updateMessage(dataDir,String(msg.id),{content:reviewExcerpts(safeReviewDisputes(error.disputes))});
           if (!(error instanceof IncompletePlan) || turn.kind !== "team_plan" || state.plan || !readOnly) throw error;
           const reason = maskAgentInput(error.message).slice(0,240);
           if (state.planCorrection) throw Error(reason,{cause:error});
