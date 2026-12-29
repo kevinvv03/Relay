@@ -278,8 +278,12 @@ describe("Scoped native conversation", () => {
     });
     await startWorker(home,project,api);
     const opts=options(home,project);
-    const result=await runAntigravityDesktopTurn({...opts,conversationId:""});
-    expect(result).toMatchObject({ok:false,unconfirmed:false,error:expect.stringMatching(/尚未发送.*额度/)});
+    const onInput=vi.fn();
+    const onDispatched=vi.fn();
+    const result=await runAntigravityDesktopTurn({...opts,conversationId:"",onInput,onDispatched});
+    expect(onDispatched).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ok:false,unconfirmed:false,notSent:true,error:expect.stringMatching(/尚未发送.*额度/)});
+    expect(onInput).not.toHaveBeenCalled();
     expect(api.mock.calls.map(([a])=>a[0])).toEqual(["new-conversation","get-conversation-metadata"]);
   });
   it("honors the chosen model on both the check and original task, rejecting unrecognized aliases",async()=>{
@@ -385,6 +389,7 @@ describe("Scoped native conversation", () => {
         throw Error("changed");
       },
     });
+    expect(result).not.toMatchObject({notSent:true});
     expect(result).toMatchObject({
       ok: false,
       unconfirmed: false,
@@ -424,6 +429,7 @@ describe("Scoped native conversation", () => {
       signal: controller.signal,
     });
     expect(result).toMatchObject({ ok: false, reply: "", unconfirmed: true });
+    expect(result).not.toMatchObject({notSent:true});
     expect(existsSync(join(home, "antigravity_cancel.json"))).toBe(true);
   });
 });
@@ -560,8 +566,10 @@ describe("confirmed input and late Antigravity writes", () => {
       if (seen && args[0] === "send-message") writeSteps(transcript(opts.prompt, "working", "RUNNING"));
       return metadata([pathToFileURL(project).href]);
     });
-    const result = await runAntigravityDesktopTurn({...opts, idleTimeoutMs: 100, maxTimeoutMs: 800});
-    expect(result).toMatchObject({ok: false, unconfirmed: true, reply: ""});
+    const onDispatched=vi.fn();
+    const result = await runAntigravityDesktopTurn({...opts, idleTimeoutMs: 100, maxTimeoutMs: 800, onDispatched});
+    expect(onDispatched).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ok:false, unconfirmed:true, notSent:false, reply:""});
     expect(result.error).toContain(seen ? "总时长" : "未确认接收");
     const markers = JSON.parse(readFileSync(join(home, "antigravity_cancel.json"), "utf8"));
     expect(markers.cancelled[sid]).toMatchObject({runId: opts.runId, prompt: opts.prompt});

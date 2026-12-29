@@ -393,7 +393,7 @@ export type GroupRun = {
   requirement: string;
   round: number;
   maxRounds: number;
-  teamCalls?: {used:number; limit:number; estimatedTotal:number; exhausted:boolean; revisionTasks?:number[]};
+  teamCalls?: {used:number; limit:number; estimatedTotal:number; exhausted:boolean; preflight?:boolean; revisionTasks?:number[]};
   teamTasks?: Array<{id:number; memberName:string; task:string; dependsOn?:number[]}>;
   activeMemberId: string;
   latestDiff: string;

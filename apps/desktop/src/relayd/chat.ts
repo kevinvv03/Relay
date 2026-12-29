@@ -1163,6 +1163,7 @@ interface MemberCall {
   structuredReview?:boolean;
   assessmentSchema?: Data;
   secrets: Record<string, string>;
+  onDispatched?: () => void;
   onDelta?: (text: string) => void;
 }
 
@@ -1213,7 +1214,7 @@ async function executeMember(opts: MemberCall) {
 }
 
 async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
-  ok: boolean; reply: string; error: string; unconfirmed?: boolean; truncated?:boolean;
+  ok: boolean; reply: string; error: string; unconfirmed?: boolean; truncated?:boolean; notSent?:boolean;
 }> {
   const agent = loadAgentForMember(opts.dataDir, String(opts.member.agentId));
   const kind = String(agent.kind);
@@ -1370,7 +1371,7 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
       "\n\n" + opts.prompt;
     try {
       const res = await runAntigravityDesktopTurn({
-        onInput,
+        onInput, onDispatched:opts.onDispatched,
         dataDir: opts.dataDir,
         runId: opts.runId,
         conversationId: sessionId,
@@ -1405,7 +1406,7 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
         },
       });
       return { ...recordFinish({ ok: res.ok, reply: res.reply, error: res.error }),
-        truncated:res.truncated,unconfirmed: res.unconfirmed };
+        truncated:res.truncated,unconfirmed: res.unconfirmed,notSent:res.notSent };
     } finally {
       opts.ctx.agSession = undefined;
     }
@@ -1907,6 +1908,34 @@ async function verifyBlockers(
   return null;
 }
 
+// Only an isolated, read-only reservation can reach this boundary. A missing
+// input record alone never proves non-delivery. Require the adapter signal
+// and reconcile the journal before making the pending stage resumable.
+function pauseBeforeTeamSend(opts: PipelineOptions, stepId:string, messageId:string, name:string, startedAtMs:number) {
+  const {dataDir,runId,groupId,mode,point}=opts;
+  const calls=point.teamCalls;
+  const state=point.team;
+  const flight=calls?.inFlight[0];
+  if (!state || !calls || calls.inFlight.length!==1 || !flight?.readOnly ||
+      flight.stepId!==stepId || flight.messageId!==messageId) throw Error("团队交接记录不完整");
+  withTx(dataDir,db=>{
+    if (db.prepare("SELECT 1 FROM agent_inputs WHERE kind='group' AND message_id=?").get(messageId) ||
+        !recoverableTeam(db,runId,state.step,state,calls))
+      throw Error("无法确认本轮投递状态，请核对后重新发起");
+    const content="Antigravity 连接超时，任务未发送";
+    updateMessage(dataDir,messageId,{content,status:"cancelled"});
+    finishRunStep(dataDir,stepId,{status:"cancelled",outputSummary:content,startedAtMs});
+    calls.inFlight=[];
+    calls.preflight=true;
+    point.needsDesktop=true;
+    persistCheckpoint(dataDir,runId,point);
+    updateRun(dataDir,runId,{state:"paused",activeMemberId:"",
+      controlEpoch:Number(getRun(dataDir,runId)?.controlEpoch)+1});
+    insertMessage(dataDir,{groupId,runId,mode,senderKind:"system",
+      content:"@"+name+" 未收到任务。已保留进度，请检查 Antigravity 后在桌面恢复。"});
+  });
+}
+
 async function runTeam(opts: PipelineOptions, members: Data[], requirement: string, rule: string) {
   const {dataDir, runId, groupId, point, workspacePath, ctx, mode, images, secrets} = opts;
   const state = point.team;
@@ -1923,6 +1952,20 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
   if (ctx.controller.signal.aborted || ctx.paused) return;
   const calls = point.teamCalls ??= newTeamCalls(undefined, false, state.step);
   teamCallLimit(calls.limit);
+  if (calls.preflight) {
+    if (!antigravityPrivate) {
+      withTx(dataDir,()=>{
+        point.needsDesktop=true;
+        persistCheckpoint(dataDir,runId,point);
+        updateRun(dataDir,runId,{state:"paused",activeMemberId:"",
+          controlEpoch:Number(getRun(dataDir,runId)?.controlEpoch)+1});
+        insertMessage(dataDir,{groupId,runId,mode,senderKind:"system",
+          content:"Antigravity 尚未连接，请连接后恢复任务。"});
+      });
+      return;
+    }
+    delete calls.preflight;
+  }
   if (calls.inFlight.length) throw Error("上次执行尚未核对，请先确认宿主结果");
   if (calls.workspaceDigest && calls.workspaceDigest !== teamWorkspaceDigest(snapshotWorkspaceChanges(workspacePath)))
     throw Error("暂停期间工作区已变化，请先核对后重新发起");
@@ -2018,12 +2061,14 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         checkFileScope(workspacePath, beforeSnap);
         if (beforeSnap) checkStagedFiles(workspacePath, paths);
       }
+      const antigravity=member.agentKind === "antigravity_desktop";
       const stepIndex = ++state.step;
       const startedAtMs = Date.now();
       const {msg, stepId} = withTx(dataDir, () => {
         updateRun(dataDir, runId, {round:state.round, currentStep:stepIndex, maxSteps, activeMemberId:turn.memberId});
         const msg = insertMessage(dataDir, {
-          groupId, runId, mode, ...actor, senderKind:"agent", status:"running", content:turn.title + "…",
+          groupId, runId, mode, ...actor, senderKind:"agent", status:"running",
+          content:turn.title + (antigravity ? " · 正在连接 Antigravity…" : "…"),
         });
         const stepId = startRunStep(dataDir, {
           groupId, runId, stepIndex, ...actor, kind:turn.kind, title:turn.title,
@@ -2048,6 +2093,11 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         messageId: String(msg.id),
         dataDir, runId, ctx, member, workspacePath:textOnlyApp(member.agentKind) ? "" : isolated ?? workspacePath,
         images:turn.kind === "team_profile" || shortening ? undefined : images, secrets, readOnly, ephemeral:true,
+        // Never stream internal drafts, planning JSON or host events into the group.
+        onDispatched:antigravity ? ()=>{
+          if (!ctx.controller.signal.aborted)
+            updateMessage(dataDir,String(msg.id),{content:turn.title+" · 等待 Antigravity 回复…"});
+        } : undefined,
         systemPrompt:teamInstructions(role, shortening ? {...descriptor,tools:[],writable:false} : descriptor,
           leaderPrompt, state.slides, !readOnly, shortening ? "shorten" : turn.kind) +
           (rule && turn.kind !== "team_profile" ? "\n" + rule : ""),
@@ -2058,7 +2108,9 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         if (isolated) rmSync(isolated, {recursive:true, force:true});
       });
       if (ctx.controller.signal.aborted) return;
-      if (!result.ok) throw Error(result.error || "团队任务执行失败");
+      const notSent = !result.ok && antigravity && readOnly && turns.length===1 &&
+        result.notSent===true && result.unconfirmed===false;
+      if (!result.ok && !notSent) throw Error(result.error || "团队任务执行失败");
       assertBinding(dataDir, getGroup(dataDir, {id:groupId}), point);
       if (beforeSnap) {
         const after = snapshotWorkspaceChanges(workspacePath);
@@ -2067,6 +2119,11 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         for (const path of paths) { beforeSnap.delete(path); after.delete(path); }
         if (findUnexpectedChanges(beforeSnap, after).length)
           throw Error(readOnly ? "只读期间工作区变化" : "存在分工清单之外的工作区变化");
+      }
+      if (notSent) {
+        verifiedFiles(workspacePath,teamFiles(state));
+        pauseBeforeTeamSend(opts,stepId,String(msg.id),actor.memberName,startedAtMs);
+        return;
       }
       const rechecking = previous && state.pending.find(item => item.task === task)?.allowUnchanged;
       const outputs = writtenFiles(workspacePath, before, rechecking ? "recheck" : Boolean(previous));
@@ -2119,6 +2176,7 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
       calls.inFlight = pending;
     }));
     for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason;
+    if (calls.preflight) return;
   }
 }
 
@@ -2907,6 +2965,7 @@ export function getChatState(dataDir: string, params: Data): Data {
             canExtend: canExtend(activeRun, point), steps: stepRows.map(rowToRunStep),
             teamCalls:point?.team && point.teamCalls ? {
               used:point.team.step, limit:point.teamCalls.limit, estimatedTotal:activeRun.maxSteps,
+              preflight:activeRun.state === "paused" ? point.teamCalls.preflight : undefined,
               revisionTasks:activeRun.state === "paused" ? point.team.reviewPause?.pending.map(item => item.task) : undefined,
               exhausted:!point.team.approved && !point.teamCalls.inFlight.length && point.team.step >= point.teamCalls.limit,
             } : undefined,
@@ -3258,6 +3317,8 @@ export function resumeRun(dataDir: string, params: Data): Data {
   const point = readCheckpoint(dataDir, runId);
   if (point.takeover) throw new Error("请先交还任务");
   if (point.team?.reviewPause) throw Error("请在桌面确认追加一轮返修或停止任务");
+  if (point.teamCalls?.preflight && (params._desktop!==true || typeof params._remoteWrite==="boolean"))
+    throw Error("请检查 Antigravity 后在桌面恢复任务");
   if ((point.context || point.consultation || point.constraints) && typeof params._remoteWrite === "boolean")
     throw Error("群记忆或会商任务请在桌面恢复");
   if (point.needsDesktop && typeof params._remoteWrite === "boolean")
@@ -3273,8 +3334,12 @@ export function resumeRun(dataDir: string, params: Data): Data {
   if (!active && point.team) {
     const calls = point.teamCalls;
     if (calls?.inFlight.length || point.team.step !== run.currentStep) throw Error("团队交接记录不完整，请先核对");
-    if (point.team.pending.some(item=>item.shorten))
-      verifiedFiles(String(group.workspacePath ?? ""),teamFiles(point.team));
+    const workspace=String(group.workspacePath ?? "");
+    if (calls?.preflight && calls.workspaceDigest &&
+        teamWorkspaceDigest(snapshotWorkspaceChanges(workspace))!==calls.workspaceDigest)
+      throw Error("暂停期间工作区已变化，请先核对后重新发起");
+    if (calls?.preflight || point.team.pending.some(item=>item.shorten))
+      verifiedFiles(workspace,teamFiles(point.team));
     if (calls && !point.team.approved && point.team.step >= calls.limit)
       throw Error("调用次数已耗尽，请在桌面追加调用或停止任务");
   }

@@ -28,6 +28,7 @@ export interface TeamCalls {
   limit: number;
   inFlight: {stepId:string; messageId:string; readOnly:boolean}[];
   workspaceDigest?: string;
+  preflight?: true;
 }
 
 export function teamCallLimit(value: unknown): number {
