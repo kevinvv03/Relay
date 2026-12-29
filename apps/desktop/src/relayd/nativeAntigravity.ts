@@ -420,8 +420,9 @@ async function waitForReply(
   sid: string,
   offset: number,
   input: string,
-  marker = "",
+  check?: { marker: string; retryAt: number; deadline: number },
 ) {
+  const marker = check?.marker;
   const path = transcriptPath(sid);
   const idle = opts.idleTimeoutMs ?? 180000;
   const started = Date.now();
@@ -433,9 +434,16 @@ async function waitForReply(
     count = 0,
     previous = "";
   const events: string[] = [];
-  while (Date.now() - started < (opts.maxTimeoutMs ?? 1800000)) {
+  const deadline = check?.deadline ?? started + (opts.maxTimeoutMs ?? 1800000);
+  let observed = false;
+  while (Date.now() < deadline) {
     opts.signal.throwIfAborted();
     const steps = readTranscriptSteps(path, offset);
+    if (check) {
+      // Once the host records activity, keep waiting for this same check until the deadline.
+      observed ||= steps.length > 0;
+      if (!observed && Date.now() >= check.retryAt) throw new ReplyTimeout("Antigravity 尚未接收连接检查");
+    }
     const tail = steps.at(-1);
     const signature = [
       steps.length,
@@ -496,7 +504,8 @@ async function waitForReply(
         opts.onDelta?.("Antigravity 已接收任务，暂时没有新进展，仍在等待本轮结果…");
       }
     }
-    await delay(500, undefined, { signal: opts.signal });
+    const until = check && !observed ? check.retryAt : deadline;
+    await delay(Math.max(1, Math.min(500, until - Date.now())), undefined, { signal: opts.signal });
   }
   throw new ReplyTimeout("Antigravity 执行超过总时长上限");
 }
@@ -531,10 +540,12 @@ export async function runAntigravityDesktopTurn(opts: Turn) {
         if (!conversationIdPattern.test(sid) || sid===previous)
           throw new Error("Antigravity 未返回新的有效会话");
         await call({op:"metadata",id:sid});
-        const remaining=Math.min(deadline-Date.now(),attempt ? allowance : Math.ceil(allowance/2));
-        if (remaining<=0) throw new BootstrapTimeout("Antigravity 初始化超时，任务尚未发送");
+        const now = Date.now();
+        if (now >= deadline) throw new BootstrapTimeout("Antigravity 初始化超时，任务尚未发送");
+        // Reserve time for a second probe only if the first session stays completely silent.
+        const retryAt = attempt ? deadline : Math.min(deadline, now + Math.ceil(allowance / 2));
         try {
-          await waitForReply({...opts,maxTimeoutMs:remaining},sid,0,"",marker);
+          await waitForReply(opts, sid, 0, "", { marker, retryAt, deadline });
           break;
         } catch (error) {
           if (!(error instanceof ReplyTimeout)) throw error;
