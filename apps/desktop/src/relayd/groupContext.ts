@@ -114,6 +114,14 @@ function detachConstraint(db: DatabaseSync, groupId: string, pin: string, confir
   }
 }
 
+export function verifiedConstraints(db:DatabaseSync, group:GroupScope, ids:unknown) {
+  const {decisions} = memory(db,group);
+  const pins = decisions.filter(m=>m.constraint);
+  if (!Array.isArray(ids) || !ids.length || ids.length !== new Set(ids).size || ids.some(id=>!pins.some(p=>p.id===id)))
+    throw Error("固定约束已变更，请重新选择");
+  return pins.filter(pin=>ids.includes(pin.id)).map(pin=>pin.text);
+}
+
 export function manageMemory(db: DatabaseSync, group: GroupScope, params: Data) {
   const {groupId} = group;
   const {scope, decisions, generation, sharing} = memory(db,group);

@@ -176,6 +176,25 @@ try {
   assert.deepEqual(authors("复核通过 · 团队交付"), ["协调员"]);
   if (process.env.RELAY_UI_SHOTS)
     await page.screenshot({path:join(process.env.RELAY_UI_SHOTS, "team.png")});
+  replies = {
+    coordinator:[["逐项复核", {checks:[checks[0],{...checks[1],version:3,evidence:"报名已延期至 3 月 12 日"}],
+      decision:"approve", summary:"欢迎参加共读，请在 3 月 12 日前报名。", revisions:[]}, "请在 3 月 12 日前报名"]],
+    editor:[claim(2), ["执行任务", {result:"请在 3 月 12 日前报名"}, "报名延长两天"]],
+  };
+  await page.getByText("按任务退回",{exact:true}).click();
+  const back = button("退回并复核");
+  assert.ok(await back.isDisabled());
+  await page.getByRole("checkbox",{name:/2\. @主编/}).check();
+  await page.getByLabel("团队退回要求").fill("报名延长两天");
+  await back.click();
+  await page.getByText(/欢迎参加共读，请在 3 月 12 日前报名/).first().waitFor();
+  verifyTurns();
+  const returned = await page.evaluate(id => window.relay.chatState(id), groupId);
+  assert.equal(returned.activeRun.id, activeRun.id);
+  assert.notEqual(returned.activeRun.version, activeRun.version);
+  assert.equal(returned.activeRun.state, "awaiting_accept");
+  assert.equal(returned.activeRun.round,3);
+  assert.ok(await button("结束任务").isEnabled());
   await button("确认验收").click();
   await button("确认验收").waitFor({state:"hidden"});
   assert.deepEqual(errors,[]);

@@ -141,7 +141,7 @@ fetch("http://127.0.0.1:${server.address().port}", {method:"POST",body}).then(r=
     await button("接管").click();
     await button("交还并重审").click();
     await share.waitFor();
-    await see("已选 1 / 2 个片段");
+    await see(/^已选 1 \/ 2 个片段 · \d+ \/ 64000 字符$/);
     assert.ok(await first.isChecked());
     assert.ok(!await second.isChecked());
     await shot("retained-approval");
@@ -149,7 +149,7 @@ fetch("http://127.0.0.1:${server.address().port}", {method:"POST",body}).then(r=
     writeFileSync(join(workspace,"one.md"), "new");
     await button("交还并重审").click();
     await share.waitFor();
-    await see("已选 0 / 2 个片段");
+    await see("已选 0 / 2 个片段 · 0 / 64000 字符");
     assert.ok(!await first.isChecked());
     assert.ok(!await second.isChecked());
     assert.ok(await share.isDisabled());

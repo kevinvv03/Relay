@@ -338,3 +338,48 @@ console.log(JSON.stringify({type:"turn.completed"}));
   expect(t.messages()).toContainEqual(expect.objectContaining({memberName:"Dev", content:final}));
   expect(t.turn.mock.calls[0][0].prompt).toContain(JSON.stringify(final));
 });
+
+it.each([true,false])("recovers only review after a terminal clipped result (diff=%s)",async patch=>{
+  const t = fixture();
+  t.db.prepare("UPDATE agent_connections SET kind='antigravity_desktop' WHERE id='dev'").run();
+  const partial = answer.slice(0,35);
+  const developer = vi.spyOn(antigravity,"runAntigravityDesktopTurn").mockImplementation(async opts=>{
+    opts.beforeSend?.("fixture",0,"fixture-digest");
+    if (patch) writeFileSync(join(opts.workspacePath,"limits.txt"),"limit=21\n");
+    return {ok:false,reply:partial,truncated:true,error:"clipped",unconfirmed:false,conversationId:"fixture"};
+  });
+  const runId = t.send();
+  const failed = await t.idle();
+  expect(failed.state).toBe("failed");
+  expect(t.turn).not.toHaveBeenCalled();
+  const retry = failed.retryReview as Data;
+  expect(retry.kind).toBe(patch?"diff":"report");
+  const params = {runId,action:"retryReview",epoch:failed.controlEpoch,version:retry.stamp,_desktop:true,detail:answer};
+  expect(()=>t.call("reviewControl",{...params,_desktop:false})).toThrow("桌面");
+  if (!patch) expect(()=>t.call("reviewControl",{...params,detail:partial})).toThrow("完整答复");
+  const path = join(String(failed.workspace),"limits.txt");
+  const old = readFileSync(path);
+  writeFileSync(path,"unexpected\n");
+  expect(()=>t.call("reviewControl",params)).toThrow("工作树已变化");
+  writeFileSync(path,old);
+  if (patch) t.turn.mockResolvedValueOnce(patchApproval);
+  t.call("reviewControl",params);
+  const reviewed = await t.idle();
+  expect(reviewed).toMatchObject({state:"awaiting_accept",latestVerdict:"approved"});
+  expect(developer).toHaveBeenCalledTimes(1);
+  expect(t.turn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({readOnly:true,ephemeral:true}));
+  expect(t.turn.mock.calls[0][0].prompt).toContain(patch?"+limit=21":"用户从原应用补交");
+  expect(t.messages()).toContainEqual(expect.objectContaining({status:"failed",content:partial}));
+  if (!patch) t.call("accept",{runId,version:reviewed.version});
+});
+
+it("retries the failed independent reviewer without dispatching the writer again",async()=>{
+  const t = fixture();
+  t.turn.mockResolvedValueOnce(ok(answer)).mockResolvedValueOnce({...ok(""),ok:false,error:"disconnected"});
+  const runId = t.send();
+  const failed = await t.idle();
+  expect(failed.retryReview).toMatchObject({kind:"review"});
+  t.call("reviewControl",{runId,action:"retryReview",epoch:failed.controlEpoch,version:failed.version,_desktop:true});
+  expect((await t.idle()).latestVerdict).toBe("approved");
+  expect(t.turn.mock.calls.map(([o])=>o.readOnly)).toEqual([false,true,true]);
+});

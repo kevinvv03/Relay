@@ -36,22 +36,31 @@ export function contentMap(dir: string) {
   return result;
 }
 
+export class NoReviewDiff extends Error {}
+
 export interface ReviewSnapshot {
   digest: string;
   diff: string;
   base: string;
   sections?: string[];
   scope?: number[];
+  oversized?: number[];
   report?: string;
   reportContext?: string;
 }
 
 export function selectSections(version: ReviewSnapshot, raw:unknown): ReviewSnapshot {
-  if (raw === undefined) return version;
+  if (raw === undefined) {
+    if (version.oversized) throw Error("差异过大，请先选择片段分批审查");
+    return version;
+  }
   const sections = version.sections ?? [];
   if (!Array.isArray(raw) || !raw.length || new Set(raw).size !== raw.length ||
     raw.some(i=>!Number.isSafeInteger(i) || i<0 || i>=sections.length)) throw new Error("请选择有效的审查片段");
-  if (raw.length === sections.length) return version;
+  if (raw.some(i=>version.oversized?.includes(i))) throw Error("单个片段超过上限，请拆分后审查");
+  if (raw.length === sections.length && !version.oversized) return version;
+  if (raw.reduce((n,i)=>n + sections[i].length + 1, -1) > 64000 || raw.length === sections.length)
+    throw Error("所选差异过大，请分批审查");
   const scope = [...raw].sort((a,b)=>a-b);
   return {base:version.base,digest:hash(JSON.stringify([version.digest,scope])),scope,
     sections:scope.map(i=>sections[i]),
@@ -60,6 +69,12 @@ export function selectSections(version: ReviewSnapshot, raw:unknown): ReviewSnap
 
 export function snapshot(dir: string, base = baseline(dir)): ReviewSnapshot {
   return buildSnapshot(dir, base);
+}
+
+// A preview can omit oversized bodies, but its digest covers the entire
+// working copy. It may never be used for execution without selectSections.
+export function previewSnapshot(dir:string,base=baseline(dir)) {
+  return buildSnapshot(dir,base,undefined,true);
 }
 
 export function snapshotDelivery(dir: string, base: string, report: string, context?: string): ReviewSnapshot {
@@ -97,7 +112,7 @@ function reportSnapshot(
   return {base, diff:"", report, digest, ...(context === undefined ? {} : {reportContext:context})};
 }
 
-function buildSnapshot(dir: string, base: string, delivery?: {report:string; context?:string}): ReviewSnapshot {
+function buildSnapshot(dir: string, base: string, delivery?: {report:string; context?:string}, preview=false): ReviewSnapshot {
   const before = contentMap(dir);
   const tracked = git(dir, "diff", "--no-ext-diff", "--no-textconv", "--binary", base, "--");
   const other = git(dir, "ls-files", "-o", "--exclude-standard", "-z").split("\0").filter(Boolean);
@@ -116,16 +131,26 @@ function buildSnapshot(dir: string, base: string, delivery?: {report:string; con
     const section = "\n# untracked: " + JSON.stringify(file) + "\n" + readFileSync(path, "utf8");
     sections.push(section);
     diff += section;
-    if (diff.length > 64000) break;
+    if ((!preview && diff.length > 64000) || diff.length > 8 * 1024 * 1024) throw Error("差异过大，请分批审查");
   }
   if (!diff && delivery) return reportSnapshot(dir, base, before, delivery.report, delivery.context);
-  if (!diff.trim()) throw new Error("没有可审查的差异");
-  if (diff.length > 64000 || /GIT binary patch|\0|\uFFFD|^Subproject commit |^[-+]Subproject commit /m.test(diff))
+  if (!diff.trim()) throw new NoReviewDiff("没有可审查的差异");
+  if ((!preview && diff.length > 64000) || /GIT binary patch|\0|\uFFFD|^Subproject commit |^[-+]Subproject commit /m.test(diff))
     throw new Error("差异过大或包含非文本内容，请分批审查");
   if (secretPattern.test(diff))
     throw new Error("差异可能包含密钥，请脱敏后再提交");
   const state = stableState(dir, before);
-  return {base, diff, sections, digest:hash(JSON.stringify([base,state,diff]))};
+  const digest = hash(JSON.stringify([base,state,diff]));
+  if (preview && diff.length > 64000) {
+    const oversized:number[] = [];
+    const choices = sections.map((part,index)=>{
+      if (part.length <= 64000) return part;
+      oversized.push(index);
+      return part.trimStart().split("\n",1)[0].slice(0,260) + " · " + part.length + " 字符，需拆分";
+    });
+    return {base,digest,sections:choices,oversized,diff:""};
+  }
+  return {base,diff,sections,digest};
 }
 
 export function assertVersion(dir: string, expected: ReviewSnapshot) {
@@ -139,7 +164,7 @@ export function assertVersion(dir: string, expected: ReviewSnapshot) {
       throw new Error("工作区或报告版本已变化，请交还重审");
     return;
   }
-  const current = selectSections(snapshot(dir, expected.base), expected.scope);
+  const current = selectSections(previewSnapshot(dir, expected.base), expected.scope);
   if (current.digest !== expected.digest || current.diff !== expected.diff)
     throw new Error("工作区版本已变化，请交还重审");
 }

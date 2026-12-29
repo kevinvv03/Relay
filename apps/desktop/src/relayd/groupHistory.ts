@@ -7,7 +7,7 @@ const EXCERPT_BYTES = 8 * 1024;
 const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
 type Reply = { member: string; text: string };
-type Round = { at: string; request: string; replies: Reply[] };
+type Round = { at: string; request: string; replies: Reply[]; 限制原文摘录?: string[] };
 
 // A shared scope cannot match a personal one, even for an identical request.
 // Changing the order of mentions changes routing, not who can see the reply.
@@ -43,8 +43,16 @@ function ends(text: string, bytes: number) {
 
 function compress(round: Round): Round {
   const perReply = Math.max(96, Math.floor(1024 / round.replies.length));
+  // Extract whole requirement clauses before abridging. This is a hint,
+  // never a replacement for a pinned constraint or the original message.
+  // A dot in a path or version must not cut off the object of a constraint.
+  const clauses = round.request.split(/(?<=[。！？\n])|(?<=[.!?])(?=\s|$)/u);
+  const limits = clauses.filter(c=>/(?:必须|不要|不得|禁止|切勿|务必|仅限|保留|验收|不允许|\b(?:must|never|do not|required|only)\b)/iu.test(c));
+  const kept:string[] = [];
+  for (const clause of limits) if (size([...kept,clause])<=768) kept.push(clause);
   return {
     at: round.at,
+    ...(size(round.request)>1024 && kept.length ? {限制原文摘录:kept} : {}),
     request: ends(round.request, 1024),
     replies: round.replies.map(({member, text}) => ({member, text: ends(text, perReply)})),
   };

@@ -20,6 +20,7 @@ import {
   useColorScheme,
   useWindowDimensions,
 } from "react-native";
+import { mentionedMembers } from "./services/mentions";
 import { routePairingScan } from "./services/pairingScan";
 import { useProviderChats } from "./useProviderChats";
 import { ConversationList, type Selection } from "./components/ConversationList";
@@ -52,10 +53,15 @@ import type {
   MobileProviderConfig,
   PairedHostConfig,
   RemoteConversations,
-  RemoteMessage,
+  RemoteMessage, RemoteReviewScope,
   RemoteMode,
   RemoteRun,
 } from "./types";
+
+type RemoteDraft = {
+  text:string; mode:RemoteMode; scopeRevision?:number;
+  pending?:{id:string;key:string};
+};
 
 const modes = {chat:"对话",review_once:"仅审查",repair_review:"修复与复审",team:"团队协作"} as const;
 const states = {running:"执行中",paused:"已暂停",awaiting_accept:"待验收",accepted:"已验收",failed:"失败",stopped:"已终止"};
@@ -128,11 +134,28 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
   const fetchingList = useRef(false);
   const [remoteMessages, setRemoteMessages] = useState<RemoteMessage[]>([]);
   const [activeRun, setActiveRun] = useState<RemoteRun | null>(null);
-  const [remoteInput, setRemoteInput] = useState("");
-  const [mode,setMode] = useState<RemoteMode>("chat");
+  // Drafts and idempotency keys belong to this pairing only. A late reply
+  // acknowledges its originating draft, even when another group is on screen.
+  const drafts = useMemo(()=>new Map<string,RemoteDraft>(),[host]);
+  const [,redrawDraft] = useState(0);
+  const draft = useMemo<RemoteDraft>(()=>{
+    const id = activeGroup?.id;
+    if (id && drafts.has(id)) return drafts.get(id)!;
+    const item:RemoteDraft = {text:"",mode:"chat"};
+    if (id) drafts.set(id,item);
+    return item;
+  },[drafts,activeGroup?.id]);
+  const remoteInput = draft.text, mode = draft.mode;
+  const setRemoteInput = (text:string)=>{
+    if (!draft.text.trim() || !text.trim()) draft.scopeRevision=activeGroup?.scopeRevision;
+    draft.text=text;
+    redrawDraft(n=>n+1);
+  };
+  const setMode = (next:RemoteMode)=>{draft.mode=next; redrawDraft(n=>n+1);};
   const [canWrite,setCanWrite] = useState(false);
-  const [scope,setScope] = useState<{digest:string;size:number} | null>(null);
-  const pending = useRef<{id:string;key:string}|null>(null);
+  const modeLocked = !canWrite && (mode === "repair_review" || mode === "team");
+  const [scope,setScope] = useState<RemoteReviewScope | null>(null);
+  const [sections,setSections] = useState<number[]>([]);
   const cache = useRef<RemoteMessage[]>([]);
   const historyRevision = useRef(0);
   const [hasOlder,setHasOlder] = useState(false);
@@ -145,8 +168,8 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
   const groupRequest = useRef(0);
   useEffect(() => {
     selection.current++;
-    setRemoteInput("");
-    pending.current = null;
+    setScope(null);
+    setSections([]);
   }, [host, activeGroup?.id]);
 
   // Pairing form
@@ -212,6 +235,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
   const handleUnpair = useCallback(
     async (reason?: string) => {
       groupRequest.current++;
+      drafts.clear();
       disconnectRemoteTunnel();
       await clearPairedHost();
       setHost(null);
@@ -226,7 +250,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
       if (onDisconnect) onDisconnect(reason);
       else notify(reason || "已断开桌面端连接");
     },
-    [notify,onDisconnect],
+    [notify,onDisconnect,drafts],
   );
 
   const refreshGroups = useCallback(async (manual = false) => {
@@ -286,6 +310,8 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
         if (!after || reset) setHasOlder(st.hasOlder);
         setRemoteMessages(cache.current);
         setCanWrite(Boolean(st.allowRemoteWrite));
+        if (st.members) setConversations(prev=>prev && ({...prev,
+          groups:prev.groups.map(g=>g.id===groupId ? {...g,members:st.members!,scopeRevision:st.scopeRevision ?? g.scopeRevision} : g)}));
         setActiveRun(st.activeRun);
       } catch (err) {
         if (seq !== pollSeqRef.current) return;
@@ -344,7 +370,6 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
     atLatest.current = true;
     setChatError(false);
     setChatLoading(Boolean(activeGroup));
-    setMode("chat");
     setCanWrite(false);
     setScope(null);
     setHasOlder(false);
@@ -452,18 +477,42 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
     const target = selection.current;
     setRemoteBusy(true);
     try {
+      if (draft.pending) {
+        const previous = draft.pending;
+        const state = await fetchRemoteChatState(host,activeGroup.id,{receiptId:previous.id});
+        if (target !== selection.current || previous !== draft.pending) return;
+        if (state.receipt === undefined) throw Error("请先在电脑核对上次发送结果");
+        if (state.receipt) {
+          if (previous.key === JSON.stringify([activeGroup.id,mode,remoteInput.trim()])) setRemoteInput("");
+          draft.pending=undefined;
+          setScope(null);
+          notify("上次消息已送达");
+          await refreshActiveChat(activeGroup.id,true);
+          return;
+        }
+      }
+      if (draft.scopeRevision !== undefined && activeGroup.scopeRevision !== draft.scopeRevision) {
+        draft.scopeRevision=activeGroup.scopeRevision;
+        throw Error("群成员或权限已更新，请核对后再发");
+      }
+      if (modeLocked) throw Error("请在桌面授权，或切换模式");
+      const key = JSON.stringify([activeGroup.id,mode,remoteInput.trim()]);
       if (mode === "review_once" && !scope) {
         const preview = await remoteReviewScope(host,activeGroup.id);
-        if (target === selection.current) setScope(preview);
+        if (!preview.choices?.length) throw Error("请在电脑选择并确认审查范围");
+        if (target === selection.current) { setScope(preview); setSections([]); }
         return;
       }
-      const key = JSON.stringify([activeGroup.id,mode,scope?.digest,remoteInput]);
-      if (pending.current?.key !== key) pending.current={key,id:Date.now().toString(36)+"-"+Math.random().toString(36).slice(2)};
-      await sendRemoteGroupMessage(host, activeGroup.id, remoteInput.trim(),mode,pending.current.id,scope?.digest);
-      if (target !== selection.current) return;
-      pending.current=null;
-      setScope(null);
+      if (mode === "review_once" && !sections.length) throw Error("请先选择审查片段");
+      if (draft.pending?.key !== key)
+        draft.pending = {key,id:Date.now().toString(36)+"-"+Math.random().toString(36).slice(2)};
+      const response = await sendRemoteGroupMessage(host,activeGroup.id,remoteInput.trim(),mode,
+        draft.pending.id,invitees.map(m=>m.id),activeGroup.scopeRevision,scope?.digest,scope ? sections : undefined);
+      draft.pending=undefined;
       setRemoteInput("");
+      if (target !== selection.current) return;
+      if (!response.run) notify("已留言，未调用成员");
+      setScope(null);
       scrollToLatest.current = true;
       await refreshActiveChat(activeGroup.id);
     } catch (err) {
@@ -589,7 +638,9 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
               </Pressable>
             </>
           )}
-          {activeRun.state === "paused" && !activeRun.takeover && (
+          {activeRun.state === "paused" && !activeRun.takeover && activeRun.desktopResume &&
+            <Text style={styles.hint}>请在电脑恢复</Text>}
+          {activeRun.state === "paused" && !activeRun.takeover && !activeRun.desktopResume && (
             <Pressable
               style={styles.smallBtn}
               disabled={controlBusy}
@@ -598,7 +649,10 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
               <Text style={styles.smallBtnText}>恢复</Text>
             </Pressable>
           )}
-          {canWrite && activeRun.mode !== "chat" && activeRun.mode !== "team" && activeRun.state !== "running" &&
+          {activeRun.takeover && activeRun.mode === "review_once" &&
+            <Text style={styles.hint}>请在电脑重新选片并交还</Text>}
+          {canWrite && activeRun.mode !== "chat" && activeRun.mode !== "team" &&
+            !(activeRun.takeover && activeRun.mode==="review_once") && activeRun.state !== "running" &&
             <Pressable style={styles.smallBtn} disabled={controlBusy} onPress={()=>void handleControl(activeRun.takeover?"handback":"takeover")}>
               <Text style={styles.smallBtnText}>{activeRun.takeover ? "交还重审":"接管"}</Text>
             </Pressable>}
@@ -618,7 +672,26 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
         </View>
       </View>
     );
-  const permission = <Text style={styles.runText}>{scope ? "确认分享本机当前差异 · "+scope.size+" 字符 · "+scope.digest.slice(0,8) : canWrite ? "已允许远程写入" : "只读连接 · 写入需在桌面授权"}</Text>;
+  const selectionSize = Math.max(0,sections.reduce((n,i)=>n+1+(scope?.choices?.[i]?.size ?? 0),-1));
+  const permission = scope ? <View style={{maxHeight:compactGroup ? 102:155}}>
+    <Text style={styles.runText}>已选 {sections.length} 个片段 · {selectionSize}/64000 字符 · 正文请在电脑核对</Text>
+    <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled">
+      {scope.choices?.map(({index,label,size,disabled})=>
+        <Pressable key={index} accessibilityRole="checkbox" disabled={disabled || remoteBusy}
+          accessibilityState={{checked:sections.includes(index),disabled}}
+          onPress={()=>setSections(old=>old.includes(index) ? old.filter(i=>i!==index) : [...old,index])}>
+          <Text style={[styles.chipText,{paddingVertical:7}]}>{sections.includes(index) ? "☑" : "☐"} {index+1}. {label} · {disabled?"需拆分":size+" 字符"}</Text>
+        </Pressable>)}
+    </ScrollView>
+  </View> : <Text style={styles.runText}>{canWrite ? "已允许远程写入" : "只读连接 · 写入需在桌面授权"}</Text>;
+  const invitees = mentionedMembers(remoteInput,activeGroup?.members ?? []);
+  const memberPicker = activeGroup && !scope && <ScrollView horizontal style={{flexGrow:0,maxHeight:44}}
+      contentContainerStyle={{gap:6,paddingHorizontal:12,alignItems:"center"}} keyboardShouldPersistTaps="handled">
+    {activeGroup.members.map(member=><Pressable key={member.id} style={[styles.chip,invitees.includes(member) && styles.chipActive]}
+      disabled={remoteBusy} onPress={()=>setRemoteInput((remoteInput.trim() ? remoteInput.trim()+" " : "")+"@"+member.displayName+" ")}>
+      <Text style={[styles.chipText,invitees.includes(member) && styles.chipTextActive]}>@{member.displayName}</Text>
+    </Pressable>)}
+  </ScrollView>;
   const modePicker = <View style={{paddingHorizontal:12,gap:8}}>
     {(!compactGroup || !scope) && permission}
     <View style={{flexDirection:"row",flexWrap:"wrap",gap:6}}>
@@ -841,7 +914,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
                   }}
                   contentContainerStyle={{ padding: 14, gap: 10 }}
                 >
-                  {compactGroup && <>{runActions}{modePicker}</>}
+                  {compactGroup && <>{runActions}{modePicker}{memberPicker}</>}
                   {chatLoading && <ActivityIndicator color={accent}/>}
                   {chatError && <Text accessibilityRole="alert" style={styles.errText}>无法读取群聊，正在重试…</Text>}
                   {hasOlder && activeGroup && <Pressable style={styles.smallBtn} onPress={()=>void refreshActiveChat(activeGroup.id,true,true)}>
@@ -851,10 +924,6 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
                     <Feather name="users" color={accent} size={28} />
                     <Text style={styles.cardTitle}>{activeGroup ? "发起对话" : "暂无群聊"}</Text>
                     <Text style={styles.hint}>{activeGroup ? "点选成员，输入你想讨论的问题" : "请先在桌面端创建群聊"}</Text>
-                    <View style={styles.rowGap}>{activeGroup?.members.map(m=>(
-                      <Pressable key={m.id} style={styles.chip} onPress={()=>setRemoteInput(v=>(v.trim() ? v.trim()+" " : "")+"@"+m.displayName+" ")}>
-                        <Text style={styles.chipText}>@{m.displayName}</Text>
-                      </Pressable>))}</View>
                   </View>}
                   {remoteMessages.map((m) => (
                     <View
@@ -873,6 +942,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
                   ))}
                 </ScrollView>
 
+                {!compactGroup && memberPicker}
                 {compactGroup ? scope && <View style={{paddingHorizontal:12}}>{permission}</View> : modePicker}
                 <View style={styles.composer}>
                   <TextInput placeholderTextColor={muted}
@@ -885,13 +955,13 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
                   />
                   <Pressable
                     style={[styles.primaryBtn, (!activeGroup || !remoteInput.trim()) && {opacity:0.5}]}
-                    disabled={remoteBusy || controlBusy || !activeGroup || !remoteInput.trim()}
+                    disabled={remoteBusy || controlBusy || !activeGroup || !remoteInput.trim() || (modeLocked && !draft.pending) || Boolean(scope && (!sections.length || selectionSize>64000))}
                     onPress={() => void handleSendRemote()}
                   >
                     {remoteBusy ? (
                       <ActivityIndicator color="#fff" />
                     ) : (
-                      <Text style={styles.primaryBtnText}>{scope?"确认":mode==="review_once"?"核对":"发送"}</Text>
+                      <Text style={styles.primaryBtnText}>{draft.pending?"核对送达":modeLocked?"需授权":scope?"确认":mode==="review_once"?"核对":mode==="chat" && remoteInput.trim() && !invitees.length?"留言":"发送"}</Text>
                     )}
                   </Pressable>
                 </View>

@@ -1,15 +1,16 @@
-import { GROUP_MESSAGE_BYTES, asksReadOnly, reviewPlan, parseMentions, presentationRequest, teamDelivery, unknownMention } from "./mentions.js";
+import { GROUP_MESSAGE_BYTES, asksReadOnly, reviewPlan, teamPool, textOnlyApp, parseMentions, presentationRequest, teamDelivery, unknownMention } from "./mentions.js";
 export { parseMentions };
-import { applyTurn, nextTurn, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
+import { applyTurn, nextTurn, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
 import { readyTeamTasks } from "./pipelines/teamDependencies.js";
 import { beforeWriting, checkFileScope, checkStagedFiles, planFiles, verifiedFiles, writtenFiles } from "./pipelines/teamFiles.js";
 import { inputRecorder } from "./agentInput.js";
 import { marker, revise, revisionPreview, visibleGroup } from "./turnRevision.js";
 import { deliverCodexMessage } from "./codexQueue.js";
-import { availableRoot, releaseWriter, reserveWriter } from "./workspaceWriters.js";
+import { availableRoot, releaseWriter, reserveWriter, writingGroup } from "./workspaceWriters.js";
+import { runTests, testCommand } from "./testExecution.js";
 import { createRunWorktree } from "./worktree.js";
 import { assessmentPrompt, describePosition, nextPosition, parsePosition, positionSchema, type Agreement } from "./reviewAgreement.js";
-import { assertVersion, baseline, contentMap, hasReviewEvidence, reconcileFindings, reviewSchema, type Finding, resolvedAll, selectSections, snapshot, snapshotDelivery, type ReviewSnapshot } from "./reviewEvidence.js";
+import { assertVersion, baseline, contentMap, hasReviewEvidence, reconcileFindings, reviewSchema, type Finding, resolvedAll, NoReviewDiff, selectSections, previewSnapshot, snapshot, snapshotDelivery, type ReviewSnapshot } from "./reviewEvidence.js";
 import {
   describeReport, parseReportDecision, reportApproved, reportContext, reportPrompt, reportSchema, type ReportDecision,
 } from "./reportReview.js";
@@ -18,7 +19,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { allowsGroupContext, ensureGroupContext, groupPrompt, manageMemory, prepareContext, type GroupContext } from "./groupContext.js";
+import { verifiedConstraints, allowsGroupContext, ensureGroupContext, groupPrompt, manageMemory, prepareContext, type GroupContext } from "./groupContext.js";
 import { consultationTurn } from "./consultation.js";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -94,6 +95,7 @@ export function abortAllActiveRuns(): number {
 }
 
 interface ActiveRunCtx {
+  testing?:boolean;
   desktop?: boolean;
   controller: AbortController;
   proc?: ChildProcess;
@@ -1091,6 +1093,56 @@ export function codexArguments(opts: {
   return args;
 }
 
+export async function runCodexCli(
+  opts: Pick<MemberCall,"ctx"|"readOnly"|"ephemeral"|"workspacePath"|"systemPrompt"|"prompt"|"onDelta">,
+  endpoint:string, model:string, resumeSessionId:string, onInput:ReturnType<typeof inputRecorder>, onSession?:(id:string)=>void,
+) {
+  const bin = findBinary(endpoint || "codex") ?? findCodexBinary();
+  if (!bin) {
+    return {
+      ok: false,
+      reply: "",
+      error: `未找到 codex 可执行文件：${endpoint}`,
+    };
+  }
+  const outputFile = join(tmpdir(), `relay-codex-${randomUUID()}.txt`);
+  const args = codexArguments(opts, model, outputFile, resumeSessionId);
+  onInput({ model: model, resumed: !!resumeSessionId,
+    messages: [{ role: "user", content: args[args.length - 1] }] });
+  const parser = new CodexCliStreamState();
+  let streamedLen = 0;
+  const res = await spawnCollected(opts.ctx, bin, args, {
+    cwd: resumeSessionId && opts.workspacePath && existsSync(opts.workspacePath)
+      ? opts.workspacePath
+      : undefined,
+    timeoutMs: DEFAULT_TIMEOUT_MS,
+    outputFile,
+    emptyMessage: "Codex 未返回有效文本结果",
+    startErrorPrefix: "启动 Codex 失败",
+    onDelta: (rawStdout) => {
+      const slice = rawStdout.slice(streamedLen);
+      streamedLen = rawStdout.length;
+      if (!slice) return;
+      for (const ev of parser.pushChunk(slice)) {
+        if (ev.type === "session" && !opts.ephemeral) {
+          onSession?.(ev.sessionId);
+        } else if (ev.type === "delta" || ev.type === "message") {
+          opts.onDelta?.(ev.text);
+        }
+      }
+    },
+  });
+  for (const ev of parser.flush()) {
+    if (ev.type === "session" && !opts.ephemeral) {
+      onSession?.(ev.sessionId);
+    }
+  }
+  if (!res.ok && parser.lastError && !res.error) {
+    return { ok: false, reply: res.reply, error: parser.lastError };
+  }
+  return res;
+}
+
 interface MemberCall {
   messageId: string;
   history?: ChatTurnMessage[];
@@ -1157,7 +1209,7 @@ async function executeMember(opts: MemberCall) {
 }
 
 async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
-  ok: boolean; reply: string; error: string; unconfirmed?: boolean;
+  ok: boolean; reply: string; error: string; unconfirmed?: boolean; truncated?:boolean;
 }> {
   const agent = loadAgentForMember(opts.dataDir, String(opts.member.agentId));
   const kind = String(agent.kind);
@@ -1348,65 +1400,17 @@ async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
         },
       });
       return { ...recordFinish({ ok: res.ok, reply: res.reply, error: res.error }),
-        unconfirmed: res.unconfirmed };
+        truncated:res.truncated,unconfirmed: res.unconfirmed };
     } finally {
       opts.ctx.agSession = undefined;
     }
   }
   if (kind === "codex_cli") {
-    const bin = findBinary(String(agent.endpoint) || "codex") ?? findCodexBinary();
-    if (!bin) {
-      return {
-        ok: false,
-        reply: "",
-        error: `未找到 codex 可执行文件：${agent.endpoint}`,
-      };
-    }
-    const runCodexOnce = async (resumeSessionId: string) => {
-      const outputFile = join(tmpdir(), `relay-codex-${randomUUID()}.txt`);
-      const args = codexArguments(opts, String(agent.model || ""), outputFile, resumeSessionId);
-      onInput({ model: String(agent.model || ""), resumed: !!resumeSessionId,
-        messages: [{ role: "user", content: args[args.length - 1] }] });
-      const parser = new CodexCliStreamState();
-      let streamedLen = 0;
-      const res = await spawnCollected(opts.ctx, bin, args, {
-        cwd: resumeSessionId && opts.workspacePath && existsSync(opts.workspacePath)
-          ? opts.workspacePath
-          : undefined,
-        timeoutMs: DEFAULT_TIMEOUT_MS,
-        outputFile,
-        emptyMessage: "Codex 未返回有效文本结果",
-        startErrorPrefix: "启动 Codex 失败",
-        onDelta: (rawStdout) => {
-          const slice = rawStdout.slice(streamedLen);
-          streamedLen = rawStdout.length;
-          if (!slice) return;
-          for (const ev of parser.pushChunk(slice)) {
-            if (ev.type === "session" && !opts.ephemeral) {
-              opts.member.sessionId = ev.sessionId;
-              updateMemberSession(opts.dataDir, String(opts.member.id), ev.sessionId, point.revision);
-            } else if (ev.type === "delta" || ev.type === "message") {
-              opts.onDelta?.(ev.text);
-            }
-          }
-        },
-      });
-      for (const ev of parser.flush()) {
-        if (ev.type === "session" && !opts.ephemeral) {
-          opts.member.sessionId = ev.sessionId;
-          updateMemberSession(opts.dataDir, String(opts.member.id), ev.sessionId, point.revision);
-        }
-      }
-      if (!res.ok && parser.lastError && !res.error) {
-        return { ok: false, reply: res.reply, error: parser.lastError };
-      }
-      return res;
-    };
-
-    const existingSessionId = opts.ephemeral
-      ? ""
-      : String(opts.member.sessionId ?? "").trim();
-    return recordFinish(await runCodexOnce(existingSessionId));
+    const session = opts.ephemeral ? "" : String(opts.member.sessionId ?? "").trim();
+    return recordFinish(await runCodexCli(opts, String(agent.endpoint), String(agent.model || ""), session, onInput, id=>{
+      opts.member.sessionId = id;
+      updateMemberSession(opts.dataDir,String(opts.member.id),id,point.revision);
+    }));
   }
   if (kind === "antigravity_cli") {
     const bin = findBinary(String(agent.endpoint) || "agy");
@@ -1601,13 +1605,15 @@ interface Checkpoint {
   pendingEpoch?: number;
   confirmOnRestart?: boolean;
   needsDesktop?: boolean;
+  constraints?: string[];
   inquiry?: boolean;
+  teamCandidates?: string[];
   remoteReadOnly?: boolean;
   desktopThread?: string;
   workspace?: string;
   base?: string;
   version?: ReviewSnapshot;
-  test?: {status: keyof typeof testLabels; detail:string; digest:string};
+  test?: {status: keyof typeof testLabels; detail:string; digest:string; source?:"automatic"|"manual";exitCode?:number|null;command?:string;environment?:string};
   lastRejection?: string;
   stalled?: boolean;
   agreement?: Agreement;
@@ -1617,7 +1623,9 @@ interface Checkpoint {
   targets: string[];
   images: string[];
   round: number;
-  delivered?: { diff: string; artifacts: PipelineArtifact[]; reportMessageId?: string };
+  delivered?: { diff: string; artifacts: PipelineArtifact[]; reportMessageId?: string; sourcePartial?:string };
+  retryReview?:{kind:"report"|"diff"|"review";stamp:string;partial?:string};
+  reviewOnlyRetry?:boolean;
   reportReview?: { decision: ReportDecision | null; version: string; messageId: string };
   feedback?: string[];
   findings?: Finding[];
@@ -1655,7 +1663,8 @@ function recordReview(point: Checkpoint, version: ReviewSnapshot, reviewer: Data
 }
 
 function fullRequirement(original: string, point: Checkpoint) {
-  return original + (point.supplement ? "\n补充要求：" + point.supplement : "");
+  const pins = point.constraints?.length ? "\n本轮用户确认的固定约束（不改变分工或权限）：" + JSON.stringify(point.constraints) : "";
+  return original + pins + (point.supplement ? "\n补充要求：" + point.supplement : "");
 }
 
 // A report must remain attributable to the developer who answered this
@@ -1667,10 +1676,15 @@ function assertReportSource(dir: string, runId: string, point: Checkpoint, devel
   if (!id || !report || !point.workspace || version.base !== point.base ||
       version.reportContext !== reportContext(id, requirement) || point.delivered?.diff ||
       point.findings?.length || point.feedback?.length || point.test ||
-      !withDb(dir, db => db.prepare(
-        "SELECT 1 FROM group_messages WHERE id=? AND run_id=? AND member_id=? AND sender_kind='agent' " +
-        "AND status='succeeded' AND content=? AND diff_text=''"
-      ).get(id, runId, String(developer.id), report)))
+      !withDb(dir, db => point.delivered?.sourcePartial
+        ? db.prepare(`SELECT 1 FROM group_messages s JOIN group_messages p ON p.run_id=s.run_id
+            WHERE s.id=? AND s.run_id=? AND s.sender_kind='system' AND s.content=? AND p.id=?
+            AND p.member_id=? AND p.sender_kind='agent' AND p.status='failed'`)
+            .get(id,runId,report,point.delivered.sourcePartial,String(developer.id))
+        : db.prepare(
+          "SELECT 1 FROM group_messages WHERE id=? AND run_id=? AND member_id=? AND sender_kind='agent' " +
+          "AND status='succeeded' AND content=? AND diff_text=''"
+        ).get(id, runId, String(developer.id), report)))
     throw Error("报告原文、需求或归属已变化，请重新核对");
 }
 
@@ -1894,7 +1908,8 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
   if (!state || !profiles) throw Error("旧团队任务缺少独立认领记录，请核对后重新发起");
   // A project Sidecar cannot stand in for a grant with no workspace.
   // Checking readiness must never install a manifest or open a new scope.
-  const antigravityPrivate = !workspacePath && !point.remoteReadOnly && !images?.length &&
+  if (point.teamCandidates) members = members.filter(m=>point.teamCandidates!.includes(String(m.id)));
+  const antigravityPrivate = !point.remoteReadOnly && !images?.length &&
     members.some(member => member.agentKind === "antigravity_desktop") &&
     (await checkAntigravityScope(dataDir, "", true)).ready;
   const context = {project:Boolean(workspacePath), slides:state.slides, antigravityPrivate,
@@ -1919,9 +1934,13 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
     if (Object.hasOwn(profiles, descriptor.id)) descriptor.description = profiles[descriptor.id];
     roster.set(descriptor.id, descriptor);
   }
+  if (point.teamCandidates) {
+    const missing = members.find(m=>!roster.has(String(m.id)));
+    if (missing) throw Error("@" + missing.displayName + " 暂不能参与分工，请检查连接、附件或授权");
+  }
   const leader = roster.get(String(opts.targets[0]?.id));
   if (!leader && opts.targets[0]?.agentKind === "antigravity_desktop")
-    throw Error("Antigravity 团队分工需要无项目、无图片的本机群和已授权的私聊连接");
+    throw Error("Antigravity 分工需要已连接的文本会话，请检查连接并移除图片");
   if (!leader) throw Error("负责人连接不可用或无法隔离只读任务，请检查连接和附件支持");
   // An acting lead keeps their role instructions but cannot claim project
   // work. Advertise the same read-only scope as the actual execution turn.
@@ -2019,7 +2038,7 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         ? mkdtempSync(join(tmpdir(), "relay-team-turn-")) : undefined;
       const result = await executeMember({
         messageId: String(msg.id),
-        dataDir, runId, ctx, member, workspacePath:isolated ?? workspacePath,
+        dataDir, runId, ctx, member, workspacePath:textOnlyApp(member.agentKind) ? "" : isolated ?? workspacePath,
         images:turn.kind === "team_profile" ? undefined : images, secrets, readOnly, ephemeral:true,
         systemPrompt:teamInstructions(role, descriptor, leaderPrompt, state.slides, !readOnly, turn.kind) +
           (rule && turn.kind !== "team_profile" ? "\n" + rule : ""),
@@ -2038,7 +2057,8 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         if (findUnexpectedChanges(beforeSnap, after).length)
           throw Error(readOnly ? "只读期间工作区变化" : "存在分工清单之外的工作区变化");
       }
-      const outputs = writtenFiles(workspacePath, before, Boolean(previous));
+      const rechecking = previous && state.pending.find(item => item.task === task)?.allowUnchanged;
+      const outputs = writtenFiles(workspacePath, before, rechecking ? "dependency" : Boolean(previous));
       let content: string;
       if (turn.kind === "team_profile") {
         const description = parseProfile(result.reply, role);
@@ -2141,7 +2161,7 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
           runId,
           ctx,
           member,
-          workspacePath: point.discussion && member.agentKind === "antigravity_desktop" ? "" : workspacePath,
+          workspacePath: point.discussion && textOnlyApp(member.agentKind) ? "" : workspacePath,
           prompt: turn?.prompt ?? context.prompt,
           history: context.history,
           systemPrompt: point.inquiry ? [roleSpec.effectivePrompt,context.rule,"仅只读调查并回答用户问题，不修改文件，不作交付验收。"].filter(Boolean).join("\n")
@@ -2211,7 +2231,11 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
             status: cancelled ? "cancelled" : "failed",
             error: res.error,
           });
-          if (!point.discussion || cancelled || readonlyViolations.length) {
+          // Never continue through an uncertain write or a changed workspace.
+          // Independent readers can still answer the original request.
+          const independent = turns.length > 1 && readOnly && turns.slice(index+1).every(next=>
+            point.inquiry || point.remoteReadOnly || memberRoleSpec(dataDir,next).accessMode !== "workspace_write");
+          if ((!point.discussion && !independent) || cancelled || readonlyViolations.length || ("unconfirmed" in res && res.unconfirmed)) {
             updateRun(dataDir, runId, { state: cancelled ? "stopped" : "failed", activeMemberId: "" });
             return;
           }
@@ -2423,6 +2447,19 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
             error: devRes.error,
             diffText: diff,
           });
+          if (!cancelled && "truncated" in devRes && devRes.truncated && point.base && devRes.reply) {
+            // A terminal clipped reply is evidence of completion, never a
+            // delivery. Freeze the actual worktree before offering recovery.
+            const stamp = teamWorkspaceDigest(contentMap(workspacePath))!;
+            let kind:"diff"|"report" = "diff";
+            try { snapshot(workspacePath,point.base); }
+            catch (error) {
+              if (!(error instanceof NoReviewDiff) || roundNum !== 1 || point.version || point.feedback?.length) throw error;
+              kind = "report";
+            }
+            point.retryReview = {kind,stamp,partial:String(devMsg.id)};
+            checkpoint();
+          }
           updateRun(dataDir, runId, {
             state: cancelled ? "stopped" : "failed",
             activeMemberId: "",
@@ -2560,6 +2597,10 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
       if (revRes.ok && revRes.reply) updateMessage(dataDir, String(revMsg.id), {content:revRes.reply});
       if (!revRes.ok) {
         const cancelled = ctx.controller.signal.aborted;
+        if (!cancelled && point.delivered && point.version) {
+          point.retryReview = {kind:"review",stamp:point.version.digest};
+          checkpoint();
+        }
         finishRunStep(dataDir, revStepId, {
           status: cancelled ? "cancelled" : "failed",
           error: revRes.error,
@@ -2689,7 +2730,7 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
       }
 
       blockingFeedback = point.feedback ?? blocking;
-      if (!point.stalled && roundNum < limit) {
+      if (!point.reviewOnlyRetry && !point.stalled && roundNum < limit) {
         point.round = roundNum + 1;
         delete point.delivered;
         checkpoint();
@@ -2704,7 +2745,7 @@ async function runPipeline(opts: PipelineOptions): Promise<void> {
         insertMessage(dataDir, {
           groupId,
           senderKind: "system",
-          content: point.stalled ? "交付内容和阻塞项均未变化，已暂停返修。请补充要求或接管。" :
+          content: point.reviewOnlyRetry ? "复审仍有阻塞项，请核对后决定是否返修。" : point.stalled ? "交付内容和阻塞项均未变化，已暂停返修。请补充要求或接管。" :
             `已完成 ${limit} 轮，仍有阻塞项。请核对后追加一次返修或接管。`,
           runId,
           mode,
@@ -2811,6 +2852,10 @@ export function getChatState(dataDir: string, params: Data): Data {
     return {
       group,
       pendingRuns,
+      receipt:typeof params._remoteWrite === "boolean" && typeof params.receiptId === "string" &&
+        params.receiptId.length <= 128 ? Boolean(db.prepare(
+          "SELECT 1 FROM chat_commands WHERE group_id=? AND command_id=?").get(groupId,params.receiptId)) : undefined,
+      writingGroup:lightweight ? undefined : writingGroup(db,String(group.workspacePath ?? "")),
       pendingWriter: writer ? {
         runId: writer.run_id, root: writer.root, settling: activeRuns.has(String(writer.run_id)),
         antigravity: writer.session && typeof params._remoteWrite !== "boolean"
@@ -2822,15 +2867,28 @@ export function getChatState(dataDir: string, params: Data): Data {
       lastTurn: lightweight || writer || runRow && activeRuns.has(runRow.id)
         ? undefined : revisionPreview(db,{kind:"group",id:groupId}),
       activeRun: activeRun
-        ? { ...activeRun, canExtend: canExtend(activeRun, point), steps: stepRows.map(rowToRunStep),
+        ? { ...activeRun,
+            desktopResume:Boolean(point?.context || point?.needsDesktop || point?.consultation || point?.takeover ||
+              point?.constraints || (params._remoteWrite===false && !point?.remoteReadOnly) ||
+              (point?.teamCalls && point.team && point.team.step>=point.teamCalls.limit)),
+            canExtend: canExtend(activeRun, point), steps: stepRows.map(rowToRunStep),
             teamCalls:point?.team && point.teamCalls ? {
               used:point.team.step, limit:point.teamCalls.limit, estimatedTotal:activeRun.maxSteps,
               exhausted:!point.team.approved && !point.teamCalls.inFlight.length && point.team.step >= point.teamCalls.limit,
             } : undefined,
+            teamTasks:!lightweight && activeRun.state === "awaiting_accept" && point?.team?.approved && point.teamCalls &&
+              point.team.profiles && !point.remoteReadOnly && point.team.step + 3 <= MAX_TEAM_CALLS
+              ? point.team.plan?.delegations.map(({memberName,task},i) => ({id:i + 1,memberName,task})) : undefined,
             approvedSections: activeRun.mode === "review_once" && point?.takeover &&
               typeof params._remoteWrite !== "boolean" ? point.version?.sections ?? [] : undefined,
+            retryReview:!lightweight && activeRun.state === "failed" && point?.retryReview
+              ? {kind:point.retryReview.kind,stamp:point.retryReview.stamp} : undefined,
             reportOutcome:point?.reportReview ? point.reportReview.decision?.outcome ?? "needs_info" : undefined,
-            partial:Boolean(point?.version?.scope), version: point?.version?.digest, workspace:point?.workspace, test:point?.test,
+            partial:Boolean(point?.version?.scope), version: point?.version?.digest ?? point?.deliveryMessageId,
+            testCommand:!lightweight && activeRun.state==="awaiting_accept" && activeRun.mode==="repair_review" &&
+              activeRun.latestVerdict==="approved" && point?.workspace && point.version?.diff && !point.takeover
+                ? testCommand(point.workspace).join(" ") : undefined,
+            workspace:point?.workspace, test:point?.test,
             findings:point?.findings ?? [], takeover:Boolean(point?.takeover), blocking:point?.feedback ?? [] }
         : null,
     };
@@ -2845,6 +2903,7 @@ export function sendChat(dataDir: string, params: Data): Data {
     const command = params.commandId ? validText(params.commandId, 128).trim() : "";
     const fingerprint = createHash("sha256").update(JSON.stringify([
       params.content, params.body, params.mode, params.images, params.version, params.sections,
+      ...(params.pinIds === undefined ? [] : [{pinIds:params.pinIds}]),
       ...(params.teamCallLimit !== undefined ? [{teamCallLimit:params.teamCallLimit}] : []),
       ...(params.desktopThread ? [params.desktopThread, params.desktopMember] : []),
       ...(params.deliveryId !== undefined || params.fresh !== undefined ?
@@ -2933,6 +2992,13 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   const members = group.members as Data[];
   if (!members.length) throw new Error("请先配置群成员");
   const body = typeof params.body === "string" ? params.body : content;
+  if (typeof params._remoteWrite === "boolean") {
+    if (params.expectedScope !== undefined && params.expectedScope !== group.scopeRevision)
+      throw Error("群成员或权限已更新，请重新核对");
+    if (params.mentionIds !== undefined &&
+        JSON.stringify(params.mentionIds) !== JSON.stringify(parseMentions(body,members).map(m=>m.id)))
+      throw Error("点名与桌面不一致，请重新选择成员");
+  }
   const delivery = mode === "team" ? teamDelivery(body, members) : null;
   const presentation = mode === "team" ? presentationRequest(body, members) : null;
   if (presentation?.error) throw Error(presentation.error);
@@ -2947,7 +3013,19 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   if (discussion && !targets.length) throw new Error("没有匹配到受邀成员，请重新选择");
   if (mode === "team" && /^\/(?:讨论|分工)$/u.test(body.trim())) throw new Error("请输入问题或任务");
 
+  const pool = mode === "team" && !discussion
+    ? teamPool(body,members,Boolean(images.length),params._remoteWrite === false) : null;
+  if (pool) {
+    const unsupported = pool.excluded.find(member=>pool.limited || member === targets[0]);
+    if (unsupported) throw Error("@" + unsupported.displayName + " 暂不能参与分工，请检查连接和附件");
+    if (pool.eligible.length < 2) throw Error("没有能独立认领的成员，请检查其他成员的连接和只读能力");
+  }
   const useContext = allowsGroupContext(params,mode,discussion);
+  if (params.pinIds !== undefined && (params._desktop !== true || typeof params._remoteWrite === "boolean" ||
+      !discussion && mode !== "review_once" && mode !== "repair_review"))
+    throw Error("本轮不支持单独选择约束");
+  const constraints = params.pinIds === undefined ? undefined :
+    withDb(dataDir,db=>verifiedConstraints(db,groupScope(dataDir,group),params.pinIds));
   const plan = mode === "repair_review" || mode === "review_once" ? reviewPlan(mode,members,targets,body) : undefined;
   if (plan?.error) throw Error(plan.error);
   const inquiry = Boolean(plan?.inquiry || (mode === "chat" && asksReadOnly(body)));
@@ -3011,7 +3089,8 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
       )
       .get(groupId) as { id?: string } | undefined;
     if (!inquiry && !discussion && !presentation && params._remoteWrite !== false && (mode === "chat" || mode === "team") &&
-        (desktopThread || (mode === "team" ? members : targets).some(m => memberRoleSpec(dataDir, m).accessMode === "workspace_write"))) {
+        (desktopThread || (pool ? pool.eligible.filter(m=>m !== targets[0] && !textOnlyApp(m.agentKind) && m.agentKind !== "openai_compat") : targets)
+          .some(m => memberRoleSpec(dataDir, m).accessMode === "workspace_write"))) {
       availableRoot(db, String(group.workspacePath ?? ""));
     }
     if (busy?.id) {
@@ -3039,12 +3118,16 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
     confirmOnRestart: Boolean(desktopThread) || members.some(m => m.agentKind === "antigravity_desktop") || typeof params._remoteWrite === "boolean" || Object.keys(secrets).length > 0 ||
       withDb(dataDir, db => Boolean(db.prepare(`SELECT 1 FROM group_members m
         JOIN agent_connections a ON a.id=m.agent_id WHERE m.group_id=? AND a.has_secret=1`).get(groupId))),
+    constraints,
+    teamCandidates:pool?.limited ? pool.eligible.map(m=>String(m.id)) : undefined,
     inquiry, remoteReadOnly: params._remoteWrite === false,
     revision: Number(group.scopeRevision ?? group.revision), targets: targets.map(t => String(t.id)), images, round: 1,
   };
   if (mode === "review_once") {
-    const version = snapshot(String(group.workspacePath ?? ""));
+    const version = previewSnapshot(String(group.workspacePath ?? ""));
     if (params.version !== version.digest) throw new Error("请先预览并确认本次审查范围");
+    if (typeof params._remoteWrite === "boolean" && !Array.isArray(params.sections))
+      throw Error("请重新选择要审查的片段，或在电脑上确认");
     point.version = selectSections(version,params.sections);
   } else if (mode === "repair_review") {
     point.base = baseline(String(group.workspacePath ?? ""));
@@ -3094,7 +3177,7 @@ export function stopRun(dataDir: string, params: Data): Data {
     groupId: String(run.groupId),
     senderKind: "system",
     content: run.state === "awaiting_accept"
-      ? "已结束审查，保留交付记录。"
+      ? run.mode === "team" ? "已结束团队任务，保留交付记录。" : "已结束审查，保留交付记录。"
       : "已停止任务，保留已完成的步骤，不再自动交接。外部执行的停止状态以宿主为准。",
     runId,
     mode: String(run.mode),
@@ -3110,6 +3193,7 @@ export function pauseRun(dataDir: string, params: Data): Data {
     throw new Error("仅运行中的任务可以暂停");
   }
   const ctx = activeRuns.get(runId);
+  if (ctx?.testing) throw Error("请等待测试结束或停止任务");
   if (ctx) ctx.paused = true;
   updateRun(dataDir, runId, {
     state: "paused",
@@ -3135,7 +3219,7 @@ export function resumeRun(dataDir: string, params: Data): Data {
   assertOnlyRun(dataDir,run);
   const point = readCheckpoint(dataDir, runId);
   if (point.takeover) throw new Error("请先交还任务");
-  if ((point.context || point.consultation) && typeof params._remoteWrite === "boolean")
+  if ((point.context || point.consultation || point.constraints) && typeof params._remoteWrite === "boolean")
     throw Error("群记忆或会商任务请在桌面恢复");
   if (point.needsDesktop && typeof params._remoteWrite === "boolean")
     throw new Error("重启后请在桌面核对授权并恢复任务");
@@ -3262,8 +3346,7 @@ function acceptVersion(dataDir: string, params: Data): Data {
       throw new Error("请提供本版测试通过记录或明确免测原因");
   }
   if (run.mode === "team" && !point.discussion) {
-    if (!point.team?.approved || !point.deliveryMessageId) throw Error("团队任务尚未通过负责人逐项复核");
-    verifiedFiles(String(group.workspacePath ?? ""), teamFiles(point.team));
+    verifyTeamDelivery(dataDir,run,point,params,String(group.workspacePath ?? ""));
   }
   updateRun(dataDir, runId, { state: "accepted", activeMemberId: "" });
   logInfo("chat.accept", { groupId: run.groupId, runId }, dataDir);
@@ -3277,7 +3360,177 @@ function acceptVersion(dataDir: string, params: Data): Data {
   return { run: getRun(dataDir, runId) };
 }
 
+function verifyTeamDelivery(dir:string, run:Data, point:Checkpoint, params:Data, workspace:string) {
+  const {team,deliveryMessageId} = point;
+  if (!team?.approved || !deliveryMessageId || team.pending.length || point.teamCalls?.inFlight.length)
+    throw Error("团队任务尚未通过负责人逐项复核");
+  // Older clients did not send a token. Once an item has been returned,
+  // require the new delivery ID even if the caller lacks a cached version.
+  if ((team.returned || params.version !== undefined) && params.version !== deliveryMessageId)
+    throw Error("交付版本已更新，请刷新");
+  const message = withDb(dir,db=>db.prepare(
+    "SELECT content,presentation_json FROM group_messages WHERE id=? AND run_id=? AND group_id=? " +
+    "AND member_id=? AND sender_kind='agent' AND status='succeeded'"
+  ).get(deliveryMessageId,String(run.id),String(run.groupId),team.leaderId ?? ""));
+  if (team.step !== run.currentStep || message?.content !== team.approved.content ||
+      team.approved.presentation && message.presentation_json !== JSON.stringify(team.approved.presentation))
+    throw Error("团队交付记录不完整或已变化，请核对");
+  verifiedFiles(workspace,teamFiles(team));
+}
+
+function returnTeamDelivery(dir:string, params:Data) {
+  if (typeof params._remoteWrite === "boolean") throw Error("请在桌面选择团队返修任务");
+  const runId = validText(params.runId,128);
+  const resume = withTx(dir, db => {
+    const run = getRun(dir,runId);
+    if (!run || run.mode !== "team" || run.state !== "awaiting_accept" || params.epoch !== run.controlEpoch)
+      throw Error("任务已更新，请刷新");
+    const groupId = String(run.groupId);
+    assertOpen(dir,"group",groupId);
+    if (db.prepare("SELECT 1 FROM group_runs WHERE group_id=? AND state IN ('running','paused')").get(groupId) ||
+        [...activeRuns.keys()].some(id => getRun(dir,id)?.groupId === groupId))
+      throw Error("请等待本群当前任务结束再退回");
+    const point = readCheckpoint(dir,runId);
+    const {team,teamCalls:calls} = point;
+    if (!team?.profiles || !calls || point.remoteReadOnly || point.takeover || point.needsDesktop ||
+        !params.version || params.version !== point.deliveryMessageId)
+      throw Error("请先核对团队版本与授权");
+    const group = getGroup(dir,{id:groupId});
+    assertBinding(dir,group,point);
+    const workspace = String(group.workspacePath ?? "");
+    verifyTeamDelivery(dir,run,point,params,workspace);
+    if (workspace) availableRoot(db,workspace);
+    if (calls.workspaceDigest && calls.workspaceDigest !== teamWorkspaceDigest(snapshotWorkspaceChanges(workspace)))
+      throw Error("交付后工作区已变化，请核对后重新发起");
+    const message = returnTeamTasks(team,params.tasks,params.detail);
+    const minimum = team.step + team.pending.length * 2 + 1;
+    if (minimum > MAX_TEAM_CALLS) throw Error("剩余调用次数不足以完成返修，请重新发起");
+    teamCallLimit(calls.limit);
+    delete point.deliveryMessageId;
+    point.round = team.round;
+    const exhausted = team.step >= calls.limit;
+    persistCheckpoint(dir,runId,point);
+    updateRun(dir,runId,{state:"paused",round:point.round,maxRounds:Math.max(Number(run.maxRounds),point.round),
+      maxSteps:minimum,controlEpoch:Number(run.controlEpoch) + 1,artifactsJson:"[]"});
+    insertMessage(dir,{groupId,runId,mode:"team",senderKind:"system",
+      content:message + (exhausted ? "\n已达到调用上限，请在桌面追加调用或停止任务。" : "")});
+    return !exhausted;
+  });
+  return resume ? resumeRun(dir,{...params,teamCallLimit:undefined}) : {run:getRun(dir,runId)};
+}
+
+function recoverReview(dir:string,params:Data):Data {
+  if (params._desktop !== true || typeof params._remoteWrite === "boolean") throw Error("请在桌面核对原始交付");
+  const runId = validText(params.runId,128);
+  withTx(dir,db=>{
+    const run = getRun(dir,runId);
+    if (!run || run.mode !== "repair_review" || run.state !== "failed" || activeRuns.has(runId) ||
+        run.controlEpoch !== params.epoch) throw Error("原任务已更新，请刷新");
+    assertOnlyRun(dir,run);
+    const point = readCheckpoint(dir,runId);
+    const retry = point.retryReview;
+    const workspace = point.workspace;
+    if (!retry || retry.stamp !== params.version || !workspace || !point.base || point.takeover)
+      throw Error("没有可恢复的交付");
+    const groupId = String(run.groupId);
+    assertBinding(dir,getGroup(dir,{id:groupId}),point);
+    availableRoot(db,workspace);
+    if (retry.kind === "review") {
+      if (!point.delivered || point.version?.digest !== retry.stamp) throw Error("原交付已失效");
+      assertVersion(workspace,point.version);
+    } else {
+      if (retry.stamp !== teamWorkspaceDigest(contentMap(workspace))) throw Error("工作树已变化，不能复用原交付");
+      const source = db.prepare(`SELECT content FROM group_messages WHERE id=? AND run_id=? AND group_id=?
+        AND sender_kind='agent' AND member_id=? AND status='failed'`)
+        .get(retry.partial ?? "",runId,groupId,point.targets[0]);
+      if (!source?.content) throw Error("原始答复不可用");
+      if (retry.kind === "report") {
+        const full = validText(params.detail,64000).trim();
+        const partial = String(source.content).trim();
+        if (full.length <= partial.length || !full.startsWith(partial.slice(0,120))) throw Error("请补交原应用中同一轮的完整答复");
+        const report = "【用户从原应用补交，未由宿主验证全文】\n" + full;
+        const msg = insertMessage(dir,{groupId,runId,mode:String(run.mode),senderKind:"system",content:report});
+        const id = String(msg.id);
+        point.version = snapshotDelivery(workspace,point.base,report,
+          reportContext(id,fullRequirement(String(run.requirement),point)));
+        if (point.version.report !== report) throw Error("交付类型已变化");
+        point.delivered = {diff:"",artifacts:[],reportMessageId:id,sourcePartial:retry.partial};
+      } else {
+        point.version = snapshot(workspace,point.base);
+        point.delivered = {diff:point.version.diff,artifacts:collectWorkspaceArtifacts({
+          workspacePath:workspace,diffText:point.version.diff,
+        })};
+      }
+      delete point.test;
+    }
+    delete point.retryReview;
+    point.reviewOnlyRetry = true;
+    persistCheckpoint(dir,runId,point);
+    // Normal updates cannot revive a terminal run. Only the checked desktop
+    // recovery action may reopen this exact failed epoch, for read-only review.
+    const reopened = db.prepare(`UPDATE group_runs SET state='paused', control_epoch=control_epoch+1,
+      latest_diff=?,artifacts_json=?,updated_at=? WHERE id=? AND state='failed' AND control_epoch=?`)
+      .run(point.delivered.diff,serializeArtifacts(point.delivered.artifacts),nowIso(),runId,Number(run.controlEpoch));
+    if (!reopened.changes) throw Error("原任务已更新，请刷新");
+    insertMessage(dir,{groupId,runId,mode:String(run.mode),senderKind:"system",
+      content:"已核对原工作树，仅重试独立审查。"});
+  });
+  return resumeRun(dir,params);
+}
+
+function testDelivery(dir:string,params:Data) {
+  const id = validText(params.runId,128);
+  const run = getRun(dir,id);
+  if (params._desktop !== true || typeof params._remoteWrite === "boolean" || !run ||
+      run.mode !== "repair_review" || run.latestVerdict !== "approved" ||
+      run.state !== "awaiting_accept" || params.epoch !== run.controlEpoch || activeRuns.has(id))
+    throw Error("仅支持桌面端测试待验收的已复审补丁");
+  assertOnlyRun(dir,run);
+  const groupId = String(run.groupId);
+  const point = readCheckpoint(dir,id);
+  const {workspace,version} = point;
+  if (!workspace || point.takeover || !version?.diff || params.version !== version.digest || point.retryReview)
+    throw Error("当前版本不可测试");
+  const command = testCommand(workspace);
+  if (params.command !== command.join(" ")) throw Error("测试命令已变化，请重新确认");
+  assertBinding(dir,getGroup(dir,{id:groupId}),point);
+  assertVersion(workspace,version);
+  const ctx:ActiveRunCtx = {paused:false,controller:new AbortController(),testing:true};
+  withTx(dir,()=>{
+    reserveWriter(dir,id,workspace);
+    delete point.test;
+    persistCheckpoint(dir,id,point);
+    updateRun(dir,id,{state:"running",controlEpoch:Number(run.controlEpoch)+1});
+    insertMessage(dir,{groupId,runId:id,mode:"repair_review",senderKind:"system",content:"正在测试 · " + params.command});
+  });
+  activeRuns.set(id,ctx);
+  void runTests(workspace,command,child=>{ctx.proc=child;},killProcessGroup).then(result=>{
+    if (ctx.controller.signal.aborted) return;
+    assertBinding(dir,getGroup(dir,{id:groupId}),point);
+    assertVersion(workspace,version);
+    withTx(dir,()=>{
+      point.test = {...result,digest:version.digest,source:"automatic"};
+      persistCheckpoint(dir,id,point);
+      insertMessage(dir,{groupId,runId:id,mode:"repair_review",senderKind:"system",
+        content:"自动测试 · " + testLabels[result.status] + " · " + result.detail + " · " + version.digest.slice(0,12)});
+      updateRun(dir,id,{state:"awaiting_accept",controlEpoch:Number(run.controlEpoch)+2});
+    });
+  }).catch(()=>{
+    if (ctx.controller.signal.aborted) return;
+    insertMessage(dir,{groupId,runId:id,mode:"repair_review",senderKind:"system",
+      content:"测试未完成或版本已变化，请核对工作树后重审。"});
+    updateRun(dir,id,{state:"awaiting_accept",controlEpoch:Number(run.controlEpoch)+2});
+  }).finally(()=>{
+    releaseWriter(dir,id);
+    activeRuns.delete(id);
+  });
+  return {run:getRun(dir,id)};
+}
+
 function reviewControl(dir: string, params: Data): Data {
+  if (params.action === "autoTest") return testDelivery(dir,params);
+  if (params.action === "retryReview") return recoverReview(dir,params);
+  if (params.action === "teamReturn") return returnTeamDelivery(dir,params);
   const runId = validText(params.runId, 128);
   const run = getRun(dir, runId);
   if (!run || !["repair_review","review_once"].includes(String(run.mode)) ||
@@ -3292,6 +3545,7 @@ function reviewControl(dir: string, params: Data): Data {
     throw new Error("任务已更新，请刷新");
   const workspace = point.workspace ?? String(group.workspacePath);
   const action = params.action;
+  delete point.reviewOnlyRetry;
   if (action === "return" && run.mode === "review_once" && point.version)
     assertVersion(workspace, point.version);
   let resume = false;
@@ -3321,7 +3575,7 @@ function reviewControl(dir: string, params: Data): Data {
     const detail = validText(params.detail, 2000);
     if (["passed", "waived", "failed"].includes(status) && !hasReviewEvidence(detail))
       throw Error("请填写具体测试结果、失败依据或免测原因");
-    point.test = {status:status as NonNullable<Checkpoint["test"]>["status"], detail, digest:point.version.digest};
+    point.test = {source:"manual",status:status as NonNullable<Checkpoint["test"]>["status"], detail, digest:point.version.digest};
     message = "人工测试记录 · " + testLabels[point.test.status] + " · " + point.test.detail;
     if (status === "failed") {
       if (point.round < Number(run.maxRounds)) {
@@ -3348,7 +3602,7 @@ function reviewControl(dir: string, params: Data): Data {
       // edit instead requires an ordinary full patch review and fresh tests.
       const updated = run.mode === "repair_review" && prior?.report !== undefined && point.base
         ? snapshotDelivery(workspace, point.base, prior.report, prior.reportContext)
-        : snapshot(workspace,point.base);
+        : run.mode === "review_once" ? previewSnapshot(workspace,point.base) : snapshot(workspace,point.base);
       if (run.mode === "repair_review" && params.sections !== undefined)
         throw Error("修复后的交付需要完整复审");
       if (action === "handback" && run.mode === "review_once" &&
@@ -3425,7 +3679,7 @@ export function chatDispatch(dataDir: string, method: string, params: Data): Dat
   }
   if (method === "chat.preview") {
     const group = getGroup(dataDir, {id:params.groupId});
-    return snapshot(String(group.workspacePath)) as unknown as Data;
+    return previewSnapshot(String(group.workspacePath)) as unknown as Data;
   }
   if (method === "chat.reviewControl") return reviewControl(dataDir,params);
   if (method === "chat.owner") return { groupId: getRun(dataDir, validText(params.runId, 128))?.groupId };

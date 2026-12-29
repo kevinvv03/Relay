@@ -24,6 +24,7 @@ export interface MobileProviderConfig {
 }
 
 export interface RemoteGroupSummary {
+  scopeRevision?:number;
   id: string;
   name: string;
   workspacePath: string;
@@ -33,6 +34,7 @@ export interface RemoteGroupSummary {
     displayName: string;
     role: string;
     roleName?: string;
+    agentKind?:string;
     agentStatus?: string;
   }>;
 }
@@ -49,7 +51,13 @@ export interface RemoteMessage {
 }
 
 export type RemoteMode = "chat" | "review_once" | "repair_review" | "team";
+export interface RemoteReviewScope {
+  digest:string; size:number;
+  choices?: {index:number;label:string;size:number;disabled:boolean}[];
+}
 export interface RemoteRun {
+  desktopResume?:boolean;
+  partial?:boolean;
   mode: RemoteMode;
   controlEpoch: number;
   version?: string;

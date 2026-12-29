@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as agentInput from "./agentInput.js";
 import {
-  assertVersion, baseline, selectSections, snapshot, snapshotDelivery, type ReviewSnapshot,
+  assertVersion, baseline, selectSections, previewSnapshot, snapshot, snapshotDelivery, type ReviewSnapshot,
 } from "./reviewEvidence.js";
 
 let dir: string;
@@ -109,4 +109,21 @@ it("does not turn an unreadable patch or a mid-snapshot change into a report", (
   expect(() => snapshotDelivery(dir, base, report)).toThrow("过大");
   writeFileSync(join(dir, ".env"), "sample");
   expect(() => snapshotDelivery(dir, base, report)).toThrow("敏感文件");
+});
+
+it("previews a small change next to an oversized file and never authorizes a placeholder",()=>{
+  write("changed\n");
+  const big = join(dir,"oversized.txt");
+  writeFileSync(big,"B".repeat(72000));
+  const list = previewSnapshot(dir);
+  expect(list.oversized).toEqual([1]);
+  expect(JSON.stringify(list)).not.toContain("B".repeat(2000));
+  expect(()=>selectSections(list,undefined)).toThrow("分批");
+  expect(()=>selectSections(list,[1])).toThrow("拆分");
+  const selected = selectSections(list,[0]);
+  expect(selected.diff).toContain("+changed");
+  expect(selected.diff).not.toContain("oversized.txt");
+  assertVersion(dir,selected);
+  writeFileSync(big,"C".repeat(72000));
+  expect(()=>assertVersion(dir,selected)).toThrow("版本已变化");
 });

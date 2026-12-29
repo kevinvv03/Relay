@@ -137,8 +137,18 @@ export function reviewer(member:Recipient) {
   return ["code_reviewer","reviewer","design_reviewer"].includes(String(member.role)) || Boolean(member.structuredVerdict);
 }
 
-export function asksReadOnly(body:string) {
-  return /只读|(?:只|仅)(?:需|做|进行)?(?:调查|排查|分析|确认|定位|检查|解释|讨论|审查)|(?:不要|先别|禁止|不允许|不得|无需|不能|勿)(?:直接|进行|做|任何|对项目)?(?:修改|改动|更改|写入|修复|改|动代码)|\b(?:read[- ]only|do not (?:edit|modify|change|write|fix)|investigate only)\b/iu.test(authoredText(body));
+export function asksReadOnly(body:string,repair=false) {
+  // In a repair request a reviewer, a specific stage or unrelated files
+  // can be read-only. Keep every unqualified restriction in force.
+  let intent = authoredText(body);
+  if (repair && /修正|修复|返修|修改|改成|\b(?:fix|repair|patch)\b/iu.test(intent)) {
+    intent = intent
+      .replace(/(?:审查者|评审者|审查员|评审员|复核者)(?:保持|以)?只读/gu," ")
+      .replace(/(?:(?:双方|两人|开发者和审查者)(?:共同|先)?只读(?:核验|复核|核对)(?:方案|阻塞项|修改计划)|(?:阻塞核验|复核|审查|复审)(?:时|阶段)(?:保持|仅)?只读)/gu," ")
+      .replace(/(?:不要|禁止|不得|请勿)(?:修改|改动|更改)(?:其[他它]|无关)(?:文件|模块|代码|目录)/gu," ")
+      .replace(/\b(?:read[- ]only (?:reviewer|verification phase)|do not (?:edit|modify|change) (?:other|unrelated) files)\b/giu," ");
+  }
+  return /只读|(?:只|仅)(?:需|做|进行)?(?:调查|排查|分析|确认|定位|检查|解释|讨论|审查)|(?:不要|先别|禁止|不允许|不得|无需|不能|勿)(?:直接|进行|做|任何|对项目)?(?:修改|改动|更改|写入|修复|改|动代码)|\b(?:read[- ]only|do not (?:edit|modify|change|write|fix)|investigate only)\b/iu.test(intent);
 }
 
 // Same recipient calculation for the send preview and the persisted execution.
@@ -150,7 +160,7 @@ export function reviewPlan<T extends Recipient>(mode:string, members:T[], invite
   const reviewers = invited.filter(reviewer);
   const invalid = invited.some(m => !reviewer(m) && !(repair && dev(m)));
   if (invalid) return {error:repair ? "修复与复审请点名开发者或独立审查者" : "仅审查请点名独立审查者", targets:[]};
-  if (repair && ((reviewers.length && !writers.length) || asksReadOnly(body))) {
+  if (repair && ((reviewers.length && !writers.length) || asksReadOnly(body,true))) {
     const targets = invited.length ? invited : members.filter(dev).slice(0,1);
     return targets.length ? {targets, inquiry:true} : {targets:[],error:"请先 @ 要调查的成员"};
   }
@@ -162,4 +172,26 @@ export function reviewPlan<T extends Recipient>(mode:string, members:T[], invite
   if (!repair) return {targets:[check]};
   const writer = writers[0] ?? members.find(dev);
   return writer ? {targets:[writer, check]} : {error:"请配置有写入权限的开发者和独立审查者", targets:[]};
+}
+
+// A single mention selects the lead. Naming additional members makes the
+// list exhaustive, including for profiles, claim retries and reassignment.
+export function teamPool<T extends Recipient & {id?:unknown;agentKind?:unknown;agentStatus?:unknown}>(
+  body:string, members:T[], images:boolean, remote=false,
+) {
+  const invited = parseMentions(body,members);
+  const limited = invited.length > 1;
+  const pool = limited ? invited : members;
+  const eligible = pool.filter(m=>{
+    const kind = String(m.agentKind);
+    if (m.agentStatus && !["available","detected","unverified"].includes(String(m.agentStatus))) return false;
+    if (images && !["openai_compat","codex_desktop"].includes(kind)) return false;
+    return ["codex_cli","codex_desktop","claude_cli","claude_desktop","openai_compat"].includes(kind) ||
+      (!remote && textOnlyApp(kind));
+  });
+  return {limited,eligible,excluded:pool.filter(m=>!eligible.includes(m))};
+}
+
+export function textOnlyApp(kind:unknown) {
+  return ["antigravity_desktop","deepseek_desktop","zcode_desktop"].includes(String(kind));
 }

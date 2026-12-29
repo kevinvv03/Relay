@@ -8,6 +8,16 @@ function contains(root: string, other: string) {
   return !isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep);
 }
 
+export function writingGroup(db:DatabaseSync,workspace:string) {
+  if (!workspace) return;
+  let root;
+  try { root = realpathSync.native(workspace); } catch { return; }
+  const writers = db.prepare(`SELECT w.root,g.id,g.name,w.run_id FROM workspace_writers w
+    JOIN group_runs r ON r.id=w.run_id JOIN groups g ON g.id=r.group_id`).all();
+  const writer = writers.find(row=>contains(root,String(row.root)) || contains(String(row.root),root));
+  return writer && {groupId:writer.id,name:writer.name,runId:writer.run_id};
+}
+
 export function availableRoot(db: DatabaseSync, workspace: string) {
   const root = realpathSync.native(workspace || process.cwd());
   for (const row of db.prepare("SELECT root FROM workspace_writers").all()) {

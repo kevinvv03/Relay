@@ -806,7 +806,18 @@ it("rechecks reviewer availability between agreement and a new write", {timeout:
   expect(t.call("state").messages).toContainEqual(expect.objectContaining({content:expect.stringContaining("连接不可用")}));
 });
 
-it.each(["请@Review 确认下问题原因", "@Dev 先不要修改，只调查"])("keeps an inquiry isolated from repair writers: %s",async content=>{
+it.each([
+  "修正减法错误，双方只读核验方案达成一致后再返修",
+  "修复问题，禁止改动其他文件，审查者只读复审",
+  "Fix this bug. Do not modify unrelated files. Use a read-only reviewer.",
+])("keeps scoped verification in repair and review: %s",async text=>{
+  const t = fixture();
+  t.send({content:"@Dev @Review "+text});
+  expect(await t.idle()).toMatchObject({mode:"repair_review",state:"awaiting_accept"});
+  expect(t.turn.mock.calls.map(([call])=>call.readOnly)).toEqual([false,true]);
+});
+
+it.each(["请@Review 确认下问题原因", "@Dev 先不要修改，只调查", "@Dev 分析修复办法，审查者只读，先不要修改", "@Dev 只读调查修复问题"])("keeps an inquiry isolated from repair writers: %s",async content=>{
   const t = fixture();
   const receipt = t.call("send",{mode:"repair_review",content});
   expect(receipt.targets).toEqual([content.includes("@Review") ? "Review" : "Dev"]);
@@ -836,4 +847,59 @@ it("recovers a pending review after another chat and cosmetic settings changes",
   expect(t.call("state",{pendingRunId:runId,_remoteWrite:false}).pendingRuns).toBeUndefined();
   t.call("accept",{runId,version});
   expect(t.call("state").pendingRuns).toEqual([]);
+});
+
+it("runs the approved version's local test command and requires nonempty results",async()=>{
+  const t = fixture();
+  t.turn.mockImplementationOnce(async o=>{
+    writeFileSync(join(o.workspacePath,"release.test.js"),"require('node:test')('sum',()=>require('node:assert').equal(1+2,3));\n");
+    return ok("added test");
+  });
+  const runId = t.send().id;
+  const run = await t.idle();
+  const request = {action:"autoTest",runId,epoch:run.controlEpoch,version:run.version,command:run.testCommand,_desktop:true};
+  expect(run.testCommand).toBe("node --test --test-reporter=tap");
+  expect(()=>t.call("reviewControl",{...request,_remoteWrite:true})).toThrow("桌面");
+  expect(()=>t.call("reviewControl",{...request,command:"anything"})).toThrow("命令");
+  t.call("reviewControl",request);
+  const tested = await t.idle();
+  expect(tested.test).toMatchObject({source:"automatic",status:"passed",digest:run.version,exitCode:0});
+  t.call("accept",{runId,version:run.version});
+});
+
+it.each([
+  ["no tests", "require('node:test').skip('later',()=>{});", "error"],
+  ["failed", "require('node:test')('check',()=>require('node:assert').fail());", "failed"],
+  ["changed tree", "require('node:test')('check',()=>require('node:fs').writeFileSync('extra.txt','changed'));", undefined],
+])("does not accept automatic testing with %s",async (_label,content,status)=>{
+  const t = fixture();
+  t.turn.mockImplementationOnce(async o=>{
+    writeFileSync(join(o.workspacePath,"release.test.js"),content!);
+    return ok("added test");
+  });
+  const runId = t.send().id;
+  const run = await t.idle();
+  t.call("reviewControl",{action:"autoTest",runId,epoch:run.controlEpoch,version:run.version,command:run.testCommand,_desktop:true});
+  const tested = await t.idle();
+  if (status) expect(tested.test).toMatchObject({source:"automatic",status,digest:run.version});
+  else expect(tested.test).toBeUndefined();
+  expect(()=>t.call("accept",{runId,version:run.version})).toThrow();
+});
+
+it("requires an explicit remote section selection and reconciles a missing mobile receipt", async()=>{
+  const t = fixture();
+  writeFileSync(join(t.repo,"a.txt"),"A");
+  writeFileSync(join(t.repo,"b.txt"),"B");
+  const version = t.call("preview").digest;
+  const mobile = {mode:"review_once",content:"@Review inspect",version,_remoteWrite:false,commandId:"mobile-test"};
+  expect(()=>t.call("send",{...mobile,sections:[0],mentionIds:[]})).toThrow("点名");
+  expect(()=>t.call("send",{...mobile,sections:[0],expectedScope:-1})).toThrow("权限");
+  expect(()=>t.call("send",mobile)).toThrow("片段");
+  expect(t.call("state",{_remoteWrite:false,receiptId:mobile.commandId}).receipt).toBe(false);
+  t.call("send",{...mobile,sections:[0]});
+  await t.idle();
+  expect(t.call("state",{_remoteWrite:false,receiptId:mobile.commandId}).receipt).toBe(true);
+  t.call("send",{...mobile,sections:[0]});
+  expect(t.turn).toHaveBeenCalledTimes(1);
+  expect(t.turn.mock.calls[0][0].prompt).not.toContain("b.txt");
 });

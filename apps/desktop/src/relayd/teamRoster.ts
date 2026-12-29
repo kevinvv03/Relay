@@ -24,7 +24,7 @@ export function describeMember(
   const codex = agent.kind === "codex_desktop" || agent.kind === "codex_cli";
   const api = agent.kind === "openai_compat";
   const claude = agent.protocol.startsWith("claude-code-");
-  const localApp = !context.project && !context.remoteReadOnly &&
+  const localApp = !context.remoteReadOnly &&
     (["zcode-app-server","dsh-acp-stdio"].includes(agent.protocol) ||
       (agent.kind === "antigravity_desktop" && context.antigravityPrivate));
   if (!codex && !api && !claude && !localApp) return;

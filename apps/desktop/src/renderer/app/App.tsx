@@ -102,7 +102,7 @@ function NewDirectModal({
   }) => Promise<void>;
 }) {
   const [savedAgentId, setAgentId] = useState("");
-  const agentId = savedAgentId || agents[0]?.id || "";
+  const agentId = savedAgentId || agents.find(agent=>agent.kind !== "antigravity_cli")?.id || "";
   const selectedAgent = agents.find((a) => a.id === agentId);
   const availableModels =
     selectedAgent?.models && selectedAgent.models.length > 0
@@ -147,8 +147,8 @@ function NewDirectModal({
           onChange={(e) => setAgentId(e.target.value)}
         >
           {agents.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.name}
+            <option key={a.id} value={a.id} disabled={a.kind === "antigravity_cli"}>
+              {a.name}{a.kind === "antigravity_cli" && "（仅群聊）"}
               {a.kind === "openai_compat"
                 ? a.protocol === "anthropic_messages"
                   ? "（Anthropic 兼容）"
@@ -611,6 +611,7 @@ export function App() {
             onToggleSidebar={toggleSidebar}
             onOpenNav={() => slide("left")}
             onEdit={() => open("group-edit")}
+            onWritingGroup={id=>pickGroup(groups.find(g=>g.id===id))}
             onDuplicate={() => duplicateGroup(activeGroup.id)}
             onManageAgents={() => openSettings("agents")}
             onNotify={notify}

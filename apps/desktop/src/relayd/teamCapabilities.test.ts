@@ -15,7 +15,8 @@ it("uses an empty-workspace grant for Antigravity, never a project or an old cha
   expect(describeMember(m,role,context)).toBeUndefined();
   const granted = {...context, antigravityPrivate:true};
   expect(describeMember(m,role,granted)).toMatchObject({tools:[],writable:false});
-  for (const key of ["project","images","remoteReadOnly"])
+  expect(describeMember(m,role,{...granted,project:true})).toMatchObject({tools:[],writable:false});
+  for (const key of ["images","remoteReadOnly"])
     expect(describeMember(m,role,{...granted,[key]:true})).toBeUndefined();
   expect(describeMember({...m,agentStatus:"unavailable"},role,granted)).toBeUndefined();
   expect(describeMember(member("antigravity_cli"),role,granted)).toBeUndefined();
@@ -24,7 +25,7 @@ it("uses an empty-workspace grant for Antigravity, never a project or an old cha
 it("keeps a mixed team inside the capabilities of each host", () => {
   for (const kind of ["deepseek_desktop","zcode_desktop"]) {
     expect(describeMember(member(kind),role,context)).toMatchObject({tools:[],writable:false});
-    expect(describeMember(member(kind),role,{...context,project:true})).toBeUndefined();
+    expect(describeMember(member(kind),role,{...context,project:true})).toMatchObject({tools:[],writable:false});
   }
   for (const kind of ["codex_desktop","codex_cli"]) {
     const m = member(kind);

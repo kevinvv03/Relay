@@ -158,3 +158,13 @@ it("projects only known report outcomes without changing mobile permissions", ()
   }
   expect(JSON.stringify(project("investigation","review_once"))).not.toContain("reportOutcome");
 });
+
+it("shares selectable labels and acknowledgement without disclosing code or paths",()=>{
+  const meta = {transport:"http" as const,encrypted:false,allowRemoteWrite:false};
+  const source = "diff --git a/hidden/note b/hidden/note\n+private implementation";
+  const view = sanitizeRemoteResponse("chat.preview",{choices:true},{digest:"v",diff:source,sections:[source]},meta);
+  expect(view.choices).toMatchObject([{index:0,label:"note",disabled:false}]);
+  expect(JSON.stringify(view)).not.toMatch(/hidden|implementation/);
+  const state = sanitizeRemoteResponse("chat.state",{},{receipt:true,activeRun:{desktopResume:true}},meta);
+  expect(state).toMatchObject({receipt:true,activeRun:{desktopResume:true}});
+});

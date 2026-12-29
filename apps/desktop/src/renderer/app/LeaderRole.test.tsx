@@ -2,12 +2,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { presentationRequest } from "../../relayd/mentions";
 import { GroupEditor } from "./GroupModal";
-import { MessageComposer, teamCommandDraft } from "./MessageComposer";
+import { MessageComposer, teamCommandDraft, appendSnippet } from "./MessageComposer";
 import type { GroupMember } from "./model";
 
 const editor: GroupMember = {
   id: "editor", displayName: "主编", role: "general", agentId: "a", sortOrder: 0,
-  createdAt: "", agentName: "本机", agentKind: "", agentModel: "", agentStatus: "available", agentDetail: "",
+  createdAt: "", agentName: "本机", agentKind: "codex_desktop", agentModel: "", agentStatus: "available", agentDetail: "",
 };
 const coordinator = {...editor, id: "lead", displayName: "协调员", role: "leader", sortOrder: 1};
 const members = [editor, coordinator];
@@ -54,4 +54,11 @@ it("keeps explicit consultation distinct from independent opinions and assignmen
   expect(preview("/讨论 先独立回答")).toContain("逐一发言 · @主编、@协调员");
   expect(teamCommandDraft("/会商 预算","/PPT",members).next).toBe("/PPT @协调员 预算");
   expect(teamCommandDraft("/讨论 预算","/会商",members).next).toBe("/会商 预算");
+});
+
+it("retains both same-name attachments and identifies restricted workers in the preview",()=>{
+  const first = {id:"1",name:"index.ts",size:1,content:"A"};
+  const second = {...first,id:"2",content:"B"};
+  expect(appendSnippet([first],second)).toMatchObject([{name:"index.ts",content:"A"},{name:"index.ts (2)",content:"B"}]);
+  expect(preview("/分工 @协调员 @主编 研究")).toContain("仅限");
 });

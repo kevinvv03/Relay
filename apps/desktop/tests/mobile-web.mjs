@@ -33,7 +33,7 @@ try {
     const uri = buildTunnelPairUri({relayUrl:"wss://relay.test",roomId,key});
     let attempts = 0;
     let seq = 0;
-    let testStatus, report;
+    let testStatus, report, lostReceipt;
     let groups = ["Alpha", "Beta"];
     let direct;
     const calls = [];
@@ -47,7 +47,17 @@ try {
         if (report && (method === "chat.reviewControl" || method === "chat.accept")) {
           report.activeRun = null;
         }
-        const result = method === "group.list"
+        if (method === "chat.send" && params.content === "@Dev once") {
+          assert.equal(lostReceipt,undefined);
+          lostReceipt = params.commandId;
+          return socket.close({code:1000});
+        }
+        const result = method === "chat.state" && params.receiptId
+          ? {messages:[], receipt:params.receiptId===lostReceipt, activeRun:null}
+          : method === "chat.preview" ? {digest:"preview",size:30,choices:[
+          {index:0,label:"a.js",size:10},{index:1,label:"b.js",size:20}]}
+          : method === "chat.send" ? {run:{id:"delivery",state:"running"}}
+          : method === "group.list"
           ? {groups:groups.map(name=>({id:name,name,members:[{id:"1",displayName:"Dev"}]})),direct}
           : method === "direct.history"
           ? {messages:params.before ? [{id:"d1",role:"user",cursor:1,content:"Earlier"}]
@@ -100,6 +110,33 @@ try {
     await page.waitForFunction(()=>document.querySelector("textarea")?.value==="");
     assert.equal(await draft.inputValue(),"");
     assert.equal(attempts,2);
+    await back();
+    await open("Alpha");
+    await page.waitForFunction(()=>document.querySelector("textarea")?.value.trim()==="@Dev");
+    await page.getByText("仅审查",{exact:true}).click();
+    await page.getByPlaceholder("输入任务要求…").fill("Review only B");
+    await page.getByText("核对",{exact:true}).click();
+    await page.getByText(/b\.js · 20/).click();
+    await page.getByText("确认",{exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector("textarea")?.value==="");
+    assert.deepEqual(calls.find(c=>c.method==="chat.send")?.params.sections,[1]);
+    await page.getByText("对话",{exact:true}).click();
+    await draft.fill("@Dev once");
+    await page.getByText("发送",{exact:true}).click();
+    await visible("核对送达");
+    await back();
+    await open("Beta");
+    assert.equal(await draft.inputValue(),"");
+    await back();
+    await open("Alpha");
+    await page.getByText("核对送达",{exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector("textarea")?.value==="");
+    assert(lostReceipt);
+    assert.equal(calls.filter(c=>c.method==="chat.send" && c.params.content==="@Dev once").length,1);
+    assert(calls.some(c=>c.method==="chat.state" && c.params.receiptId===lostReceipt && c.params.groupId==="Alpha"));
+    await back();
+    await open("Beta");
+    await draft.waitFor();
     for (const [status,label] of [["error","环境故障，待处理"],["not_run","未执行，待验证"],["failed","测试失败"],["passed","测试通过"]]) {
       testStatus = status;
       await page.getByText(label,{exact:false}).first().waitFor({timeout:12000});
