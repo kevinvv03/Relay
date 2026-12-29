@@ -4,6 +4,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { MAX_TEAM_CALLS, revisionPreview } from "./pipelines/teamCalls.js";
 import { saveAgent } from "./agents.js";
 import { chatDispatch } from "./chat.js";
 import { type Data, closeDatabase } from "./db.js";
@@ -402,7 +403,7 @@ it("returns the selected tasks and dependent work, preserving unrelated outputs 
     const runId = (f.send("/分工 @Lead 安排会议").run as Data).id;
     await expect.poll(()=>f.state().state).toBe("awaiting_accept");
     const {version,controlEpoch:epoch,teamTasks} = f.state();
-    expect(teamTasks).toMatchObject([{id:1,task:"确定日期"},{id:2,task:"写日程"},{id:3,task:"整理费用"}]);
+    expect(teamTasks).toMatchObject([{id:1,task:"确定日期"},{id:2,task:"写日程",dependsOn:[1]},{id:3,task:"整理费用"}]);
     expect((f.call("state",{_remoteWrite:true}).activeRun as Data).teamTasks).toBeUndefined();
     const cmd = {runId,version,epoch,action:"teamReturn",tasks:[1],detail:"会议改在周二"};
     for (const invalid of [{version:"old"},{epoch:0},{detail:" "},{tasks:[0]},{tasks:[1,1]},{tasks:[]},{tasks:[4]},
@@ -687,6 +688,16 @@ it("rejects cyclic plans without starting any member", async () => {
     expect(f.requests).toHaveLength(1);
     expect(f.claims).toHaveLength(0);
   } finally {f.close();}
+});
+
+it("previews transitive returns once and separates the hard cap from a temporary budget", ()=>{
+  const jobs = [{dependsOn:[2,3]},{dependsOn:[4]},{dependsOn:[4]}, {}, {}];
+  const preview = revisionPreview(jobs,[4,2],MAX_TEAM_CALLS - 9);
+  expect(preview.affected).toEqual(new Set([1,2,3,4]));
+  expect(preview.minimum).toBe(9);
+  expect(preview.exceedsCap).toBe(false);
+  expect(revisionPreview(jobs,[4],MAX_TEAM_CALLS - 8).exceedsCap).toBe(true);
+  expect(revisionPreview(jobs,[],MAX_TEAM_CALLS).minimum).toBe(0);
 });
 
 it("does not retry an oversized plan as though it were missing", async()=>{

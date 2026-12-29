@@ -179,7 +179,7 @@ export function allowsGroupContext(params: Data, mode: string, discussion: boole
 
 export function prepareContext(
   db: DatabaseSync, group: GroupScope, params: Data, runId: string, mode: string, targets: Data[],
-  getGrant: () => string | undefined,
+  getGrant: () => string | undefined, turnOnly = false,
 ): GroupContext | undefined {
   if (!targets.length) return;
   const fresh = params.fresh === true;
@@ -189,13 +189,13 @@ export function prepareContext(
   const solo = targets.length === 1;
   const relayPersonal = targets[0].agentKind === "openai_compat" ||
     (targets[0].agentKind === "antigravity_desktop" && targets[0].roleAccessMode === "read_only");
-  const eligible = mode === "chat" && !fresh && (solo ? relayPersonal : sharing);
+  const eligible = !turnOnly && mode === "chat" && !fresh && (solo ? relayPersonal : sharing);
   const needsGrant = eligible && targets.some(m => m.agentKind === "antigravity_desktop");
   const historyGrant = needsGrant ? getGrant() : undefined;
   const allowed = eligible && (!needsGrant || Boolean(historyGrant));
   const personal = allowed && solo;
   const sharedRoster = allowed && !solo ? rosterKey(targets.map(m => String(m.id))) : undefined;
-  const nativePins = mode === "chat" && !fresh && solo && !relayPersonal
+  const nativePins = !turnOnly && mode === "chat" && !fresh && solo && !relayPersonal
     ? decisions.filter(item => item.constraint).map(item => item.id) : [];
   const context = {scope,fresh,personal,deliveryId,historyGrant,sharedRoster,
     ...(nativePins.length ? {nativePins} : {})};

@@ -3,6 +3,27 @@
 export const DEFAULT_TEAM_CALLS = 48;
 export const MAX_TEAM_CALLS = 120;
 
+// Task numbers are 1-based positions. The preview and queue must include the
+// same transitive dependents, even when a dependency is listed later.
+export function revisionImpact(jobs: {dependsOn?: number[]}[], selected: Iterable<number>) {
+  const affected = new Set(selected);
+  for (const source of affected) {
+    jobs.forEach((job,i) => {
+      if (job.dependsOn?.includes(source)) affected.add(i + 1);
+    });
+  }
+  return affected;
+}
+
+// A claim and a submission for every task, then one leader review.
+export const revisionMinimum = (count:number) => count ? count * 2 + 1 : 0;
+
+export function revisionPreview(jobs: {dependsOn?: number[]}[], selected: number[], used:number) {
+  const affected = revisionImpact(jobs,selected);
+  const minimum = revisionMinimum(affected.size);
+  return {affected,minimum,exceedsCap:used + minimum > MAX_TEAM_CALLS};
+}
+
 export interface TeamCalls {
   limit: number;
   inFlight: {stepId:string; messageId:string; readOnly:boolean}[];

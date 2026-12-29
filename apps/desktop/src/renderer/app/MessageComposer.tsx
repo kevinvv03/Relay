@@ -209,6 +209,8 @@ export function MessageComposer({
   const recipients = parseMentions(input,members);
   const plan = mode === "repair_review" || mode === "review_once" ? reviewPlan(mode,members,recipients,input) : null;
   const inquiry = asksReadOnly(input);
+  const inquiryName = (member:typeof members[number]) =>
+    "@" + member.displayName + (textOnlyApp(member.agentKind) ? "（仅文本）" : "");
   const team = mode === "team" ? teamDelivery(input, members) : null;
   const presentation = team && presentationRequest(input, members);
   const pool = team && !team.discussion ? teamPool(input,members,Boolean(images.length)) : null;
@@ -366,7 +368,7 @@ export function MessageComposer({
 
           {issue && <div role="alert" className="delivery-hint">{issue}</div>}
           {plan && !issue && <div role="status" className="delivery-hint">
-            {plan.inquiry ? "只读调查 · " + plan.targets.map(m=>"@" + m.displayName).join("、") :
+            {plan.inquiry ? "只读调查 · " + plan.targets.map(inquiryName).join("、") :
               mode === "review_once" ? "只读审查 · @" + plan.targets[0].displayName :
               "@" + plan.targets[0].displayName + " 修改 → @" + plan.targets[1].displayName + " 只读复审"}
           </div>}
@@ -397,7 +399,7 @@ export function MessageComposer({
           )}
           {mode === "chat" && hasContent && (
             <div className="delivery-hint" role="status">
-              {recipients.length ? (inquiry ? "只读调查 · " : "将通知 ") + recipients.map(m => "@" + m.displayName).join("、") +
+              {recipients.length ? (inquiry ? "只读调查 · " : "将通知 ") + recipients.map(m => inquiry ? inquiryName(m) : "@" + m.displayName).join("、") +
                 (recipients.length > 1 ? " · 依次接收本轮先前发言" : "") :
                 <>仅留言，不会触发回复 <button type="button" onMouseDown={e => e.preventDefault()}
                   onClick={triggerMentionButton}>选择成员</button></>}
