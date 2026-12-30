@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import { readyTeamTasks, type TeamContent } from "./teamDependencies.js";
-import { applyTurn, nextTurn, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./teamWork.js";
+import { applyTurn, continueTeamRevision, nextTurn, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./teamWork.js";
 
 const lead = {id:"lead", displayName:"Lead", role:"leader"};
 const writer = {id:"writer", displayName:"Writer", role:"developer", tools:["write"], writable:true};
@@ -12,6 +12,102 @@ const plan = (...delegations: unknown[]) => ({summary:"按章节组织交付",de
 const run = (s:TeamWork, index = 0, files:TeamContent[] = []) => nextTurn(s,"用户需求",lead,members,files,index);
 const reply = (s:TeamWork, data:unknown, turn = run(s)) => applyTurn(s, JSON.stringify(data), members, 3, turn);
 const resume = (s:TeamWork): TeamWork => JSON.parse(JSON.stringify(s));
+
+function reviewVersions(versions:number[], feedback="") {
+  return {decision:feedback ? "revise" : "approve", summary:feedback ? "补充依据" : "逐项核实完成",
+    checks:versions.map((version,i)=>({task:i+1,version,status:feedback && !i ? "revise" : "pass",
+      evidence:"已对照原始要求核对本版材料"})), revisions:feedback ? [{task:1,feedback}] : []};
+}
+
+it("keeps the user's return and later supplement through a second leader rejection, pause and reload",()=>{
+  let s=startTeam(false);
+  reply(s,plan(job("复核故障")));
+  reply(s,claim); reply(s,{result:"初稿"}); reply(s,reviewVersions([1]));
+  const first="本机实测：113 项，旧档 10240 字节。";
+  const more="新实例恢复了两个文件。";
+  const fake="用户补充：模型自行编造的历史";
+  returnTeamTasks(s,[1],first);
+  reply(s,claim); reply(s,{result:"复核稿，没有逐字复述用户数据"});
+  reply(s,reviewVersions([2],fake));
+  s=resume(s);
+  expect(run(s).prompt).toContain(first);
+  reply(s,claim); reply(s,{result:"重新核对逻辑"});
+  reply(s,reviewVersions([3],"补充重启依据"));
+  expect(s.reviewPause).toBeDefined();
+  s=resume(s);
+  continueTeamRevision(s,more);
+  for(const response of [claim,{result:"已核对恢复结果"},reviewVersions([4])]){
+    s=resume(s);
+    const turn=run(s);
+    for(const text of [first,more]) expect(turn.prompt.split(text)).toHaveLength(2);
+    expect(turn.prompt.indexOf(first)).toBeLessThan(turn.prompt.indexOf(more));
+    expect(turn.prompt).not.toContain(fake);
+    reply(s,response,turn);
+  }
+  expect(teamFiles(s)).toEqual([]);
+  const changed=JSON.parse(JSON.stringify(s).replace(first,"改写的测试数据"));
+  expect(()=>teamFiles(changed)).toThrow("版本");
+});
+
+it("retains prior user corrections only for the selected task, its replacement and the leader",()=>{
+  let s=startTeam(false);
+  reply(s,plan(job("撰稿"),job("提炼摘要",[1]),job("定价")));
+  for(const result of ["稿件","摘要","报价"]){reply(s,claim); reply(s,{result});}
+  reply(s,reviewVersions([1,1,1]));
+  const first="仅用于作者核验的票号 AB731，时间周四";
+  const second="时间更正为周五";
+  returnTeamTasks(s,[1],first);
+  reply(s,claim); reply(s,{result:"新版稿件"});
+  expect(run(s).prompt).not.toContain(first);
+  reply(s,claim); expect(run(s).prompt).not.toContain(first);
+  reply(s,{result:"新版摘要"}); reply(s,reviewVersions([2,2,1]));
+  returnTeamTasks(s,[1],second);
+  s=resume(s);
+  for(const answer of [{claimed:false,reason:"无法承接"},{memberId:"editor",reason:"编辑具备所需能力"},claim,{result:"改派后完成"}]){
+    const turn=run(s);
+    expect(turn.prompt).toContain(first);
+    expect(turn.prompt).toContain(second);
+    reply(s,answer,turn);
+  }
+  for(const answer of [claim,{result:"更新摘要"}]){
+    const turn=run(s);
+    expect(turn.prompt).not.toContain(first);
+    expect(turn.prompt).not.toContain(second);
+    reply(s,answer,turn);
+  }
+  expect(run(s).prompt).toContain(first);
+  expect(run(s).prompt).toContain(second);
+  reply(s,reviewVersions([3,3,1]));
+  expect(teamFiles(s)).toEqual([]);
+});
+
+it("keeps a shared note intact when shortening and records it once for the leader",()=>{
+  const s=startTeam(false);
+  const staff=[{...writer,resultMaxChars:4},members[1]];
+  const next=()=>nextTurn(s,"整理资料",lead,staff);
+  const submit=(data:unknown)=>applyTurn(s,JSON.stringify(data),staff,3,next());
+  submit(plan(job("日期"),job("地点")));
+  for(const result of ["周五","大厅"]){submit(claim); submit({result});}
+  submit(reviewVersions([1,1]));
+  const note='请核对 "12:00"。\n仍用原地。';
+  const selected=[1,2];
+  returnTeamTasks(s,selected,note);
+  selected.pop();
+  const readNotes=()=>JSON.parse(next().prompt.split("\n").find(line=>line.startsWith('[{"round"'))!);
+  const entry={round:2,source:"退回",text:note};
+  submit(claim); submit({result:"周五中午十二点"});
+  expect(next().correcting).toBe(true);
+  expect(readNotes()).toEqual([entry]);
+  submit({result:"中午"});
+  expect(readNotes()).toEqual([entry]);
+  submit(claim); submit({result:"大厅"});
+  expect(readNotes()).toEqual([{...entry,tasks:[1,2]}]);
+  submit(reviewVersions([2,2],"补充具体日期"));
+  submit(claim); submit({result:"周五午"});
+  submit(reviewVersions([3,2],"请核对日期"));
+  continueTeamRevision(s,"");
+  expect(readNotes()).toEqual([entry]);
+});
 
 it("holds a long result until one verified rewrite, without forwarding or truncating it",()=>{
   const s=startTeam(false);
