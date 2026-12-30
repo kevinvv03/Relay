@@ -31,6 +31,8 @@ it("holds a long result until one verified rewrite, without forwarding or trunca
   const fix=nextTurn(resume(s),"写通知",lead,staff);
   expect(fix).toMatchObject({task:1,memberId:"writer",correcting:true});
   expect(fix.prompt).toContain(long);
+  expect(fix.prompt).toContain("超出 " + (Array.from(long).length-4) + " 字");
+  expect(fix.prompt).not.toContain("建议写到");
   expect(()=>submit({result:"旧回复"},work)).toThrow();
   expect(()=>submit({claimed:false,reason:"改派"})).toThrow();
   expect(()=>submit({result:long})).toThrow("4 字");
@@ -43,10 +45,33 @@ it("holds a long result until one verified rewrite, without forwarding or trunca
   expect(next().prompt).not.toContain(short);
   submit(claim);
   expect(next().prompt).toContain(short);
+  expect(next().prompt).not.toContain("按 Unicode 码点");
   expect(next().prompt).not.toContain(long);
   submit({result:"周五截止，已写入通知"});
   expect(next().prompt).toContain(short);
   expect(next().prompt).not.toContain(long);
+});
+
+it("reports the actual mixed-script overrun but still accepts the full authorized length",()=>{
+  const s=startTeam(false);
+  const staff=[{...writer,resultMaxChars:350}];
+  const next=()=>nextTurn(s,"分析原因",lead,staff);
+  const submit=(data:unknown)=>applyTurn(s,JSON.stringify(data),staff,3,next());
+  submit(plan(job("分析原因")));
+  submit(claim);
+  expect(next().prompt).toContain("按 Unicode 码点");
+  const body="文".repeat(373)+"API \n\u{1f4c5}";
+  submit({result:body});
+  const correction=nextTurn(resume(s),"分析原因",lead,staff);
+  expect(correction.prompt).toContain("原稿 379 字，超出 29 字");
+  expect(correction.prompt).toContain("建议写到 245 字左右");
+  expect(correction.prompt).toContain("不超过 350 字");
+  expect(correction.prompt).toContain(JSON.stringify(body));
+  const exact="文".repeat(349)+"\u{1f4c5}";
+  expect(()=>submit({result:exact+"!"})).toThrow("350 字");
+  submit({result:exact});
+  expect(next().kind).toBe("team_synthesize");
+  expect(s.drafts[1].result).toBe(exact);
 });
 
 it("rejects malformed dependency graphs before claiming any work", () => {
