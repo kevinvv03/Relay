@@ -329,6 +329,10 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
     {id:"model",currentValue:flavor==="invalid" ? model : params.value}
   ]}});
   if (method === "session/prompt") {
+    if (flavor==="timeout-text") return send({id,error:{code:-32603,message:"timed out"}});
+    if (flavor==="idle") return send({method:"session/update",params:{sessionId:sid,update:{
+      sessionUpdate:"agent_message_chunk",content:{type:"text",text:"unfinished"}
+    }}});
     if (flavor==="disconnect") return process.exit(0);
     if (flavor==="missing") return send({id,error:{code:-32603,message:"Internal error: no API key for provider route private-diagnostic"}});
     prompt=id;
@@ -401,6 +405,26 @@ it("respects a custom model, rejects unconfirmed account selection, and never re
     closeDatabase(dir);
   }
 });
+
+it("marks a local prompt timeout only on fresh read-only Harness sessions", async () => {
+  const workspacePath = makeTmp(), {endpoint,entries} = harnessApp(workspacePath);
+  const opts = {endpoint, desktop:true, workspacePath, signal:new AbortController().signal,
+    readOnly:true, prompt:"review", idleTimeoutMs:1000};
+  vi.stubEnv("RELAY_TEST_HARNESS","idle");
+  expect(await runDeepseekTurn(opts)).toMatchObject({
+    ok:false, reply:"", promptTimedOut:true, error:expect.stringContaining("超时"),
+  });
+  expect(entries().filter(e=>e.method==="session/prompt")).toHaveLength(1);
+  for (const overrides of [{readOnly:false},{sessionId:"5d54fe34-180b-48c9-8a76-949c90ba48c8"}]) {
+    const failed=await runDeepseekTurn({...opts,...overrides});
+    expect(failed.ok).toBe(false);
+    expect(failed).not.toHaveProperty("promptTimedOut",true);
+  }
+  vi.stubEnv("RELAY_TEST_HARNESS","timeout-text");
+  const fake=await runDeepseekTurn(opts);
+  expect(fake.error).toContain("超时");
+  expect(fake).not.toHaveProperty("promptTimedOut",true);
+},10000);
 
 it("records one ACP input per actual Harness prompt, including a resumed session", async () => {
   const workspacePath = makeTmp(), {endpoint,entries} = harnessApp(workspacePath);

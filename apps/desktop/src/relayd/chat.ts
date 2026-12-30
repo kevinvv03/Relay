@@ -59,7 +59,7 @@ import {
 import { describeMember, needsProfile, parseProfile, profileTurn, teamInstructions } from "./teamRoster.js";
 import { canAssign, IncompletePlan, InvalidPlanText, leaderPlanSchema, MAX_TEAM_DELEGATIONS, type TeamMemberDescriptor } from "./pipelines/team.js";
 import { extendTeamCalls, MAX_TEAM_CALLS, newTeamCalls, revisionMinimum, teamCallLimit, type TeamCalls } from "./pipelines/teamCalls.js";
-import { recoverableTeam, teamWorkspaceDigest } from "./pipelines/teamRecovery.js";
+import { recoverableTeam, teamWorkspaceDigest, timedOutHandoff } from "./pipelines/teamRecovery.js";
 
 const DEFAULT_ROUNDS = 1 + 2; // Initial delivery plus two automatic retries.
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -1215,6 +1215,7 @@ async function executeMember(opts: MemberCall) {
 
 async function invokeMember(opts: MemberCall, point: Checkpoint): Promise<{
   ok: boolean; reply: string; error: string; unconfirmed?: boolean; truncated?:boolean; notSent?:boolean;
+  promptTimedOut?:true;
 }> {
   const agent = loadAgentForMember(opts.dataDir, String(opts.member.agentId));
   const kind = String(agent.kind);
@@ -1920,10 +1921,10 @@ function reviewExcerpts(disputes: ReviewDispute[]) {
     " · " + d.evidence).join("\n");
 }
 
-// Only an isolated, read-only reservation can reach this boundary. A missing
-// input record alone never proves non-delivery. Require the adapter signal
-// and reconcile the journal before making the pending stage resumable.
-function pauseBeforeTeamSend(opts: PipelineOptions, stepId:string, messageId:string, name:string, startedAtMs:number) {
+// Both pauses resolve one isolated read-only reservation. Only a confirmed
+// preflight may claim non-delivery. A prompt timeout needs a recorded input.
+function pauseTeamAttempt(opts: PipelineOptions, stepId:string, messageId:string, name:string, startedAtMs:number,
+  retry?:{task:number; memberId:string}) {
   const {dataDir,runId,groupId,mode,point}=opts;
   const calls=point.teamCalls;
   const state=point.team;
@@ -1931,20 +1932,24 @@ function pauseBeforeTeamSend(opts: PipelineOptions, stepId:string, messageId:str
   if (!state || !calls || calls.inFlight.length!==1 || !flight?.readOnly ||
       flight.stepId!==stepId || flight.messageId!==messageId) throw Error("团队交接记录不完整");
   withTx(dataDir,db=>{
-    if (db.prepare("SELECT 1 FROM agent_inputs WHERE kind='group' AND message_id=?").get(messageId) ||
-        !recoverableTeam(db,runId,state.step,state,calls))
+    if (!recoverableTeam(db,runId,state.step,state,calls))
+      throw Error("团队交接记录不完整，请先核对");
+    if (retry) {
+      calls.timedOut=timedOutHandoff(db,dataDir,groupId,runId,state,{...retry,messageId},"running");
+    } else if (db.prepare("SELECT 1 FROM agent_inputs WHERE kind='group' AND message_id=?").get(messageId)) {
       throw Error("无法确认本轮投递状态，请核对后重新发起");
-    const content="Antigravity 连接超时，任务未发送";
+    } else calls.preflight=true;
+    const content=retry ? "任务 "+retry.task+" 已发出，等待完整答复超时" : "Antigravity 连接超时，任务未发送";
     updateMessage(dataDir,messageId,{content,status:"cancelled"});
     finishRunStep(dataDir,stepId,{status:"cancelled",outputSummary:content,startedAtMs});
     calls.inFlight=[];
-    calls.preflight=true;
     point.needsDesktop=true;
     persistCheckpoint(dataDir,runId,point);
     updateRun(dataDir,runId,{state:"paused",activeMemberId:"",
       controlEpoch:Number(getRun(dataDir,runId)?.controlEpoch)+1});
     insertMessage(dataDir,{groupId,runId,mode,senderKind:"system",
-      content:"@"+name+" 未收到任务。已保留进度，请检查 Antigravity 后在桌面恢复。"});
+      content:retry ? "@"+name+" 回复超时。已保留进度，可在桌面重试本步。" :
+        "@"+name+" 未收到任务。已保留进度，请检查 Antigravity 后在桌面恢复。"});
   });
 }
 
@@ -2122,7 +2127,11 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
       if (ctx.controller.signal.aborted) return;
       const notSent = !result.ok && antigravity && readOnly && turns.length===1 &&
         result.notSent===true && result.unconfirmed===false;
-      if (!result.ok && !notSent) throw Error(result.error || "团队任务执行失败");
+      const retry = !result.ok && "promptTimedOut" in result && result.promptTimedOut===true &&
+        member.agentKind==="deepseek_desktop" && readOnly && turns.length===1 && !point.remoteReadOnly &&
+        turn.kind==="team_delegate" && !shortening && job?.dependsOn?.length && !job.tools.length && task
+        ? {task,memberId:turn.memberId} : undefined;
+      if (!result.ok && !notSent && !retry) throw Error(result.error || "团队任务执行失败");
       assertBinding(dataDir, getGroup(dataDir, {id:groupId}), point);
       if (beforeSnap) {
         const after = snapshotWorkspaceChanges(workspacePath);
@@ -2132,9 +2141,10 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
         if (findUnexpectedChanges(beforeSnap, after).length)
           throw Error(readOnly ? "只读期间工作区变化" : "存在分工清单之外的工作区变化");
       }
-      if (notSent) {
+      if (notSent || retry) {
+        if (retry && workspacePath) checkFileScope(workspacePath,beforeSnap);
         verifiedFiles(workspacePath,teamFiles(state));
-        pauseBeforeTeamSend(opts,stepId,String(msg.id),actor.memberName,startedAtMs);
+        pauseTeamAttempt(opts,stepId,String(msg.id),actor.memberName,startedAtMs,retry);
         return;
       }
       const rechecking = previous && state.pending.find(item => item.task === task)?.allowUnchanged;
@@ -2197,7 +2207,7 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
       calls.inFlight = pending;
     }));
     for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason;
-    if (calls.preflight) return;
+    if (calls.preflight || calls.timedOut) return;
   }
 }
 
@@ -2987,6 +2997,7 @@ export function getChatState(dataDir: string, params: Data): Data {
             teamCalls:point?.team && point.teamCalls ? {
               used:point.team.step, limit:point.teamCalls.limit, estimatedTotal:activeRun.maxSteps,
               preflight:activeRun.state === "paused" ? point.teamCalls.preflight : undefined,
+              retryTask:activeRun.state === "paused" ? point.teamCalls.timedOut?.task : undefined,
               revisionTasks:activeRun.state === "paused" ? point.team.reviewPause?.pending.map(item => item.task) : undefined,
               exhausted:!point.team.approved && !point.teamCalls.inFlight.length && point.team.step >= point.teamCalls.limit,
             } : undefined,
@@ -3346,6 +3357,8 @@ function continueRun(dataDir: string, params: Data, source: "resume" | "review")
   if (point.team?.reviewPause) throw Error("请在桌面确认追加一轮返修或停止任务");
   if (point.teamCalls?.preflight && (params._desktop!==true || typeof params._remoteWrite==="boolean"))
     throw Error("请检查 Antigravity 后在桌面恢复任务");
+  if (point.teamCalls?.timedOut && (source!=="resume" || params._desktop!==true || typeof params._remoteWrite==="boolean"))
+    throw Error("请在桌面核对后重试本步");
   if ((point.context || point.consultation || point.constraints) && typeof params._remoteWrite === "boolean")
     throw Error("群记忆或会商任务请在桌面恢复");
   if (point.needsDesktop && typeof params._remoteWrite === "boolean")
@@ -3362,10 +3375,20 @@ function continueRun(dataDir: string, params: Data, source: "resume" | "review")
     const calls = point.teamCalls;
     if (calls?.inFlight.length || point.team.step !== run.currentStep) throw Error("团队交接记录不完整，请先核对");
     const workspace=String(group.workspacePath ?? "");
-    if (calls?.preflight && calls.workspaceDigest &&
+    if (calls?.timedOut) {
+      if (workspace && !calls.workspaceDigest) checkFileScope(workspace,null);
+      const state=point.team;
+      const prior=calls.timedOut;
+      withDb(dataDir,db=>{
+        const actual=timedOutHandoff(db,dataDir,String(run.groupId),runId,state,prior,"cancelled");
+        if (actual.inputDigest!==prior.inputDigest || !recoverableTeam(db,runId,state.step,state,calls))
+          throw Error("团队交接记录已变化，请先核对");
+      });
+    }
+    if ((calls?.preflight || calls?.timedOut) && calls.workspaceDigest &&
         teamWorkspaceDigest(snapshotWorkspaceChanges(workspace))!==calls.workspaceDigest)
       throw Error("暂停期间工作区已变化，请先核对后重新发起");
-    if (calls?.preflight || point.team.reviewCorrection || point.team.pending.some(item=>item.shorten))
+    if (calls?.preflight || calls?.timedOut || point.team.reviewCorrection || point.team.pending.some(item=>item.shorten))
       verifiedFiles(workspace,teamFiles(point.team));
     if (calls && !point.team.approved && point.team.step >= calls.limit)
       throw Error("调用次数已耗尽，请在桌面追加调用或停止任务");
@@ -3401,8 +3424,10 @@ function continueRun(dataDir: string, params: Data, source: "resume" | "review")
     return member;
   });
   const nextRound = point.round;
+  const retryTask=point.teamCalls?.timedOut?.task;
   withTx(dataDir, () => {
-    if (point.needsDesktop || extending) {
+    if (point.needsDesktop || extending || retryTask) {
+      if (point.teamCalls) delete point.teamCalls.timedOut;
       delete point.needsDesktop;
       persistCheckpoint(dataDir, runId, point);
     }
@@ -3414,7 +3439,7 @@ function continueRun(dataDir: string, params: Data, source: "resume" | "review")
       groupId: String(run.groupId),
       senderKind: "system",
       content: (extending ? "已将团队调用上限调整至 " + point.teamCalls!.limit + " 次。" : "") +
-        `已从暂停状态恢复，继续执行第 ${nextRound} 轮协作。`,
+        (retryTask ? "正在新会话重试任务 "+retryTask+"。" : `已从暂停状态恢复，继续执行第 ${nextRound} 轮协作。`),
       runId,
       mode: String(run.mode),
     });
