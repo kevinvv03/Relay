@@ -272,7 +272,9 @@ export function nextTurn(
       "每项 evidence 和 feedback 分别不超过 600 字，尽量精简，不要复制原稿。" +
       "按每项分工和字数限制检查整体覆盖，不要求每份稿件重复全部内容。通过项只写成果中的具体位置、行为与结果。" +
       "交付摘要 summary 先写本轮结论。通过时直接陈述核实的事实，不用双重否定，不复述旧的否决结论。" +
-      "反例写明输入与实际处理结果。未运行的测试如实列出。实际缺陷必须退回对应任务。" +
+      "反例要区分原故障与当前交付。通过项的 evidence 写核实了什么及正确依据，" +
+      "例如“反例区分了错误输出和正常结果”。在 summary 中说明原始输入、实际处理结果和未运行的测试。" +
+      "实际缺陷必须退回对应任务，不得将交付缺项写成反例。" +
       "只有全部满足才标 pass。缺项、矛盾或无法核实时标 revise 并在 revisions 逐项列出相同编号和修改要求。" +
       '\n全部通过时：{"decision":"approve","checks":[{"task":1,"version":' + inputs[0].version + ',"status":"pass","evidence":"具体依据"}],' +
       (slides ? '"summary":"核验结论","title":"封面标题，不超过48字",' :
@@ -377,7 +379,16 @@ function describesRejectedInput(detail:string) {
   const example = /反例|故障样本|复现样本|测试输入|示例输入|\b(?:counterexample|test (?:input|fixture))\b/iu;
   const contrast = /但|然而|仍|并未|不能|无法|尚未|未能|不支持|未(?:拒绝|拦截|校验|检测)|\b(?:but|however|still|not|cannot|fails?)\b/iu;
   const finding = /交付|报告|提交物|成果|实现中|\b(?:submission|deliverable|implementation|report)\b/iu;
-  for (const sentence of detail.split(/[。；;！!？?\r\n]|\.(?=\s|$)/u)) {
+  const stream = /标准(?:输出|错误)|\b(?:stdout|stderr)\b/iu;
+  const current = /修复后|修改后|当前|本版|新版|新实现|\b(?:current|new|updated|patched|fixed)\b/iu;
+  let followsExample = false;
+  // Keep the delimiter. Only a full stop can connect a sample to a named
+  // output stream in the next sentence. Line breaks and other findings reset it.
+  for (const sentence of detail.split(/(?<=[。；;！!？?\r\n])|(?<=\.)(?=\s|$)/u)) {
+    const findingHere = contrast.test(sentence) || finding.test(sentence) || current.test(sentence);
+    const sampleOutput = followsExample && !findingHere && sentence.split(missingEvidence).length === 2;
+    followsExample = /[。.]$/u.test(sentence) && example.test(sentence) &&
+      !findingHere && !missingEvidence.test(sentence);
     let inExample = false;
     for (const clause of sentence.split(/[，,]/u)) {
       const [before,after,extra] = clause.split(missingEvidence);
@@ -392,7 +403,8 @@ function describesRejectedInput(detail:string) {
         /\b(?:rejects?|blocks?|detects?|handles?)\b.{0,60}\bmissing (?:data|required)\b/iu.test(clause);
       const inputGap = /缺少|未提供|\bmissing (?:data|required)\b/iu.test(clause) &&
         !/证据|依据|说明|测试|验收|\b(?:evidence|tests?|documentation)\b/iu.test(after);
-      if (!handled && !(inExample && inputGap)) return false;
+      const observed = sampleOutput && stream.test(before) && !clause.includes("未提供");
+      if (!handled && !((inExample || observed) && inputGap)) return false;
       inExample = false;
     }
   }
