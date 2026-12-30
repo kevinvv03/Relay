@@ -70,7 +70,7 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 | Check local changes | 仅审查 · Review | Name a reviewer and confirm the excerpts to share. Follow-ups on the same selection retain outstanding findings until resolved or withdrawn with evidence. A change of scope flags items left unreviewed. |
 | Fix and verify | Repair and review | A developer works in an isolated worktree. Both parties check blockers and agree on a plan before rework. Each review gets a fresh read-only session. Mentioning only a reviewer starts a read-only inquiry. |
 
-In Chat and Repair and review, `@Dev Please fix the snapshot bug in Sandbox.java. Do not modify other files.` retains the developer’s existing permissions. `@Dev Analyze the cause. Do not modify other files.` starts a read-only inquiry. Check the preview before sending. The file restriction travels with your message. The role, project and connection determine actual access.
+In Chat and Repair and review, `@Dev Fix the snapshot bug in Sandbox.java. Do not modify other files. Do not change the storage format.` keeps the developer’s existing access and passes both constraints along. `@Dev Analyze the cause. Do not modify files.` starts a read-only inquiry. Check the recipients and mode before sending. The role, project and connection determine actual access.
 
 <p align="center">
   <img width="49%" src=".github/assets/workspace.png" alt="Home screen with group and direct chat actions">
