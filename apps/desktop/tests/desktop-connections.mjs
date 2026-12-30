@@ -114,14 +114,15 @@ try {
   await page.locator(".remote-panel summary").filter({ hasText: "自定义中继地址" }).click();
   await label("自定义中继地址").fill("ws://127.0.0.1:9");
   const remote = () => page.evaluate(() => window.relay.remoteStatus());
+  const retry = page.getByRole("button", { name: "重试连接", exact: true, disabled: false });
   await button("开启连接并配对").click();
-  await button("重试连接").waitFor();
+  await retry.waitFor();
   assert.ok(await button("复制配对链接").isDisabled());
   assert.equal(await page.locator(".remote-qr-frame svg").count(), 0);
   assert.equal((await remote()).allowRemoteWrite, false);
   await shot("pair-offline");
-  await button("重试连接").click();
-  await button("重试连接").waitFor();
+  await retry.click();
+  await retry.waitFor();
   assert.ok(await button("复制配对链接").isDisabled());
   await page.keyboard.press("Escape");
   await button("开启连接并配对").waitFor();
