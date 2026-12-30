@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.4.0"><img alt="Relay v0.4.0" src="https://img.shields.io/badge/Relay-v0.4.0-6045d6"></a>
+  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.5.0"><img alt="Relay v0.5.0" src="https://img.shields.io/badge/Relay-v0.5.0-6045d6"></a>
   <a href="https://github.com/kevinvv03/Relay/actions/workflows/check.yml"><img alt="Offline checks" src="https://github.com/kevinvv03/Relay/actions/workflows/check.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/kevinvv03/Relay/actions/workflows/mobile-android.yml"><img alt="Build Mobile Android APK" src="https://github.com/kevinvv03/Relay/actions/workflows/mobile-android.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/kevinvv03/Relay/actions/workflows/release-assets.yml"><img alt="Verify release downloads" src="https://github.com/kevinvv03/Relay/actions/workflows/release-assets.yml/badge.svg"></a>
@@ -18,7 +18,7 @@
 
 <p align="center">
   <strong>中文</strong> · <a href="../README.en.md">English</a> ·
-  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.4.0">版本说明</a> ·
+  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.5.0">版本说明</a> ·
   <a href="../CHANGELOG.md">更新记录</a>
 </p>
 
@@ -38,23 +38,23 @@ Relay 是一个在本机运行的 AI 协作工作区。你可以在群里点名 
 
 ![主编分派两页内容，两名成员各自认领，设计师补上截止日期后交付三页演示](assets/team-presentation.png)
 
-图中对话为示例。**v0.5.0 开发预览**包含 Leader 分工与改派、PPT 交付、Claude 接入、ZCode 与 DeepSeek Harness 桌面连接、扫码会话列表和群聊历史搜索。下方 v0.4.0 安装包尚未包含这些更新。
+**v0.5.0 新增**　点开「查看输入」核对每位成员收到的原文。验收时可以只退回一项并补充证据，提交前就能看到哪些下游任务需要重验。图中对话为示例。
 
-## 下载 v0.4.0
+## 下载 v0.5.0
 
 | 平台 | 下载与校验 | 安装方式 |
 | --- | --- | --- |
-| macOS · Apple Silicon | [Relay-0.4.0-arm64.dmg](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-0.4.0-arm64.dmg) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-0.4.0-arm64.dmg.sha256) | 退出旧版，打开磁盘映像，把 Relay.app 拖入「应用程序」并替换旧版。 |
-| macOS · 同一应用 | [Relay-0.4.0-arm64.zip](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-0.4.0-arm64.zip) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-0.4.0-arm64.zip.sha256) | 解压后安装，与 DMG 二选一。 |
-| Android · API 24 及以上 | [Relay-Mobile-v0.4.0.apk](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-Mobile-v0.4.0.apk) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-Mobile-v0.4.0.apk.sha256) | 独立预览包，内置应用代码，无需电脑运行 Metro。 |
-| Web · 自行部署 | [Relay-Web-v0.4.0.zip](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-Web-v0.4.0.zip) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-Web-v0.4.0.zip.sha256) | 解压并将包含 `index.html` 的目录作为 HTTPS 站点根目录。局域网扫码无需下载此包。 |
+| macOS · Apple Silicon | [Relay-0.5.0-arm64.dmg](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-0.5.0-arm64.dmg) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-0.5.0-arm64.dmg.sha256) | 退出旧版，打开磁盘映像，把 Relay.app 拖入「应用程序」并替换旧版。 |
+| macOS · 同一应用 | [Relay-0.5.0-arm64.zip](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-0.5.0-arm64.zip) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-0.5.0-arm64.zip.sha256) | 解压后安装，与 DMG 二选一。 |
+| Android · API 24 及以上 | [Relay-Mobile-v0.5.0.apk](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-Mobile-v0.5.0.apk) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-Mobile-v0.5.0.apk.sha256) | 独立预览包，内置应用代码，无需电脑运行 Metro。 |
+| Web · 自行部署 | [Relay-Web-v0.5.0.zip](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-Web-v0.5.0.zip) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-Web-v0.5.0.zip.sha256) | 解压并将包含 `index.html` 的目录作为 HTTPS 站点根目录。局域网扫码无需下载此包。 |
 
 **分发状态**　macOS 预览包使用本机临时签名，未经 Apple 公证。Android 使用测试签名。本版未提供 iOS 安装包，可用手机浏览器连接电脑。移动截图和浏览器检查均来自 Web 版，未做手机实机验收。
 
 把安装包和对应的 `.sha256` 放在同一目录。以 Mac 磁盘映像为例，校验结果应为 `OK`。
 
 ```sh
-shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
+shasum -a 256 -c Relay-0.5.0-arm64.dmg.sha256
 ```
 
 ## 第一次使用
@@ -79,13 +79,11 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 
 点击左栏 Relay 或按 **⌘⇧H** 返回首页，按 **⌘K** 搜索。右键群聊或私聊可以重命名、置顶、归档或删除。归档可恢复。默认只更改 Relay，只有 Relay 新建、独占且空闲的受支持 Codex 桌面会话可以勾选同步操作。私聊指令也在列表菜单中，本地保留历史，发送给模型的内容受请求容量限制。
 
-**复制群聊（开发版）**　右键群聊，或在群聊右上角打开「更多操作」，选择「复制群聊」。确认前可修改群名、备注、项目目录和成员。新群沿用角色、Agent 连接和群内提示词，聊天记录、群记忆和应用会话各自独立。沿用同一目录时，两个群操作同一份项目文件。
+**复制群聊**　右键群聊，或在群聊右上角打开「更多操作」，选择「复制群聊」。确认前可修改群名、备注、项目目录和成员。新群沿用角色、Agent 连接和群内提示词，聊天记录、群记忆和应用会话各自独立。沿用同一目录时，两个群操作同一份项目文件。
 
-**查历史与切换回答（开发版）**　在群内搜索关键词或成员名，点结果查看前后消息。搜索覆盖旧页，排除已撤回和已替换的原文。私聊可向上加载更早消息。重新生成时保留上一版，失败或停止仍可继续用原答。在最后一条回复的「历史回答」里点「使用这版回答」即可切回。
+**查历史与切换回答**　在群内搜索关键词或成员名，点结果查看前后消息。搜索覆盖旧页，排除已撤回和已替换的原文。私聊可向上加载更早消息。重新生成时保留上一版，失败或停止仍可继续用原答。在最后一条回复的「历史回答」里点「使用这版回答」即可切回。
 
 ## 协作策略与上下文工程
-
-以下操作适用于 v0.5.0 桌面开发预览。
 
 **同一个群会沿用同一个应用会话吗？** 在桌面「对话」里单独点名项目中的 Antigravity 开发者时，Relay 会在原目录和授权下尝试续用该成员绑定的应用会话。点开右侧成员详情查看续用条件，点回复旁的「查看输入」核对这次是否续聊。多人点名、本次跳过历史、团队分工、隔离工作树和独立审查分开处理，避免把个人历史带给其他成员，或把一个目录的操作带入另一个目录。
 
@@ -106,7 +104,7 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 
 **需要交付时**　试试 `/分工 @主编 请统计先算上午 17 人、下午 26 人的合计并拟一个代号。撰稿依赖统计的结果，引用原代号和人数写一句社区展预告。请核实后交付。` 可在无项目的群中把主编连到 Codex 应用，统计连到 Codex CLI，撰稿连到 DeepSeek Harness 应用。
 
-**选择负责人（开发版）**　在「设置 → 角色与提示词」里可以追加、覆盖或恢复内置 Leader 的提示词。建群时把该角色分配给常任负责人。没有点名时，Relay 依次选择群里第一位 Leader、方案设计者、通用成员，最后选首位成员。想临时换人，用 `/分工 @小禾 请统筹本周调研`。第一个点名的成员负责本轮，保留自己的职责，同时遵循全局 Leader 规则。负责人全程只读。单点负责人时，其余合格成员都可参与。点名多人时，只在这些人之间分工和改派。
+**选择负责人**　在「设置 → 角色与提示词」里可以追加、覆盖或恢复内置 Leader 的提示词。建群时把该角色分配给常任负责人。没有点名时，Relay 依次选择群里第一位 Leader、方案设计者、通用成员，最后选首位成员。想临时换人，用 `/分工 @小禾 请统筹本周调研`。第一个点名的成员负责本轮，保留自己的职责，同时遵循全局 Leader 规则。负责人全程只读。单点负责人时，其余合格成员都可参与。点名多人时，只在这些人之间分工和改派。
 
 1. **拆分与分配**　[群聊调度器](../apps/desktop/src/relayd/chat.ts)结合成员的职责、连接可用的工具和实际授权。使用自定义角色或修改过提示词的执行候选人会先根据生效提示词生成简短说明，供群内和负责人查看。请勿在角色提示中放入秘密。负责人把原始要求拆成 1–6 项，逐项指定人选和验收标准。
 2. **认领与改派**　成员按职责、工具和权限判断能否接单并说明理由。拒领后，负责人可保留任务、依赖和文件范围，改派给符合条件且未拒绝过该项的人。认领后，只有不调用工具、不写文件的纯文字任务可以在明确退出后自动改派。可能已写入时先核对。复核时，负责人能看到谁在哪个阶段退出、由谁接替。无人可接时停止交付。
@@ -180,10 +178,10 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 | 客户端或服务 | 接入方式 | 使用条件 |
 | --- | --- | --- |
 | Codex | 桌面应用、CLI | 桌面端连接 [App Server](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md)，CLI 使用 `codex exec`。支持独立只读审查。 |
-| Claude | Claude Code CLI、Claude 桌面应用（开发版） | 自动执行需要 [Claude Code](https://code.claude.com/docs/en/cli-reference)。桌面连接可将普通会话移交到 [Code 标签页](https://code.claude.com/docs/en/desktop)，旧版按提示用 `/resume`。移交后的操作留在 Claude。 |
-| Antigravity | 桌面应用、CLI | 使用开发版时，在「设置 → Agent 连接 → 本机检测」点击一次「连接 Antigravity」即可私聊。桌面端首次让成员在群项目或隔离工作树执行任务时，Relay 才为该目录建立连接。再次使用会复用同一范围的授权。详见[接入说明](../integrations/antigravity/README.md)。 |
-| ZCode | 桌面应用、CLI | 开发版通过应用内置的 [App Server](https://github.com/zai-org/ZCode/blob/main/docs/zcode-protocol.md) 获取当前模型，无需另装 CLI。若应用没有向连接提供可用模型，请检查[模型设置](https://zcode.z.ai/en/docs/configuration)。 |
-| DeepSeek Harness | 桌面应用、CLI | 开发版自动使用应用自带的 [ACP 服务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md)，登录和模型授权由 Harness 管理。独立 CLI 使用 [headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) 配置。 |
+| Claude | Claude Code CLI、Claude 桌面应用 | 自动执行需要 [Claude Code](https://code.claude.com/docs/en/cli-reference)。桌面连接可将普通会话移交到 [Code 标签页](https://code.claude.com/docs/en/desktop)，旧版按提示用 `/resume`。移交后的操作留在 Claude。 |
+| Antigravity | 桌面应用、CLI | 在「设置 → Agent 连接 → 本机检测」点击一次「连接 Antigravity」即可私聊。桌面端首次让成员在群项目或隔离工作树执行任务时，Relay 才为该目录建立连接。再次使用会复用同一范围的授权。详见[接入说明](../integrations/antigravity/README.md)。 |
+| ZCode | 桌面应用、CLI | 通过应用内置的 [App Server](https://github.com/zai-org/ZCode/blob/main/docs/zcode-protocol.md) 获取当前模型，无需另装 CLI。若应用没有向连接提供可用模型，请检查[模型设置](https://zcode.z.ai/en/docs/configuration)。 |
+| DeepSeek Harness | 桌面应用、CLI | 自动使用应用自带的 [ACP 服务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md)，登录和模型授权由 Harness 管理。独立 CLI 使用 [headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) 配置。 |
 | ACP Agent | 标准输入输出 | 填写启动命令，连接时协商能力。 |
 | 模型 API | OpenAI Chat Completions、Anthropic Messages | 填写服务地址、模型和服务商要求的凭据。 |
 
@@ -204,7 +202,7 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 
 **控制电脑**　在 Mac「设置 → 手机远程控制」选择「局域网 → 浏览器扫码」，用系统相机打开链接。电脑须保持在线。局域网使用明文 HTTP，仅限同一可信 Wi-Fi。邀请五分钟内限用一次，网页授权最长八小时，可随时撤销。Android 在局域网也请使用浏览器扫码。
 
-**开发版扫码**　连接后先显示可搜索的群聊列表。若要只读查看未归档的桌面私聊，在电脑上开启「允许查看桌面私聊」并重新扫码。旧配对不会自动获得权限。授权覆盖现有和以后未归档的私聊，手机端可查看文字，回复和下载附件请回到桌面。
+**扫码后选择会话**　连接后先显示可搜索的群聊列表。若要只读查看未归档的桌面私聊，在电脑上开启「允许查看桌面私聊」并重新扫码。旧配对不会自动获得权限。授权覆盖现有和以后未归档的私聊，手机端可查看文字，回复和下载附件请回到桌面。
 
 网页和原生应用共用远程群聊界面。切换群聊时各自保留临时草稿。若发送时断线，重连后用「核对送达」检查原请求。手机可按文件和片段选择审查范围，正文请在电脑核对。
 
@@ -213,7 +211,7 @@ shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
 <p align="center">
   <img width="30%" src="assets/mobile-start.png" alt="手机网页首页的两个入口">
   <img width="30%" src="assets/mobile-model.png" alt="独立聊天的模型连接设置">
-  <img width="30%" src="assets/mobile-conversations.png" alt="开发版授权后可搜索群聊及只读私聊">
+  <img width="30%" src="assets/mobile-conversations.png" alt="授权后可搜索群聊及只读私聊">
 </p>
 
 <sub>手机图使用 Chrome 手机视口，前两张来自 v0.4.0 网页版，右图为开发版在授权后的会话列表。</sub>

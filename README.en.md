@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.4.0"><img alt="Relay v0.4.0" src="https://img.shields.io/badge/Relay-v0.4.0-6045d6"></a>
+  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.5.0"><img alt="Relay v0.5.0" src="https://img.shields.io/badge/Relay-v0.5.0-6045d6"></a>
   <a href="https://github.com/kevinvv03/Relay/actions/workflows/check.yml"><img alt="Offline checks" src="https://github.com/kevinvv03/Relay/actions/workflows/check.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/kevinvv03/Relay/actions/workflows/mobile-android.yml"><img alt="Build Mobile Android APK" src="https://github.com/kevinvv03/Relay/actions/workflows/mobile-android.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/kevinvv03/Relay/actions/workflows/release-assets.yml"><img alt="Verify release downloads" src="https://github.com/kevinvv03/Relay/actions/workflows/release-assets.yml/badge.svg"></a>
@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href=".github/README.md">中文</a> · <strong>English</strong> ·
-  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.4.0">Release notes</a> ·
+  <a href="https://github.com/kevinvv03/Relay/releases/tag/v0.5.0">Release notes</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -38,23 +38,23 @@ For slides, choose **制作 PPT** or send `/PPT @主编 Make a three-slide readi
 
 ![The lead assigns two pages and sends only the signup page back for corrections](.github/assets/team-presentation.png)
 
-The examples use sample conversations. **The v0.5.0 preview** includes lead assignment, reassignment, slide delivery, Claude support, ZCode and DeepSeek Harness desktop connections, a mobile conversation list and group history search. The v0.4.0 downloads below predate these features.
+**New in v0.5.0** · Inspect the exact text sent to each Agent, return one task with new evidence and see which dependent tasks need another review. The conversations above are examples.
 
-## Download v0.4.0
+## Download v0.5.0
 
 | Platform | File and checksum | Installation |
 | --- | --- | --- |
-| macOS · Apple Silicon | [Relay-0.4.0-arm64.dmg](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-0.4.0-arm64.dmg) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-0.4.0-arm64.dmg.sha256) | Quit Relay. Open the disk image and drag Relay.app to Applications, replacing the old copy. |
-| macOS · same app | [Relay-0.4.0-arm64.zip](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-0.4.0-arm64.zip) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-0.4.0-arm64.zip.sha256) | Alternatively, extract the ZIP and move the app to Applications. |
-| Android · API 24+ | [Relay-Mobile-v0.4.0.apk](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-Mobile-v0.4.0.apk) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-Mobile-v0.4.0.apk.sha256) | Standalone preview with the app bundle included. No Metro server required. |
-| Web · self-hosted | [Relay-Web-v0.4.0.zip](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-Web-v0.4.0.zip) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.4.0/Relay-Web-v0.4.0.zip.sha256) | Serve the extracted directory containing `index.html` at the root of an HTTPS site. LAN pairing already includes the browser client. |
+| macOS · Apple Silicon | [Relay-0.5.0-arm64.dmg](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-0.5.0-arm64.dmg) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-0.5.0-arm64.dmg.sha256) | Quit Relay. Open the disk image and drag Relay.app to Applications, replacing the old copy. |
+| macOS · same app | [Relay-0.5.0-arm64.zip](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-0.5.0-arm64.zip) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-0.5.0-arm64.zip.sha256) | Alternatively, extract the ZIP and move the app to Applications. |
+| Android · API 24+ | [Relay-Mobile-v0.5.0.apk](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-Mobile-v0.5.0.apk) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-Mobile-v0.5.0.apk.sha256) | Standalone preview with the app bundle included. No Metro server required. |
+| Web · self-hosted | [Relay-Web-v0.5.0.zip](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-Web-v0.5.0.zip) · [SHA-256](https://github.com/kevinvv03/Relay/releases/download/v0.5.0/Relay-Web-v0.5.0.zip.sha256) | Serve the extracted directory containing `index.html` at the root of an HTTPS site. LAN pairing already includes the browser client. |
 
 The macOS preview has an ad hoc signature and has not been notarized by Apple. The Android preview uses a test signing key. There is no iOS installer in this release. A mobile browser can control the desktop. Testing covered browser viewports, with physical phone validation still pending.
 
 Save the file and its matching `.sha256` in the same directory. For the disk image, run the following command and check for `OK`.
 
 ```sh
-shasum -a 256 -c Relay-0.4.0-arm64.dmg.sha256
+shasum -a 256 -c Relay-0.5.0-arm64.dmg.sha256
 ```
 
 ## Start a conversation
@@ -79,13 +79,11 @@ In Chat and Repair and review, `@Dev Fix the snapshot bug in Sandbox.java. Do no
 
 Click Relay in the sidebar or press **⌘⇧H** to return home. Use **⌘K** to search. Right-click a group or direct chat to rename, pin, archive or delete it. Archives can be restored. Changes apply to Relay alone by default. You can opt in to syncing supported actions for an idle Codex desktop thread created and used exclusively by Relay. The direct chat menu also contains conversation instructions. History stays local and each request includes as much history as its budget allows.
 
-**Duplicate a group (development build).** Right-click a desktop group or open its top-right menu and select **复制群聊** (Duplicate group). You can change the name, notes, project folder and members before creating it. The new group reuses roles, Agent connections and group prompts. It starts with no messages, group memory or linked app sessions. Keeping the same folder means both groups work on the same files.
+**Duplicate a group.** Right-click a desktop group or open its top-right menu and select **复制群聊** (Duplicate group). You can change the name, notes, project folder and members before creating it. The new group reuses roles, Agent connections and group prompts. It starts with no messages, group memory or linked app sessions. Keeping the same folder means both groups work on the same files.
 
-**Find a message or change an answer in the preview.** Search the entire group by text or speaker and open a hit to see nearby messages. Withdrawn and replaced originals stay out of search. Load older direct messages at the top of a thread. Regeneration preserves the previous answer if stopped or unsuccessful. Expand **历史回答** under the latest reply and choose **使用这版回答** to switch back.
+**Find a message or change an answer.** Search the entire group by text or speaker and open a hit to see nearby messages. Withdrawn and replaced originals stay out of search. Load older direct messages at the top of a thread. Regeneration preserves the previous answer if stopped or unsuccessful. Expand **历史回答** under the latest reply and choose **使用这版回答** to switch back.
 
 ## Collaboration and context
-
-These steps apply to the v0.5.0 desktop preview.
 
 **When does a group reuse an app conversation?** In desktop Chat, mentioning a single Antigravity developer in a project attempts to resume that member’s bound conversation under the same workspace and authorization. Check member details for the scope and the input viewer next to each reply for actual reuse. Multiple mentions, fresh requests, team work, isolated worktrees and independent reviews run separately to keep personal history and workspace access apart.
 
@@ -106,7 +104,7 @@ Withdrawing a turn leaves the host transcript and file changes in place. It cann
 
 **Produce a deliverable.** Try `/分工 @Lee Ask Alex to total the morning and afternoon attendance of 17 and 26 and choose an event code. Have Sam use Alex’s exact code and total in a one-sentence announcement. Check both before delivery.` In a group without a project, you can connect Lee to Codex Desktop, Alex to Codex CLI and Sam to DeepSeek Harness Desktop.
 
-**Choose a lead in the preview.** Open **设置 → 角色与提示词** to extend, replace or restore the built-in Leader prompt. Assign this role when creating a group. Without a mention, Relay looks for the first Leader, then a designer (方案设计者), then a general member, then the first group member. To switch for one run, try `/分工 @小禾 Coordinate this week’s research`. The first member you mention leads with their own instructions and the global Leader rules. The lead stays read-only. Mention the lead alone to include all eligible workers. Mention several people to limit assignments and replacements to that list.
+**Choose a lead.** Open **设置 → 角色与提示词** to extend, replace or restore the built-in Leader prompt. Assign this role when creating a group. Without a mention, Relay looks for the first Leader, then a designer (方案设计者), then a general member, then the first group member. To switch for one run, try `/分工 @小禾 Coordinate this week’s research`. The first member you mention leads with their own instructions and the global Leader rules. The lead stays read-only. Mention the lead alone to include all eligible workers. Mention several people to limit assignments and replacements to that list.
 
 1. **Plan and assign.** The [scheduler](apps/desktop/src/relayd/chat.ts) considers each member’s responsibilities, available tools and permissions. Candidates with custom roles or changed prompts first summarize their effective instructions for the group and lead. Keep secrets out of role prompts. The lead breaks the request into one to six tasks, each with an owner and acceptance criteria.
 2. **Claim or decline.** Members check their instructions, tools and access. After a refusal, the lead can reassign the same task, dependencies and file scope to a qualified member who has not declined it. After a claim, automatic reassignment requires an explicit withdrawal from a text-only task with no tools or files. Reconcile possible writes first. The lead can verify who declined, at what stage and who took over. Delivery stops if nobody qualifies.
@@ -180,10 +178,10 @@ Choose the client you use, detect it in **设置 → Agent 连接**, then test a
 | Client or service | Entry point | Setup |
 | --- | --- | --- |
 | Codex | Desktop and CLI | Desktop uses [App Server](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md). The CLI uses `codex exec`. Both support independent read-only review. |
-| Claude | Claude Code CLI and Claude Desktop (preview) | Automation requires [Claude Code](https://code.claude.com/docs/en/cli-reference). A desktop connection can hand off regular chats to the [Code tab](https://code.claude.com/docs/en/desktop). Use `/resume` when prompted on older clients. Subsequent activity stays in Claude. |
-| Antigravity | Desktop and CLI | In the preview, click **连接 Antigravity** once in the desktop connection settings to chat. Relay connects the selected project or isolated repair worktree only when the member first works there. Later turns reuse the same scope. See the [setup guide](integrations/antigravity/README.md). |
-| ZCode | Desktop and CLI | The preview connects through the bundled [App Server](https://github.com/zai-org/ZCode/blob/main/docs/zcode-protocol.md). No separate CLI installation is needed. Check [model settings](https://zcode.z.ai/en/docs/configuration) if the app offers no model to the connection. |
-| DeepSeek Harness | Desktop and CLI | The preview uses the bundled [ACP service](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md). Harness manages access automatically. The standalone CLI uses its [headless profile](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md). |
+| Claude | Claude Code CLI and Claude Desktop | Automation requires [Claude Code](https://code.claude.com/docs/en/cli-reference). A desktop connection can hand off regular chats to the [Code tab](https://code.claude.com/docs/en/desktop). Use `/resume` when prompted on older clients. Subsequent activity stays in Claude. |
+| Antigravity | Desktop and CLI | Click **连接 Antigravity** once in the desktop connection settings to chat. Relay connects the selected project or isolated repair worktree only when the member first works there. Later turns reuse the same scope. See the [setup guide](integrations/antigravity/README.md). |
+| ZCode | Desktop and CLI | Relay connects through the bundled [App Server](https://github.com/zai-org/ZCode/blob/main/docs/zcode-protocol.md). No separate CLI installation is needed. Check [model settings](https://zcode.z.ai/en/docs/configuration) if the app offers no model to the connection. |
+| DeepSeek Harness | Desktop and CLI | Relay uses the bundled [ACP service](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md). Harness manages access automatically. The standalone CLI uses its [headless profile](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md). |
 | ACP agents | Standard input and output | Supply a launch command. The handshake negotiates capabilities. |
 | Model APIs | OpenAI Chat Completions and Anthropic Messages | Supply a service URL, model and any credentials the provider requires. |
 
@@ -204,7 +202,7 @@ The desktop entries start separate conversations without taking over open chats.
 
 **Control a computer.** On the Mac, go to **设置 → 手机远程控制 → 局域网 → 浏览器扫码**. Open the link with the phone camera and keep the desktop online. Use this route only on trusted Wi-Fi because LAN traffic uses plaintext HTTP. Each invitation works once within five minutes. Browser access lasts up to eight hours and can be revoked. On Android, use the browser option for LAN control.
 
-**Pairing preview** opens a searchable group list. For read-only access to unarchived desktop chats, enable **允许查看桌面私聊** on the computer and pair again. Existing devices keep their previous permissions. Access includes current and future unarchived direct chats. You can read text on the phone. Use the desktop to reply or download attachments.
+**After pairing**, Relay opens a searchable group list. For read-only access to unarchived desktop chats, enable **允许查看桌面私聊** on the computer and pair again. Existing devices keep their previous permissions. Access includes current and future unarchived direct chats. You can read text on the phone. Use the desktop to reply or download attachments.
 
 Web and native clients share the remote group interface. Switching groups keeps temporary drafts separate. After a disconnect, choose **核对送达** to reconcile the previous send. Select files and sections to review on the phone and inspect their contents on the desktop.
 
@@ -213,7 +211,7 @@ Repair and team tasks require explicit desktop permission to write code. Across 
 <p align="center">
   <img width="30%" src=".github/assets/mobile-start.png" alt="Two entry points on mobile web">
   <img width="30%" src=".github/assets/mobile-model.png" alt="Direct provider setup">
-  <img width="30%" src=".github/assets/mobile-conversations.png" alt="Search paired groups and authorized read-only chats in the preview">
+  <img width="30%" src=".github/assets/mobile-conversations.png" alt="Search paired groups and authorized read-only chats">
 </p>
 
 <sub>Mobile captures use a Chrome phone viewport. The first two show v0.4.0. The third shows the development build after authorization.</sub>

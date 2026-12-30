@@ -25,16 +25,16 @@
   <path d="M514 238h42" fill="none" stroke="#553abb" stroke-width="2.5" marker-end="url(#team)"/>
   <rect x="562" y="197" width="210" height="82" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
   <text x="667" y="229" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">Do the work</text>
-  <text x="667" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">Brief and assignment</text>
+  <text x="667" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">Brief and direct inputs</text>
   <path d="M772 238h42" fill="none" stroke="#553abb" stroke-width="2.5" marker-end="url(#team)"/>
   <rect x="820" y="197" width="210" height="82" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
   <text x="925" y="229" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">Check each item</text>
-  <text x="925" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">Latest work and files</text>
+  <text x="925" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">Versions and evidence</text>
   <path d="M409 279v36h-258v-30" fill="none" stroke="#b65725" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#revise)"/>
   <text x="280" y="306" font-size="16" fill="#a4491e" font-weight="550" text-anchor="middle">Decline with a reason</text>
   <path d="M925 279v36h-447v-30" fill="none" stroke="#b65725" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#revise)"/>
-  <text x="701" y="306" font-size="16" fill="#a4491e" font-weight="550" text-anchor="middle">Owners reclaim only the returned tasks</text>
-  <text x="46" y="367" font-size="17" fill="#42516a" font-weight="450" text-anchor="start">The lead selects a new eligible owner after a decline. Delivery requires approval of every item.</text>
+  <text x="701" y="306" font-size="16" fill="#a4491e" font-weight="550" text-anchor="middle">Return a task with all prior feedback</text>
+  <text x="46" y="367" font-size="17" fill="#42516a" font-weight="450" text-anchor="start">Recheck dependent tasks when inputs change. The lead reviews each result before user acceptance.</text>
   <rect x="24" y="419" width="1032" height="293" rx="15" fill="#fff" stroke="#dfe3ee"/>
   <text x="46" y="460" font-size="24" fill="#006d59" font-weight="680">Repair pipeline</text>
   <text x="1031" y="460" text-anchor="end" font-size="17" fill="#42516a" font-weight="550">Version checks  /  Developers cannot clear their own blockers</text>
@@ -44,7 +44,7 @@
   <path d="M256 531h42" fill="none" stroke="#006d59" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#goal)"/>
   <rect x="304" y="489" width="210" height="85" rx="12" fill="#ecf8f4" stroke="#b6e1d8"/>
   <text x="409" y="522" font-size="20" fill="#006d59" font-weight="650" text-anchor="middle">Snapshot</text>
-  <text x="409" y="552" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">Revision + diff</text>
+  <text x="409" y="552" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">Diff or no-change report</text>
   <path d="M514 531h42" fill="none" stroke="#006d59" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#goal)"/>
   <rect x="562" y="489" width="210" height="85" rx="12" fill="#ecf8f4" stroke="#b6e1d8"/>
   <text x="667" y="522" font-size="20" fill="#006d59" font-weight="650" text-anchor="middle">Review</text>
@@ -65,7 +65,7 @@
   <rect x="24" y="732" width="506" height="100" rx="15" fill="#e8effd" stroke="none"/>
   <rect x="550" y="732" width="506" height="100" rx="15" fill="#e8effd" stroke="none"/>
   <text x="46" y="769" font-size="21" fill="#2259a3" font-weight="650">Chat and discussion</text>
-  <text x="46" y="803" font-size="17" fill="#19223c" font-weight="450">Mention a member or invite individual opinions.</text>
+  <text x="46" y="803" font-size="17" fill="#19223c" font-weight="450">Mention a member or consult in two rounds.</text>
   <text x="572" y="769" font-size="21" fill="#2259a3" font-weight="650">Review only</text>
-  <text x="572" y="803" font-size="17" fill="#19223c" font-weight="450">Confirm the diff for one read-only review.</text>
+  <text x="572" y="803" font-size="17" fill="#19223c" font-weight="450">Select hunks. Recheck prior blockers on review.</text>
 </svg>
