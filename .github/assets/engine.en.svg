@@ -38,12 +38,12 @@
   <path d="M563 344h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
   <rect x="604" y="287" width="238" height="114" rx="15" fill="#fff3e7" stroke="#ffddbe" stroke-width="1.5"/>
   <text x="723" y="322" font-size="20" font-weight="680" fill="#934917" text-anchor="middle">Remote policy</text>
-  <text x="723" y="353" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Allowlisted calls</text>
-  <text x="723" y="378" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Opt in to writes</text>
+  <text x="723" y="353" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Opt-in read-only DMs</text>
+  <text x="723" y="378" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Separate write access</text>
   <path d="M849 344h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
   <rect x="890" y="287" width="238" height="114" rx="15" fill="#eaf4ff" stroke="#c7ddf5" stroke-width="1.5"/>
   <text x="1009" y="322" font-size="20" font-weight="680" fill="#1b5a9a" text-anchor="middle">Desktop relayd</text>
-  <text x="1009" y="353" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Desktop groups</text>
+  <text x="1009" y="353" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Allowlisted calls</text>
   <text x="1009" y="378" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">Run and report back</text>
   <text x="32" y="445" font-size="18" font-weight="650" fill="#475772" text-anchor="start">03   Direct model chat · no desktop required</text>
   <rect x="32" y="462" width="238" height="114" rx="15" fill="#f1eeff" stroke="#d9d2fd" stroke-width="1.5"/>

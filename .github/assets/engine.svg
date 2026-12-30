@@ -18,7 +18,7 @@
   <path d="M563 169h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
   <rect x="604" y="112" width="238" height="114" rx="15" fill="#eaf4ff" stroke="#c7ddf5" stroke-width="1.5"/>
   <text x="723" y="147" font-size="20" font-weight="680" fill="#1b5a9a" text-anchor="middle">relayd  ·  Node.js 24</text>
-  <text x="723" y="178" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">调度与版本核对</text>
+  <text x="723" y="178" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">任务调度与版本快照</text>
   <text x="723" y="203" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">SQLite · WAL</text>
   <path d="M849 169h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
   <rect x="890" y="112" width="238" height="114" rx="15" fill="#e6f7f1" stroke="#bce9dd" stroke-width="1.5"/>
@@ -38,12 +38,12 @@
   <path d="M563 344h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
   <rect x="604" y="287" width="238" height="114" rx="15" fill="#fff3e7" stroke="#ffddbe" stroke-width="1.5"/>
   <text x="723" y="322" font-size="20" font-weight="680" fill="#934917" text-anchor="middle">远控权限</text>
-  <text x="723" y="353" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">仅开放指定操作</text>
-  <text x="723" y="378" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">写入需额外授权</text>
+  <text x="723" y="353" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">私聊需授权，只读</text>
+  <text x="723" y="378" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">群聊写入另行授权</text>
   <path d="M849 344h31" stroke="#76849f" stroke-width="2.5" marker-end="url(#arrow)" fill="none"/>
   <rect x="890" y="287" width="238" height="114" rx="15" fill="#eaf4ff" stroke="#c7ddf5" stroke-width="1.5"/>
   <text x="1009" y="322" font-size="20" font-weight="680" fill="#1b5a9a" text-anchor="middle">电脑上的 relayd</text>
-  <text x="1009" y="353" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">使用本机群聊和连接</text>
+  <text x="1009" y="353" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">核对远控操作白名单</text>
   <text x="1009" y="378" font-size="17" font-weight="480" fill="#19213b" text-anchor="middle">执行任务并返回状态</text>
   <text x="32" y="445" font-size="18" font-weight="650" fill="#475772" text-anchor="start">03   独立模型对话 · 无需电脑</text>
   <rect x="32" y="462" width="238" height="114" rx="15" fill="#f1eeff" stroke="#d9d2fd" stroke-width="1.5"/>

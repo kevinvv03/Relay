@@ -25,16 +25,16 @@
   <path d="M514 238h42" fill="none" stroke="#553abb" stroke-width="2.5" marker-end="url(#team)"/>
   <rect x="562" y="197" width="210" height="82" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
   <text x="667" y="229" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">执行子任务</text>
-  <text x="667" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">原始要求与任务清单</text>
+  <text x="667" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">要求与直接依赖成果</text>
   <path d="M772 238h42" fill="none" stroke="#553abb" stroke-width="2.5" marker-end="url(#team)"/>
   <rect x="820" y="197" width="210" height="82" rx="12" fill="#f4f1ff" stroke="#d9d0fa"/>
   <text x="925" y="229" font-size="20" fill="#553abb" font-weight="650" text-anchor="middle">逐项复核</text>
-  <text x="925" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">最新成果与文件</text>
+  <text x="925" y="258" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">最新版本与验收依据</text>
   <path d="M409 279v36h-258v-30" fill="none" stroke="#b65725" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#revise)"/>
   <text x="280" y="306" font-size="16" fill="#a4491e" font-weight="550" text-anchor="middle">说明拒领原因，Leader 改派</text>
   <path d="M925 279v36h-447v-30" fill="none" stroke="#b65725" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#revise)"/>
-  <text x="701" y="306" font-size="16" fill="#a4491e" font-weight="550" text-anchor="middle">只退回问题项，原成员重新认领</text>
-  <text x="46" y="367" font-size="17" fill="#42516a" font-weight="450" text-anchor="start">拒领后，原任务只交给符合条件且未拒领过该项的成员。返修时附上原稿和反馈。全部复核通过后汇总交付。</text>
+  <text x="701" y="306" font-size="16" fill="#a4491e" font-weight="550" text-anchor="middle">按任务退回，保留历次补充要求</text>
+  <text x="46" y="367" font-size="17" fill="#42516a" font-weight="450" text-anchor="start">上游成果更新后，受影响的下游任务须按新版重验。独立成果保留，负责人逐项复核通过后交给用户验收。</text>
   <rect x="24" y="419" width="1032" height="293" rx="15" fill="#fff" stroke="#dfe3ee"/>
   <text x="46" y="460" font-size="24" fill="#006d59" font-weight="680">修复流水线</text>
   <text x="1031" y="460" text-anchor="end" font-size="17" fill="#42516a" font-weight="550">按版本验收  /  开发者不能核销自己的阻塞</text>
@@ -44,7 +44,7 @@
   <path d="M256 531h42" fill="none" stroke="#006d59" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#goal)"/>
   <rect x="304" y="489" width="210" height="85" rx="12" fill="#ecf8f4" stroke="#b6e1d8"/>
   <text x="409" y="522" font-size="20" fill="#006d59" font-weight="650" text-anchor="middle">记录交付</text>
-  <text x="409" y="552" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">版本标识 ＋ 差异</text>
+  <text x="409" y="552" font-size="17" fill="#42516a" font-weight="450" text-anchor="middle">差异或无改动报告</text>
   <path d="M514 531h42" fill="none" stroke="#006d59" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#goal)"/>
   <rect x="562" y="489" width="210" height="85" rx="12" fill="#ecf8f4" stroke="#b6e1d8"/>
   <text x="667" y="522" font-size="20" fill="#006d59" font-weight="650" text-anchor="middle">独立审查</text>
@@ -65,7 +65,7 @@
   <rect x="24" y="732" width="506" height="100" rx="15" fill="#e8effd" stroke="none"/>
   <rect x="550" y="732" width="506" height="100" rx="15" fill="#e8effd" stroke="none"/>
   <text x="46" y="769" font-size="21" fill="#2259a3" font-weight="650">对话与讨论</text>
-  <text x="46" y="803" font-size="17" fill="#19223c" font-weight="450">@ 指定成员，或在团队讨论中逐一征询意见。</text>
+  <text x="46" y="803" font-size="17" fill="#19223c" font-weight="450">点名对话、独立讨论或两轮会商。</text>
   <text x="572" y="769" font-size="21" fill="#2259a3" font-weight="650">仅审查</text>
-  <text x="572" y="803" font-size="17" fill="#19223c" font-weight="450">确认差异范围，只读检查快照，不触发返修。</text>
+  <text x="572" y="803" font-size="17" fill="#19223c" font-weight="450">确认差异片段，只读复核。重审须核对旧阻塞。</text>
 </svg>

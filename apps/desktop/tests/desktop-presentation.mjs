@@ -110,9 +110,13 @@ try {
   await inspector.waitFor({state:"hidden"});
   if (process.env.RELAY_UI_SHOTS)
     await page.screenshot({path:join(process.env.RELAY_UI_SHOTS, "presentation.png")});
+  const expand = button("展开群成员面板");
+  const wasCollapsed = await expand.isVisible();
+  if (wasCollapsed) await expand.click();
   await page.locator(".rp-files-list .attachment-name").filter({hasText:title + ".pptx"}).click();
   await page.locator(".artifact-drawer").filter({hasText:"3 月 10 日前报名"}).waitFor();
   await button("关闭预览").click();
+  if (wasCollapsed) await page.locator(".right-panel-shell").getByRole("button", { name: "收起群成员面板" }).click();
   await button("确认验收").click();
   await button("确认验收").waitFor({state:"hidden"});
   await page.reload();
