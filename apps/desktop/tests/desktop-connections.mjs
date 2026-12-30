@@ -75,7 +75,17 @@ try {
   await see("未测试");
   await page.getByRole("button", { name: /已添加.*1.*测试通过.*0/ }).waitFor();
   await page.getByRole("button", { name: /^本机检测/ }).click();
-  await page.locator(".detect-row").first().waitFor({ timeout: 30000 });
+  const results = page.locator(".detected-list");
+  const missing = results.locator(".detect-group-collapse");
+  // A clean machine may have only the collapsed list of missing hosts.
+  await results.locator(".detect-row, .detect-group-collapse > summary").first().waitFor({ timeout: 30000 });
+  if (await missing.count()) {
+    const summary = missing.locator("summary");
+    assert.match(await summary.innerText(), /^未检测到\s*·\s*[1-9]\d*$/);
+    await summary.click();
+    await missing.locator(".detect-row.is-missing").first().waitFor();
+  }
+  await results.locator(".detect-row").first().waitFor();
   assert.equal(await page.getByText("待验证登录").count(), 0);
   for (const row of await page.locator(".detect-row").filter({hasText:/已找到程序/}).all()) {
     assert.equal(await row.locator(".detect-col-status").innerText(), "已检测到");
