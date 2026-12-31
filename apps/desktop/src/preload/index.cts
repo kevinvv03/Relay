@@ -48,6 +48,10 @@ contextBridge.exposeInMainWorld("relay", {
     ipcRenderer.invoke("relay", "role.updateCustom", params),
   removeCustomRole: (id: string) =>
     ipcRenderer.invoke("relay", "role.removeCustom", { id }),
+  workRevision: () => ipcRenderer.invoke("relay","work.revision",{}),
+  groupCards: (groupId:string,sources:string[],runId?:string) => ipcRenderer.invoke("relay","work.cards",{groupId,sources,runId}),
+  listTasks: (params: unknown) => ipcRenderer.invoke("relay", "work.list", params),
+  getTask: (id: string, verify?: boolean) => ipcRenderer.invoke("relay", "work.get", {id,verify}),
   listGroups: () => ipcRenderer.invoke("relay", "group.list", {}),
   getGroup: (id: string) => ipcRenderer.invoke("relay", "group.get", { id }),
   createGroup: (params: unknown) =>

@@ -55,7 +55,7 @@ import type {
   RemoteConversations,
   RemoteMessage, RemoteReviewScope,
   RemoteMode,
-  RemoteRun,
+  RemoteRun, RemoteTaskSummary,
 } from "./types";
 
 type RemoteDraft = {
@@ -133,6 +133,8 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
   const atLatest = useRef(true);
   const fetchingList = useRef(false);
   const [remoteMessages, setRemoteMessages] = useState<RemoteMessage[]>([]);
+  const [taskSummary, setTaskSummary] = useState<RemoteTaskSummary>();
+  const [showTasks, setShowTasks] = useState(false);
   const [activeRun, setActiveRun] = useState<RemoteRun | null>(null);
   // Drafts and idempotency keys belong to this pairing only. A late reply
   // acknowledges its originating draft, even when another group is on screen.
@@ -247,6 +249,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
       setRefreshing(false);
       setRemoteMessages([]);
       setActiveRun(null);
+      setTaskSummary(undefined);
       if (onDisconnect) onDisconnect(reason);
       else notify(reason || "已断开桌面端连接");
     },
@@ -313,6 +316,7 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
         if (st.members) setConversations(prev=>prev && ({...prev,
           groups:prev.groups.map(g=>g.id===groupId ? {...g,members:st.members!,scopeRevision:st.scopeRevision ?? g.scopeRevision} : g)}));
         setActiveRun(st.activeRun);
+        setTaskSummary(st.taskSummary?.version === 1 ? st.taskSummary : undefined);
       } catch (err) {
         if (seq !== pollSeqRef.current) return;
         if (err instanceof UnauthorizedError) {
@@ -377,6 +381,8 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
     pollInFlightRef.current = false;
     setRemoteMessages([]);
     setActiveRun(null);
+    setShowTasks(false);
+    setTaskSummary(undefined);
     if (!host || !activeGroup || tab !== "remote") return;
     const gid = activeGroup.id;
     void refreshActiveChat(gid, true);
@@ -915,6 +921,27 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
                   contentContainerStyle={{ padding: 14, gap: 10 }}
                 >
                   {compactGroup && <>{runActions}{modePicker}{memberPicker}</>}
+                  {!chatLoading && !chatError && taskSummary?.rows.length ? (
+                    <View style={{gap:8}}>
+                      <Pressable accessibilityRole="button" accessibilityLabel="本群任务摘要"
+                        accessibilityState={{expanded:showTasks}} onPress={()=>setShowTasks(prev=>!prev)}
+                        style={[styles.rowGap,{minHeight:44}]}>
+                        <Feather name="layers" color={accent} size={17}/>
+                        <Text style={[styles.chipTextActive,styles.flex]}>
+                          本群任务 · 待处理 {taskSummary.counts.pending+taskSummary.counts.check} · 执行中 {taskSummary.counts.active}
+                        </Text>
+                        <Feather name={showTasks?"chevron-up":"chevron-down"} color={muted} size={17}/>
+                      </Pressable>
+                      {showTasks && <>
+                        {taskSummary.rows.map(task=><View key={task.number} style={styles.rowGap}>
+                          <Text style={[styles.hint,styles.flex]}>T-{task.number} · {modes[task.mode]}
+                            {task.round ? " · 第 "+task.round+" 轮" : ""}</Text>
+                          <Text style={styles.cardTitle}>{task.lane==="check" ? "回电脑核对" : states[task.state]}</Text>
+                        </View>)}
+                        <Text style={styles.hint}>每类最多展示最近 5 项。摘要只读，详细依据请在电脑查看。</Text>
+                      </>}
+                    </View>
+                  ) : null}
                   {chatLoading && <ActivityIndicator color={accent}/>}
                   {chatError && <Text accessibilityRole="alert" style={styles.errText}>无法读取群聊，正在重试…</Text>}
                   {hasOlder && activeGroup && <Pressable style={styles.smallBtn} onPress={()=>void refreshActiveChat(activeGroup.id,true,true)}>

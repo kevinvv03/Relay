@@ -18,6 +18,7 @@ import { groupDispatch } from "./groups.js";
 import { logError, logInfo, readRecentLogs } from "./logger.js";
 import { remoteDispatch } from "./remoteBridge.js";
 import { roleDispatch } from "./roles.js";
+import { companionTasks, getTask, groupCards, listTasks, workRevision } from "./work/tasks.js";
 import { workspaceDispatch } from "./workspace.js";
 
 let reviewKey = "";
@@ -65,7 +66,13 @@ export async function dispatch(
   const startedAt = Date.now();
   try {
     let result: Data;
-    if (method === "worktree.manage") {
+    if (["work.list","work.get","work.revision","work.cards"].includes(method)) {
+      if (!reviewKey || params._reviewKey !== reviewKey || typeof params._remoteWrite === "boolean")
+        throw Error("仅限本机桌面访问任务详情");
+      if (method === "work.revision") return {revision:workRevision(dataDir)};
+      if (method === "work.cards") return {tasks:groupCards(dataDir,params)};
+      result = method === "work.list" ? {...listTasks(dataDir, params)} : {task: getTask(dataDir, params)};
+    } else if (method === "worktree.manage") {
       if (!reviewKey || params._reviewKey !== reviewKey || typeof params._remoteWrite === "boolean")
         throw Error("仅限本机桌面管理工作树");
       result = await manageWorktree(dataDir,params);
@@ -98,6 +105,15 @@ export async function dispatch(
       const desktop = !!reviewKey && params._reviewKey === reviewKey && typeof params._remoteWrite !== "boolean";
       delete params._reviewKey;
       result = chatDispatch(dataDir, method, { ...params, _desktop: desktop });
+      if (method === "chat.state" && params.taskSummary === 1 && typeof params._remoteWrite === "boolean") {
+        try {
+          result.taskSummary = companionTasks(dataDir, String(params.groupId).trim());
+        } catch {
+          // A full disk or an interrupted index upgrade must not break the
+          // established chat protocol. The desktop exposes the retry action.
+          logError("work.summary.unavailable", {}, dataDir);
+        }
+      }
     } else if (method.startsWith("direct.")) {
       const desktop = !!reviewKey && params._reviewKey === reviewKey && typeof params._remoteWrite !== "boolean";
       delete params._reviewKey;
@@ -115,7 +131,7 @@ export async function dispatch(
     } else {
       result = workspaceDispatch(dataDir, method, params);
     }
-    if (method !== "chat.state" && method !== "direct.state") {
+    if (!["chat.state", "direct.state", "work.list", "work.get"].includes(method)) {
       logInfo("rpc.ok", { method, durationMs: Date.now() - startedAt }, dataDir);
     }
     return result;

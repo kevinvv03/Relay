@@ -3,7 +3,9 @@ import type { HistoryHit } from "./model";
 
 // History navigation has its own cursor. Opening a match must not replace
 // live message paging, the current run, its draft, or pending approval.
-export function HistorySearch({groupId,query}:{groupId:string;query:string}) {
+export function HistorySearch({groupId,query,origin,onClose}:{
+  groupId:string;query:string;origin?:string;onClose?:()=>void;
+}) {
   const [rows,setRows]=useState<HistoryHit[]>([]);
   const [more,setMore]=useState(false);
   const [busy,setBusy]=useState(true);
@@ -11,7 +13,7 @@ export function HistorySearch({groupId,query}:{groupId:string;query:string}) {
   const [attempt,setAttempt]=useState(0);
   const [before,setBefore]=useState<number>();
   const [context,setContext]=useState<HistoryHit[]>();
-  const [anchor,setAnchor]=useState<string>();
+  const [anchor,setAnchor]=useState(origin);
   const hit=useRef<HTMLDivElement>(null);
   const list=useRef<HTMLDivElement>(null);
   const offset=useRef(0);
@@ -46,7 +48,8 @@ export function HistorySearch({groupId,query}:{groupId:string;query:string}) {
   },[context]);
   const heading=(m:HistoryHit)=><small>{m.memberName || (m.senderKind==="user"?"你":"Relay")} · {new Date(m.createdAt).toLocaleString()}</small>;
   return <div className="history-search scroll" ref={list} aria-label="群内搜索结果">
-    {anchor && <button type="button" className="run-btn" onClick={()=>{setContext(undefined);setAnchor(undefined);}}>返回结果</button>}
+    {origin && <button type="button" className="run-btn" onClick={onClose}>返回实时会话</button>}
+    {!origin && anchor && <button type="button" className="run-btn" onClick={()=>{setContext(undefined);setAnchor(undefined);}}>返回结果</button>}
     {error && <p role="alert">{error} <button onClick={()=>setAttempt(a=>a+1)}>重试</button></p>}
     {!anchor && !busy && !error && <p role="status">{rows.length ? rows.length+(more?"+":"")+" 条" : "没有找到匹配的消息"}</p>}
     {!anchor && rows.map(m=><button className="history-row" key={m.id}

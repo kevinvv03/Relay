@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -270,6 +270,28 @@ function managedByApp(db: DatabaseSync, agent: string): boolean {
     AND kind IN ('deepseek_desktop','zcode_desktop')`).get(agent);
 }
 
+// Keep only a digest and the created ID. Replaying a lost acknowledgement
+// must not recreate a deleted group or override a later edit.
+function groupReceipt(db: DatabaseSync, params: Data, groupId: string) {
+  if (params.commandId === undefined) return;
+  const key = validText(params.commandId,128).trim();
+  const members = Array.isArray(params.members) ? params.members.map(m=>[
+    m?.id,m?.displayName,m?.role,m?.agentId,m?.promptMode,m?.promptText,m?.sessionId,
+  ]) : null;
+  const digest = createHash("sha256").update(JSON.stringify([
+    params.name,params.description,params.workspacePath,members,
+  ])).digest("hex");
+  db.exec(`CREATE TABLE IF NOT EXISTS tw_group_commands (
+    command_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, group_id TEXT NOT NULL
+  )`);
+  const receipt = db.prepare("SELECT fingerprint,group_id FROM tw_group_commands WHERE command_id=?").get(key);
+  if (receipt) {
+    if (receipt.fingerprint !== digest) throw Error("建群请求内容已变化，请重新确认");
+    return String(receipt.group_id);
+  }
+  db.prepare("INSERT INTO tw_group_commands VALUES (?,?,?)").run(key,digest,groupId);
+}
+
 export function createGroup(dataDir: string, params: Data): Data {
   const name = validText(params.name, 120).trim();
   const description = String(params.description ?? "").trim().slice(0, 500);
@@ -277,6 +299,11 @@ export function createGroup(dataDir: string, params: Data): Data {
   const now = nowIso();
 
   return withTx(dataDir, (db) => {
+    const replay = groupReceipt(db,params,groupId);
+    if (replay) {
+      assertOpen(dataDir,"group",replay);
+      return loadGroupFromDb(db,replay);
+    }
     const members = validateMembers(db, params.members);
     const workspacePath = normalizeWorkspacePath(params.workspacePath, members);
     db.prepare(

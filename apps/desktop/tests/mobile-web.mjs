@@ -67,6 +67,10 @@ try {
               id:"run", mode:"repair_review", state:"awaiting_accept",
               latestVerdict:"approved", testStatus, version:"current", steps:[],
             } : null};
+        if (method==="chat.state" && params.groupId==="Alpha" && params.taskSummary===1 && !testStatus && !report) {
+          result.taskSummary={version:1,counts:{pending:0,check:1,active:0,closed:0},
+            rows:[{number:14,mode:"team",state:"stopped",lane:"check",round:1}]};
+        }
         const response = JSON.stringify({id,ok:true,result});
         socket.send(JSON.stringify(encryptEnvelopeV2(key,response,{roomId,dir:"h2c",seq:++seq})));
       });
@@ -99,6 +103,11 @@ try {
     await page.getByText("Beta",{exact:true}).waitFor({state:"hidden"});
     await open("Alpha");
     await visible("只读连接 · 写入需在桌面授权");
+    const taskSummary=page.getByRole("button",{name:"本群任务摘要"});
+    await taskSummary.click();
+    await visible("回电脑核对");
+    await page.getByText(/T-14 ·/).waitFor();
+    assert.equal(calls.filter(c=>c.method.startsWith("work.")).length,0);
     await page.getByText("@Dev",{exact:true}).click();
     const draft = page.getByPlaceholder("@ 成员，输入消息…");
     assert.equal((await draft.inputValue()).trim(),"@Dev");
@@ -108,6 +117,8 @@ try {
     await page.getByRole("button",{name:"清除搜索"}).click();
     await open("Beta");
     await page.waitForFunction(()=>document.querySelector("textarea")?.value==="");
+    // An earlier desktop omits the optional versioned field.
+    await taskSummary.waitFor({state:"hidden"});
     assert.equal(await draft.inputValue(),"");
     assert.equal(attempts,2);
     await back();

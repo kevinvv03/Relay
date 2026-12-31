@@ -4,7 +4,7 @@ import type {
   RemoteDirectMessage,
   RemoteMessage,
   RemoteMode,
-  RemoteRun,
+  RemoteRun, RemoteTaskSummary,
 } from "../types";
 import { parseTunnelPairUri } from "./pairUri";
 import { mobileTunnel } from "./tunnelClient";
@@ -149,8 +149,8 @@ export async function fetchRemoteChatState(
   host: PairedHostConfig,
   groupId: string,
   page: {before?:number;after?:number;refresh?:string[];historyRevision?:number;receiptId?:string} = {},
-): Promise<{ scopeRevision?:number; members?: RemoteGroupSummary["members"]; receipt?:boolean; messages: RemoteMessage[]; activeRun: RemoteRun | null; hasOlder:boolean;allowRemoteWrite:boolean;historyRevision?:number }> {
-  return callRemoteRpc(host, "chat.state", { groupId, limit: 60, ...page });
+): Promise<{ taskSummary?:RemoteTaskSummary; scopeRevision?:number; members?: RemoteGroupSummary["members"]; receipt?:boolean; messages: RemoteMessage[]; activeRun: RemoteRun | null; hasOlder:boolean;allowRemoteWrite:boolean;historyRevision?:number }> {
+  return callRemoteRpc(host, "chat.state", { groupId, limit: 60, taskSummary: 1, ...page });
 }
 
 export async function remoteReviewScope(host:PairedHostConfig, groupId:string) {

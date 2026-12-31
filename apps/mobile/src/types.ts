@@ -55,6 +55,18 @@ export interface RemoteReviewScope {
   digest:string; size:number;
   choices?: {index:number;label:string;size:number;disabled:boolean}[];
 }
+export interface RemoteTaskSummary {
+  version: 1;
+  counts: {check:number; pending:number; active:number; closed:number};
+  rows: {
+    number:number;
+    mode:Exclude<RemoteMode,"chat">;
+    state:"running"|"paused"|"stopped"|"failed"|"awaiting_accept"|"accepted";
+    lane:"check"|"pending"|"active"|"closed";
+    round:number;
+  }[];
+}
+
 export interface RemoteRun {
   desktopResume?:boolean;
   partial?:boolean;

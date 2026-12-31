@@ -13,8 +13,8 @@ const PAGE = 30;
 export function searchGroup(dir:string, params:Data) {
   const groupId=validText(params.groupId,128).trim();
   getGroup(dir,{id:groupId});
-  const query=validText(params.query,512).trim();
-  if (!query) throw Error("请输入关键词");
+  const query=params.anchor && params.query==="" ? "" : validText(params.query,512).trim();
+  if (!query && !params.anchor) throw Error("请输入关键词");
   return withDb(dir,db=>{
     if (params.anchor) {
       const id=validText(params.anchor,128);

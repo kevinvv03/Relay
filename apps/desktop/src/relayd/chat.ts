@@ -1,4 +1,4 @@
-import { GROUP_MESSAGE_BYTES, asksReadOnly, reviewPlan, teamPool, textOnlyApp, parseMentions, presentationRequest, teamDelivery, unknownMention } from "./mentions.js";
+import { GROUP_MESSAGE_BYTES, asksReadOnly, reviewPlan, supportsRepair, supportsReview, teamPool, textOnlyApp, parseMentions, presentationRequest, teamDelivery, unknownMention } from "./mentions.js";
 export { parseMentions };
 import { applyTurn, continueTeamRevision, nextTurn, NoTeamReplacement, ReviewEvidenceConflict, type ReviewDispute, reviewSummaryExcerpt, returnTeamTasks, startTeam, teamFiles, type TeamWork } from "./pipelines/teamWork.js";
 import { readyTeamTasks } from "./pipelines/teamDependencies.js";
@@ -1568,12 +1568,6 @@ function memberRoleSpec(dataDir: string, member: Data): RoleSpec {
   return base;
 }
 
-// Only adapters that invokeMember can actually run in a fresh read-only
-// session may receive independent reviews. A generic ACP flag is not enough.
-function supportsReview(kind: string) {
-  return isClaude(kind) || ["codex_desktop", "codex_cli", "openai_compat"].includes(kind);
-}
-
 function reviewParticipants(mode: string, members: Data[], invited: Data[], images: boolean) {
   const repair = mode === "repair_review";
   const plan = reviewPlan(mode,members,invited,"");
@@ -1589,7 +1583,7 @@ function reviewParticipants(mode: string, members: Data[], invited: Data[], imag
     const kind = String(dev.agentKind);
     // The Antigravity app can assess a frozen diff in a separate project-free
     // conversation. Its CLI cannot perform that step in isolation.
-    if (!isClaude(kind) && !["codex_desktop", "codex_cli", "antigravity_desktop"].includes(kind))
+    if (!supportsRepair(kind))
       throw Error("@" + dev.displayName + " 的连接无法同时支持开发写入与独立核验，请使用 Codex、Claude Code 或 Antigravity 应用");
     participants.unshift(dev);
   }
@@ -1606,7 +1600,8 @@ const testLabels = {
   passed: "通过", failed: "断言失败", waived: "免测", error: "环境故障，待处理", not_run: "未执行，待验证",
 } as const;
 
-interface Checkpoint {
+export interface Checkpoint {
+  sourceMessageId?: string;
   turnSource?: {user:string; plain:boolean; bound:string[]};
   binding: string;
   pendingEpoch?: number;
@@ -3236,6 +3231,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
   });
 
   const point: Checkpoint = {
+    sourceMessageId: String(userMsg.id),
     turnSource:mode === "chat" ? {user:String(userMsg.id),bound:[],plain:!inquiry && useContext && body===content &&
       !images.length && params.deliveryId === undefined} : undefined,
     binding: binding(dataDir, group, mode === "team" && !discussion ? String(targets[0].id) : undefined), pendingEpoch: 1,
@@ -3516,6 +3512,23 @@ function acceptVersion(dataDir: string, params: Data): Data {
     mode: String(run.mode),
   });
   return { run: getRun(dataDir, runId) };
+}
+
+// Read-only check requested from a desktop task. Share the version and
+// binding checks with acceptance, but never change a run or resume a host.
+export function recheckDelivery(dir: string, runId: string) {
+  const run = getRun(dir, runId);
+  if (!run || !["awaiting_accept","accepted"].includes(String(run.state)))
+    throw Error("此任务暂无可核对的交付");
+  const point = readCheckpoint(dir, runId);
+  const group = getGroup(dir, {id:run.groupId});
+  assertBinding(dir,group,point);
+  const project = String(group.workspacePath ?? "");
+  if (run.mode === "team" && !point.discussion) {
+    verifyTeamDelivery(dir,run,point,{version:point.deliveryMessageId},project);
+  } else if (point.version && (run.mode === "repair_review" || run.mode === "review_once")) {
+    assertVersion(point.workspace ?? project,point.version);
+  } else throw Error("缺少可核对的版本记录");
 }
 
 function verifyTeamDelivery(dir:string, run:Data, point:Checkpoint, params:Data, workspace:string) {

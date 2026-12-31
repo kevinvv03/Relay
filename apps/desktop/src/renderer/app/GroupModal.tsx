@@ -1,7 +1,8 @@
 import type { GroupCopy } from "./groupCopy";
 import { defaultTeamLeader } from "../../relayd/mentions";
 import { buildExecutionPrompt, memberPromptText, teamStages } from "../../relayd/rolePrompt";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { SetupReview } from "./work/SetupReview";
 import { FolderOpen, Plus, Settings2, SlidersHorizontal, Trash2 } from "lucide-react";
 import {
   roleLabels,
@@ -30,6 +31,7 @@ export function GroupEditor({
   onPickWorkspace,
   onManageAgents,
   onManageRoles,
+  onVerify,
   onSubmit,
   onCancel,
 }: {
@@ -41,7 +43,9 @@ export function GroupEditor({
   onPickWorkspace: () => Promise<string>;
   onManageAgents: () => void;
   onManageRoles?: () => void;
+  onVerify?: (id:string)=>Promise<void>;
   onSubmit: (params: {
+    commandId?: string;
     name: string;
     workspacePath: string;
     description: string;
@@ -125,6 +129,7 @@ export function GroupEditor({
     setError("");
   };
 
+  const pending = useRef<{input:string; id:string} | null>(null);
   const handleSave = async () => {
     if (!name.trim()) {
       setError("请填写群聊名称");
@@ -159,11 +164,11 @@ export function GroupEditor({
       }
     }
     setError("");
-    await onSubmit({
+    const values = {
       name: name.trim(),
       workspacePath: workspacePath.trim(),
       description: description.trim(),
-      members: members.map((m) => ({
+      members: members.map((m):GroupMemberDraft => ({
         ...m,
         displayName: m.displayName.trim(),
         promptMode: m.promptMode || "",
@@ -172,7 +177,11 @@ export function GroupEditor({
             ? (m.promptText || "").trim()
             : "",
       })),
-    });
+    };
+    if (initial) return onSubmit(values);
+    const input=JSON.stringify(values);
+    if (pending.current?.input!==input) pending.current={input,id:crypto.randomUUID()};
+    await onSubmit({...values,commandId:pending.current.id});
   };
 
   return (
@@ -424,6 +433,8 @@ export function GroupEditor({
         })}
       </div>
 
+      {!initial && <SetupReview members={members} agents={agents} roles={roles} busy={busy}
+        workspacePath={workspacePath} onVerify={onVerify}/>}
       {error && <p className="form-error">{error}</p>}
 
       <div className="actions">

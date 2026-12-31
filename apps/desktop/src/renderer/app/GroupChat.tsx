@@ -1,4 +1,7 @@
 import { HistorySearch } from "./HistorySearch";
+import type { TaskFocus } from "../../relayd/work/taskTypes";
+import { TaskCard } from "./work/TaskCard";
+import { useGroupTasks } from "./work/TaskWorkspace";
 import { AgentInputButton } from "./AgentInputButton";
 import { RevisedTurn, TurnActions } from "./TurnRevision";
 import { flushSync } from "react-dom";
@@ -79,6 +82,8 @@ const runStateLabels: Record<GroupRun["state"], string> = {
 };
 
 export function GroupChat({
+  taskFocus,
+  onOpenTask,
   group,
   busy,
   sidebarHidden = false,
@@ -92,6 +97,8 @@ export function GroupChat({
   onNotify,
   onMessagesChange,
 }: {
+  taskFocus?: TaskFocus;
+  onOpenTask?: (id:string)=>void;
   group: Group;
   busy: boolean;
   sidebarHidden?: boolean;
@@ -111,6 +118,12 @@ export function GroupChat({
   const selectedRun = useRef("");
   const [pendingRuns, setPendingRuns] = useState<{id:string;title:string;createdAt:string}[]>([]);
   const [activeRun, setActiveRun] = useState<GroupRun | null>(null);
+  const [origin,setOrigin]=useState<string>();
+  const [targetRun,setTargetRun]=useState("");
+  const formalTasks=useGroupTasks(group.id,messages,activeRun?.id);
+  const bySource=useMemo(()=>new Map(formalTasks.filter(t=>t.sourceId).map(t=>[t.sourceId,t])),[formalTasks]);
+  const currentTask=formalTasks.find(t=>t.runId===activeRun?.id);
+  const mismatch=Boolean(targetRun && targetRun!==activeRun?.id);
   const [pendingWriter, setPendingWriter] = useState<{runId:string; root:string; settling:boolean; antigravity?: "unknown" | "conflict" | "reply" | "truncated" | "pending"} | null>(null);
   const { draft, snapshot } = useDraft(`group:${group.id}`);
   const { mode, input, replyTarget, delivery, fresh } = snapshot;
@@ -239,6 +252,22 @@ export function GroupChat({
     void refresh();
     return () => { requestSeq.current++; };
   }, [group.id, refresh]);
+
+  useEffect(()=>{
+    if (!taskFocus || taskFocus.groupId!==group.id) {
+      setTargetRun("");
+      setOrigin(undefined);
+      return;
+    }
+    // Only an existing pending delivery can be selected. Do not fall through
+    // to actions for a newer run if the target completed while navigating.
+    setShowSearch(false);
+    setSearchQuery("");
+    setOrigin(taskFocus.sourceId);
+    setTargetRun(taskFocus.runId);
+    selectedRun.current=taskFocus.state==="awaiting_accept" ? taskFocus.runId : "";
+    void refresh();
+  },[group.id,taskFocus,refresh]);
 
   useEffect(() => {
     const id = setInterval(() => {
@@ -405,6 +434,8 @@ export function GroupChat({
       });
       pending.current = null;
       setPins([]);
+      setTargetRun("");
+      setOrigin(undefined);
       draft.sent(snapshot);
       nearBottomRef.current = true;
       await refresh();
@@ -418,7 +449,7 @@ export function GroupChat({
   };
 
   const control = async (action: "stop" | "pause" | "resume" | "accept" | "takeover" | "handback" | "return" | "teamReturn" | "teamContinue" | "test" | "extend" | "retryReview" | "autoTest") => {
-    if (!activeRun) return;
+    if (!activeRun || mismatch) return;
     try {
       if (action === "stop") await window.relay.chatStop(activeRun.id);
       else if (action === "pause") await window.relay.chatPause(activeRun.id);
@@ -581,6 +612,7 @@ export function GroupChat({
               aria-label="搜索消息"
               title="搜索消息"
               onClick={() => {
+                setOrigin(undefined);
                 setShowSearch((v) => {
                   const next = !v;
                   if (next) requestAnimationFrame(() => searchInputRef.current?.focus());
@@ -685,7 +717,11 @@ export function GroupChat({
           <span>同一项目有写入任务</span>
           <button className="run-btn" onClick={()=>onWritingGroup(owner.groupId)}>查看「{owner.name}」</button>
         </div>}
-        {pendingWriter && (
+        {mismatch && <div className="run-banner paused" role="status">
+          <span>所选任务与群内当前任务不同，已隐藏当前任务操作。</span>
+          <button className="run-btn" onClick={()=>{setTargetRun("");selectedRun.current="";void refresh();}}>切回当前任务</button>
+        </div>}
+        {pendingWriter && (!targetRun || targetRun===pendingWriter.runId) && (
           <div className="run-banner paused" role="status">
             <div className="run-banner-meta">
               <strong>{pendingWriter.settling ? "正在停止任务" : "请核对文件改动"}</strong>
@@ -715,19 +751,21 @@ export function GroupChat({
             待验收（{pendingRuns.length}）
             <select aria-label="切换待验收任务" style={{maxWidth:"70%"}} value={selectedRun.current}
               disabled={activeRun?.state === "running" || activeRun?.state === "paused"}
-              onChange={e=>{selectedRun.current=e.target.value; void refresh();}}>
+              onChange={e=>{selectedRun.current=e.target.value; setTargetRun(e.target.value); void refresh();}}>
               <option value="">最新任务</option>
               {pendingRuns.map(item=><option key={item.id} value={item.id}>
                 {new Date(item.createdAt).toLocaleString()} · {item.title}
               </option>)}
             </select>
           </label>}
-        {activeRun && !(activeRun.state === "failed" && pendingWriter?.runId === activeRun.id) &&
+        {!mismatch && activeRun && !(activeRun.state === "failed" && pendingWriter?.runId === activeRun.id) &&
           ["running", "paused", "awaiting_accept", "failed"].includes(
             activeRun.state,
           ) && (
             <div className={`run-banner ${activeRun.state}`}>
               <div className="run-banner-meta">
+                {currentTask && onOpenTask && <button className="tw-link" onClick={()=>onOpenTask(currentTask.id)}
+                  aria-label={"任务详情 T-"+currentTask.number}>T-{currentTask.number}</button>}
                 <span className={`run-dot ${activeRun.state}`} />
                 <strong>{activeRun.state === "failed" ? "执行失败" : activeRun.takeover ? "人工接管" :
                   calls?.preflight ? "待连接 Antigravity" :
@@ -840,7 +878,7 @@ export function GroupChat({
             </div>
           )}
 
-        {activeRun?.state === "awaiting_accept" && activeRun.mode === "team" && activeRun.teamTasks?.length &&
+        {!mismatch && activeRun?.state === "awaiting_accept" && activeRun.mode === "team" && activeRun.teamTasks?.length &&
           <details className="review-record" key={activeRun.version}>
             <summary>按任务退回</summary>
             <div className="team-return-tasks">
@@ -865,7 +903,7 @@ export function GroupChat({
               </button>
             </div>
           </details>}
-        {activeRun?.state === "awaiting_accept" && !activeRun.takeover && activeRun.mode !== "team" &&
+        {!mismatch && activeRun?.state === "awaiting_accept" && !activeRun.takeover && activeRun.mode !== "team" &&
           <details className="review-record" key={activeRun.id} open={window.innerWidth > 640}>
             <summary>{review?.report ? "退回或补充要求" : "测试记录与退回要求"}</summary>
             <div className="review-actions">
@@ -892,9 +930,11 @@ export function GroupChat({
             <button className="run-btn danger" onClick={()=>void control("stop")}>结束审查</button>
             </div>
           </details>}
+        {origin && <HistorySearch key={origin} groupId={group.id} query="" origin={origin}
+          onClose={()=>setOrigin(undefined)}/>}
         {searchQuery.trim() ?
           <HistorySearch key={group.id+":"+searchQuery.trim()} groupId={group.id} query={searchQuery.trim()}/> :
-        <div className="chat-canvas-wrap">
+        <div className="chat-canvas-wrap" style={origin?{display:"none"}:undefined}>
           <div
             className="chat-canvas scroll"
             ref={feedRef}
@@ -937,6 +977,7 @@ export function GroupChat({
                   member?.roleName || roleLabels[msg.role] || msg.role;
                 const quote = parseReplyQuote(msg.content);
                 const displayBody = quote ? quote.body : msg.content;
+                const linkedTask = bySource.get(msg.id);
                 const parsedVerdict = messageVerdict(msg, displayBody);
                 const artifacts = extractMessageArtifacts(msg);
                 const longDoc = artifacts.find((a) => a.kind === "markdown");
@@ -1045,6 +1086,7 @@ export function GroupChat({
                               </div>
                             )}
                           </div>
+                          {linkedTask && onOpenTask && <TaskCard task={linkedTask} onOpen={onOpenTask} compact/>}
                         </div>
 
                         {collapsed ? (

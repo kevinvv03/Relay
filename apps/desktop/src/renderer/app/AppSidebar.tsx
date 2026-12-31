@@ -3,6 +3,8 @@ import {
   Bug,
   Code2,
   House,
+  ClipboardList,
+  LayoutDashboard,
   Layers,
   Palette,
   PanelLeft,
@@ -96,6 +98,9 @@ export function GroupAvatar({
 }
 
 export function AppSidebar({
+  work,
+  attention,
+  onWork,
   groups,
   filteredGroups,
   groupSummaries,
@@ -122,6 +127,9 @@ export function AppSidebar({
   onHome,
   searchBoxRef,
 }: {
+  work?: "desk" | "tasks";
+  attention?: number;
+  onWork?: (view:"desk"|"tasks")=>void;
   groups: Group[];
   filteredGroups: Group[];
   groupSummaries: Record<string, GroupSummaryMeta>;
@@ -180,7 +188,7 @@ export function AppSidebar({
         <h1>
           <button type="button" className="brand-home no-drag" onClick={onHome}
             aria-label="返回首页" aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
-            aria-current={!activeGroupId && !activeDirectId ? "page" : undefined}
+            aria-current={!work && !activeGroupId && !activeDirectId ? "page" : undefined}
             title={`返回首页 (${shortcuts.home.label})`}>
             <i className="mark" aria-hidden="true" />
             Relay
@@ -213,6 +221,16 @@ export function AppSidebar({
       </div>
 
       <div className="sidebar-scroll scroll">
+        {onWork && <nav className="tw-nav" aria-label="任务导航">
+          <button type="button" aria-label="工作台" aria-description={attention ? attention+" 件待处理" : undefined}
+            aria-current={work==="desk"?"page":undefined} onClick={()=>onWork("desk")}>
+            <LayoutDashboard size={17}/>工作台
+            {!!attention && <small aria-hidden="true">{attention}</small>}
+          </button>
+          <button type="button" aria-current={work==="tasks"?"page":undefined} onClick={()=>onWork("tasks")}>
+            <ClipboardList size={17}/>任务中心
+          </button>
+        </nav>}
         <div className="sidebar-section-head">
           <span>群聊</span>
           <button
