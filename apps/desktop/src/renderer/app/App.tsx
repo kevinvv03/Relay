@@ -13,8 +13,11 @@ import { AppSidebar, type GroupSummaryMeta } from "./AppSidebar";
 import { formatMessageSnippet } from "./chatUtils";
 import { DirectChat } from "./DirectChat";
 import { GroupChat } from "./GroupChat";
+import { TaskWorkspace, useWorkBadge, type WorkRoute } from "./work/TaskWorkspace";
+import type { TaskFocus } from "../../relayd/work/taskTypes";
 import { forgetDraft } from "./drafts";
 import { GroupEditor } from "./GroupModal";
+import { SetupExample } from "./work/SetupReview";
 import { groupCopyDraft, type GroupCopy } from "./groupCopy";
 import {
   type AgentConnection,
@@ -220,6 +223,19 @@ export function App() {
   const navigated = useRef(false);
   const welcomeHeading = useRef<HTMLHeadingElement>(null);
   const [activeGroup, setActiveGroup] = useState<Group>();
+  const [work,setWork] = useState<WorkRoute>();
+  const [focus,setFocus] = useState<TaskFocus>();
+  const badge = useWorkBadge();
+  const returnFocus = useRef<HTMLElement | null>(null);
+  function openWork(route:WorkRoute) {
+    if (!work) returnFocus.current = document.activeElement as HTMLElement;
+    slide("");
+    setWork(route);
+  }
+  function closeWork() {
+    setWork(undefined);
+    requestAnimationFrame(()=>returnFocus.current?.focus({preventScroll:true}));
+  }
   const [activeDirect, setActiveDirect] = useState<DirectThread>();
   const [busy, setBusy] = useState(false);
   const [detecting, setDetecting] = useState(false);
@@ -418,6 +434,18 @@ export function App() {
     }
   }
 
+  function checkConnection(id:string) {
+    return attempt(async () => {
+      const res = await window.relay.testAgent(id);
+      await loadAgents();
+      await loadGroups();
+      await loadDirectThreads();
+      const detail = res.agent.kind === "antigravity_desktop"
+        ? connectionHint(res.agent.detail) : res.agent.detail;
+      notify(detail || "连接检查完成");
+    });
+  }
+
   function home() {
     pickGroup();
     search("");
@@ -436,6 +464,8 @@ export function App() {
   }
 
   function pickGroup(group?: Group) {
+    setWork(undefined);
+    setFocus(undefined);
     navigated.current = true;
     setActiveGroup(group);
     setActiveDirect(undefined);
@@ -444,6 +474,8 @@ export function App() {
   }
 
   function pickDirect(thread?: DirectThread) {
+    setWork(undefined);
+    setFocus(undefined);
     navigated.current = true;
     setActiveDirect(thread);
     setActiveGroup(undefined);
@@ -544,8 +576,11 @@ export function App() {
         filteredGroups={filteredGroups}
         groupSummaries={groupSummaries}
         directThreads={filteredDirectThreads}
-        activeGroupId={activeGroup?.id}
-        activeDirectId={activeDirect?.id}
+        activeGroupId={work ? undefined : activeGroup?.id}
+        activeDirectId={work ? undefined : activeDirect?.id}
+        work={work?.view}
+        attention={badge.count}
+        onWork={badge.enabled ? view=>openWork({view}) : undefined}
         query={query}
         onQueryChange={search}
         runtime={runtime}
@@ -591,7 +626,7 @@ export function App() {
         searchBoxRef={searchBox}
       />
 
-      <div className="center">
+      <div className="center" style={work ? {display:"none"} : undefined}>
         {activeDirect ? (
           <DirectChat key={activeDirect.id+":"+(cleared[activeDirect.id]??0)}
             thread={activeDirect}
@@ -605,6 +640,8 @@ export function App() {
         ) : activeGroup ? (
           <GroupChat key={activeGroup.id}
             group={activeGroup}
+            taskFocus={focus}
+            onOpenTask={id=>openWork({view:"tasks",groupId:activeGroup.id,id})}
             busy={busy}
             sidebarHidden={sidebarHidden}
             userProfile={userProfile}
@@ -653,6 +690,7 @@ export function App() {
                   </button>
                   <button disabled={busy} onClick={() => openSettings("agents", "api")}>添加 API</button>
                 </div>
+                <SetupExample/>
               </> : <p className="welcome-desc">在群聊里分工和审查代码，或与一个 Agent 单独对话。</p>}
               <div className="welcome-actions">
                 <button
@@ -684,6 +722,14 @@ export function App() {
         )}
       </div>
 
+      {work && <TaskWorkspace route={work} change={setWork} close={closeWork} groups={groups}
+        showNav={()=>slide("left")} expand={sidebarHidden ? toggleSidebar : undefined}
+        onGroup={task=>{
+          const target = groups.find(g=>g.id===task.groupId);
+          if (!target) {notify("该群不可用，请刷新会话列表");return;}
+          pickGroup(target);
+          setFocus({id:task.id,groupId:task.groupId,runId:task.runId,sourceId:task.sourceId,state:task.state});
+        }}/>}
       {settingsOpen && (
         <SettingsModal
           activeTab={settingsTab}
@@ -764,17 +810,7 @@ export function App() {
             return saved;
           }}
           onFetchModels={(params) => window.relay.fetchModels(params)}
-          onTestAgent={(id) =>
-            attempt(async () => {
-              const res = await window.relay.testAgent(id);
-              await loadAgents();
-              await loadGroups();
-              await loadDirectThreads();
-              const detail = res.agent.kind === "antigravity_desktop"
-                ? connectionHint(res.agent.detail) : res.agent.detail;
-              notify(detail || "连接检查完成");
-            })
-          }
+          onTestAgent={checkConnection}
           onRemoveAgent={(id) =>
             attempt(async () => {
               await window.relay.removeAgent(id);
@@ -865,6 +901,7 @@ export function App() {
               onPickWorkspace={() => window.relay.pickWorkspace()}
               onManageAgents={() => openSettings("agents")}
               onManageRoles={() => openSettings("roles")}
+              onVerify={checkConnection}
               onCancel={() => open("")}
               onSubmit={(params: {
                 name: string;

@@ -181,6 +181,16 @@ export function asksReadOnly(body:string,repair=false) {
   return /只读|(?:只|仅)(?:需|做|进行)?(?:调查|排查|分析|确认|定位|检查|解释|讨论|审查)|(?:不要|先别|禁止|不允许|不得|无需|不能|勿)(?:直接|进行|做|任何|对项目)?(?:修改|改动|更改|写入|修复|改|动代码)|\b(?:read[- ]only|do not (?:edit|modify|change|write|fix)|investigate only)\b/iu.test(intent);
 }
 
+// A generic read-only flag is insufficient. The adapter must also support
+// starting a fresh review thread without access to the writer's session.
+export function supportsReview(kind: string) {
+  return ["codex_desktop","codex_cli","claude_cli","claude_desktop","openai_compat"].includes(kind);
+}
+
+export function supportsRepair(kind: string) {
+  return ["codex_desktop","codex_cli","claude_cli","claude_desktop","antigravity_desktop"].includes(kind);
+}
+
 // Same recipient calculation for the send preview and the persisted execution.
 // A reviewer-only request never authorizes adding a writer.
 export function reviewPlan<T extends Recipient>(mode:string, members:T[], invited:T[], body:string) {

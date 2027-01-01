@@ -503,6 +503,7 @@ declare global {
       listGroups(): Promise<{ groups: Group[] }>;
       getGroup(id: string): Promise<{ group: Group }>;
       createGroup(params: {
+        commandId?: string;
         name: string;
         workspacePath: string;
         description?: string;
@@ -524,6 +525,10 @@ declare global {
       }>;
       inspectWorktree(id:string):Promise<{reason:string;head?:string;stamp?:string}>;
       removeWorktree(id:string,stamp:string):Promise<{removed:boolean}>;
+      workRevision(): Promise<{revision:string}>;
+      groupCards(groupId:string,sources:string[],runId?:string): Promise<{tasks:import("../../relayd/work/taskTypes").TaskSummary[]}>;
+      listTasks(params: import("../../relayd/work/taskTypes").TaskQuery): Promise<import("../../relayd/work/taskTypes").TaskPage>;
+      getTask(id: string, verify?: boolean): Promise<{task: import("../../relayd/work/taskTypes").TaskDetail}>;
       searchGroup(groupId:string,opts:{query:string;before?:number;anchor?:string}):Promise<{
         messages:HistoryHit[];hasMore:boolean;
       }>;

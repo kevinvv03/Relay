@@ -118,6 +118,20 @@ function publicReportOutcome(run: Data) {
       outcome === "repair_incomplete" || outcome === "needs_info")) return outcome;
 }
 
+function publicTasks(raw: unknown) {
+  if (!isPlainObject(raw) || raw.version !== 1 || !Array.isArray(raw.rows) || !isPlainObject(raw.counts)) return;
+  const {check, pending, active, closed} = raw.counts;
+  if (![check, pending, active, closed].every(Number.isSafeInteger)) return;
+  const rows = raw.rows.slice(0, 20).filter(isPlainObject).flatMap(({number, mode, state, lane, round}) => {
+    if (!Number.isSafeInteger(number) || !Number.isSafeInteger(round) ||
+        typeof mode !== "string" || !["team", "repair_review", "review_once"].includes(mode) ||
+        typeof state !== "string" || !["running", "paused", "failed", "stopped", "awaiting_accept", "accepted"].includes(state) ||
+        typeof lane !== "string" || !["check", "pending", "active", "closed"].includes(lane)) return [];
+    return [{number, mode, state, lane, round}];
+  });
+  return {version: 1, counts: {check, pending, active, closed}, rows};
+}
+
 export function sanitizeRemoteChatState(state: Data, limit: number): Data {
   const rawMessages = Array.isArray(state.messages) ? state.messages : [];
   const sliced = rawMessages.slice(-limit).map((raw) => {
@@ -184,7 +198,8 @@ export function sanitizeRemoteResponse(
   if (method === "chat.state") {
     const rawLimit = typeof params.limit === "number" ? params.limit : DEFAULT_CHAT_LIMIT;
     const limit = Math.max(1, Math.min(200, Math.floor(rawLimit)));
-    return {...sanitizeRemoteChatState(result, limit + (Array.isArray(params.refresh) ? Math.min(10,params.refresh.length) : 0)),allowRemoteWrite:securityMeta.allowRemoteWrite};
+    const summary = params.taskSummary === 1 ? publicTasks(result.taskSummary) : undefined;
+    return {...(summary ? {taskSummary: summary} : {}), ...sanitizeRemoteChatState(result, limit + (Array.isArray(params.refresh) ? Math.min(10,params.refresh.length) : 0)),allowRemoteWrite:securityMeta.allowRemoteWrite};
   }
   if (method === "chat.preview") {
     const basic = {digest:result.digest, size:String(result.diff ?? "").length};

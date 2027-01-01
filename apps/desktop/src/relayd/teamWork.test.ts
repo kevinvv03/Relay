@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { backup } from "node:sqlite";
+import { getTask, listTasks } from "./work/tasks.js";
 import { createServer } from "node:http";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +9,7 @@ import { expect, it } from "vitest";
 import { MAX_TEAM_CALLS, revisionPreview } from "./pipelines/teamCalls.js";
 import { saveAgent } from "./agents.js";
 import { chatDispatch } from "./chat.js";
-import { type Data, closeDatabase } from "./db.js";
+import { type Data, closeDatabase, openDatabase } from "./db.js";
 import { createGroup } from "./groups.js";
 import { configureBuiltinRole } from "./roles.js";
 
@@ -235,6 +237,25 @@ it.each(["missing", "extra", "revised", "stale"])("checks real workspace outputs
       expect(f.requests[4]).toContain("真实终稿");
       expect(f.requests[4]).not.toContain("真实初稿");
       f.call("accept",{runId});
+      // Backup the pre-index database. A restored task must still refer to
+      // the accepted file version, not a newly dispatched copy.
+      const restored=mkdtempSync(join(tmpdir(),"relay-restored-"));
+      try {
+        await backup(openDatabase(f.dir),join(restored,"workspace.sqlite3"));
+        const task=listTasks(restored,{}).tasks[0];
+        const check=()=>getTask(restored,{id:task.id,verify:true});
+        expect(check()).toMatchObject({state:"accepted",verified:true,files:[{label:"报告.md"}]});
+        rmSync(path);
+        expect(check).toThrow(/变化/);
+        writeFileSync(path,"别的版本");
+        expect(check).toThrow(/变化/);
+        writeFileSync(path,"真实终稿");
+        expect(check().verified).toBe(true);
+        expect(f.requests).toHaveLength(5);
+      } finally {
+        closeDatabase(restored);
+        rmSync(restored,{recursive:true,force:true});
+      }
     } else {
       writeFileSync(path,"验收前已变化");
       expect(()=>f.call("accept",{runId})).toThrow("变化");

@@ -15,6 +15,10 @@ const allowed = new Set([
   "system.status",
   "system.logs",
   "system.openLogsDir",
+  "work.list",
+  "work.get",
+  "work.cards",
+  "work.revision",
   "local.list",
   "local.get",
   "local.remove",
@@ -128,6 +132,7 @@ function connect() {
       env: {
         ELECTRON_RUN_AS_NODE: "1",
         LANG: "en_US.UTF-8",
+        RELAY_TASK_WORKSPACE: process.env.RELAY_TASK_WORKSPACE === "0" ? "0" : "1",
         HOME: process.env.HOME || "",
         PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
         USER: process.env.USER || "",
@@ -267,7 +272,7 @@ function connect() {
       return callBackend(method, { _reviewKey: reviewKey }, 60000);
     }
     if (method === "worktree.manage") return callBackend(method,{...(params as object),_reviewKey:reviewKey},60_000);
-    if (method.startsWith("review.") || method === "agent.prepareAntigravity" || method === "agent.input") {
+    if (method.startsWith("work.") || method.startsWith("review.") || method === "agent.prepareAntigravity" || method === "agent.input") {
       return callBackend(method, {...(params as object), _reviewKey:reviewKey});
     }
     if (method === "system.openLogsDir") {
