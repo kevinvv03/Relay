@@ -55,6 +55,11 @@ const allowed = new Set([
   "chat.search",
   "worktree.manage",
   "chat.memory",
+  "question.submit",
+  "question.list",
+  "question.receipt",
+  "question.cancel",
+  "question.release",
   "chat.send",
   "chat.revise",
   "chat.stop",
@@ -152,6 +157,7 @@ function connect() {
               .filter(Boolean),
           ),
         ).join(","),
+        RELAY_PARALLEL_READ: process.env.RELAY_PARALLEL_READ === "0" ? "0" : "1",
         ...(process.env.CODEX_HOME
           ? { CODEX_HOME: process.env.CODEX_HOME }
           : {}),
@@ -274,6 +280,9 @@ function connect() {
     if (method === "worktree.manage") return callBackend(method,{...(params as object),_reviewKey:reviewKey},60_000);
     if (method.startsWith("work.") || method.startsWith("review.") || method === "agent.prepareAntigravity" || method === "agent.input") {
       return callBackend(method, {...(params as object), _reviewKey:reviewKey});
+    }
+    if (method.startsWith("question.")) {
+      return callBackend(method,{...(params as object),_reviewKey:reviewKey});
     }
     if (method === "system.openLogsDir") {
       const dir = join(app.getPath("userData"), "logs");

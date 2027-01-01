@@ -50,6 +50,7 @@ import {
 import { ExecutionIndicator } from "./ExecutionIndicator";
 import { GroupMemberPanel } from "./GroupMemberPanel";
 import { useDraft } from "./drafts";
+import { QuestionPanel, useQuestions } from "./questions/QuestionPanel";
 import type { ImageAttachment } from "./imageAttachments";
 import { MarkdownView } from "./MarkdownView";
 import { mapAgentStatusToPresence, MemberAvatar } from "./MemberAvatar";
@@ -134,6 +135,8 @@ export function GroupChat({
   const setReplyTarget = draft.setter("replyTarget");
   const [sending, setSending] = useState(false);
   const [liveGroup, setLiveGroup] = useState(group);
+  const questions=useQuestions(group.id);
+  const closeQuestions=questions.open ? questions.close : undefined;
   const [showRightPanel, setShowRightPanel] = useState(() => {
     if (typeof window === "undefined") return true;
     try {
@@ -145,6 +148,7 @@ export function GroupChat({
     return window.innerWidth >= 1120;
   });
   const toggleRightPanel = useCallback((nextVal?: boolean) => {
+    closeQuestions?.();
     setShowRightPanel((prev) => {
       const next = typeof nextVal === "boolean" ? nextVal : !prev;
       try {
@@ -154,7 +158,7 @@ export function GroupChat({
       }
       return next;
     });
-  }, []);
+  }, [closeQuestions]);
   const [lightboxUrl, setLightboxUrl] = useState("");
   const [showMenu, setShowMenu] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
@@ -1266,6 +1270,7 @@ export function GroupChat({
           </button>}
         </div>}
 
+        {questions.entry}
         {/* Bottom Composer */}
         {isolated && <div className="team-call-limit">
           <button className="run-btn" disabled={sending} onClick={()=>pins.length ? setPins([]) : void selectConstraints()}>
@@ -1300,7 +1305,7 @@ export function GroupChat({
       </div>
 
       {/* Right Slide-Over Artifact Preview OR Horizontally Collapsible Members Panel */}
-      {previewArtifact ? (
+      {questions.open ? <QuestionPanel panel={questions.panel} onManage={onManageAgents}/> : previewArtifact ? (
         <ArtifactPreview
           artifact={previewArtifact}
           onClose={() => setPreviewArtifact(null)}

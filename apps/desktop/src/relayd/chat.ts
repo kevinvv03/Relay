@@ -7,6 +7,7 @@ import { searchGroup } from "./historySearch.js";
 import { inputRecorder, maskAgentInput } from "./agentInput.js";
 import { marker, revise, revisionPreview, visibleGroup } from "./turnRevision.js";
 import { deliverCodexMessage } from "./codexQueue.js";
+import { assertLegacyCapacity, limitTeamBatch } from "./work/questionResources.js";
 import { availableRoot, releaseWriter, reserveWriter, writingGroup } from "./workspaceWriters.js";
 import { runTests, testCommand } from "./testExecution.js";
 import { createRunWorktree } from "./worktree.js";
@@ -2044,6 +2045,8 @@ async function runTeam(opts: PipelineOptions, members: Data[], requirement: stri
     while (count < 3 && count < calls.limit - state.step && parallel(0) && parallel(count)) count++;
     const turns = missing.length ? [profileTurn(missing[0])] :
       Array.from({length:count}, (_,i) => nextTurn(state, requirement, leader, specialists, files, i));
+    if (turns.length>1) turns.length=withDb(dataDir,db=>limitTeamBatch(db,runId,
+      turns.map(turn=>members.find(m=>m.id===turn.memberId)??{})));
     const outcomes = await Promise.allSettled(turns.map(async turn => {
       const member = members.find(m => m.id === turn.memberId);
       if (!member) throw Error("原成员已移除");
@@ -3212,6 +3215,7 @@ function prepareChat(dataDir: string, params: Data, schedule: (start: () => void
         "SELECT id FROM group_runs WHERE group_id = ? AND state IN ('running', 'paused') LIMIT 1",
       )
       .get(groupId) as { id?: string } | undefined;
+    assertLegacyCapacity(db,groupId,pool?.eligible ?? targets);
     if (!inquiry && !discussion && !presentation && params._remoteWrite !== false && (mode === "chat" || mode === "team") &&
         (desktopThread || (pool ? pool.eligible.filter(m=>m !== targets[0] && !textOnlyApp(m.agentKind) && m.agentKind !== "openai_compat") : targets)
           .some(m => memberRoleSpec(dataDir, m).accessMode === "workspace_write"))) {
@@ -3389,6 +3393,14 @@ function continueRun(dataDir: string, params: Data, source: "resume" | "review")
     if (calls && !point.team.approved && point.team.step >= calls.limit)
       throw Error("调用次数已耗尽，请在桌面追加调用或停止任务");
   }
+  const members = group.members as Data[];
+  const targets = point.targets.map(id => {
+    const member = members.find(m => m.id === id);
+    if (!member) throw new Error("原成员已移除");
+    return member;
+  });
+  const roster=point.team ? members.filter(m=>!point.teamCandidates || point.teamCandidates.includes(String(m.id))) : targets;
+  withDb(dataDir,db=>assertLegacyCapacity(db,String(run.groupId),roster,runId));
   if (active) {
     active.desktop = params._desktop === true;
     active.paused = false;
@@ -3413,12 +3425,6 @@ function continueRun(dataDir: string, params: Data, source: "resume" | "review")
       secrets[k] = String(v ?? "");
     }
   }
-  const members = group.members as Data[];
-  const targets = point.targets.map(id => {
-    const member = members.find(m => m.id === id);
-    if (!member) throw new Error("原成员已移除");
-    return member;
-  });
   const nextRound = point.round;
   const retryTask=point.teamCalls?.timedOut?.task;
   withTx(dataDir, () => {

@@ -1,6 +1,7 @@
 import { checkAntigravityScope, connectAntigravity } from "./nativeAntigravity.js";
 import { disconnectAntigravity } from "./antigravityAuto.js";
 import { hostReview } from "./hostReview.js";
+import { QuestionQueue } from "./work/questions.js";
 import { randomUUID } from "node:crypto";
 import { getGroup } from "./groups.js";
 import { chmodSync, existsSync, unlinkSync } from "node:fs";
@@ -28,6 +29,10 @@ export async function resolveGroupSecrets(dir:string, method:string, params:Data
   const groupId = method === "chat.send" ? params.groupId : chatDispatch(dir,"chat.owner",params).groupId;
   const group = getGroup(dir,{id:groupId});
   const ids = (group.members as Data[]).filter(m => m.agentKind === "openai_compat").map(m => String(m.agentId));
+  return resolveSecrets(ids);
+}
+
+async function resolveSecrets(ids:string[]):Promise<Record<string,string>> {
   if (!ids.length || !process.send) return {};
   const request = randomUUID();
   return new Promise<Record<string,string>>((resolve,reject) => {
@@ -45,6 +50,15 @@ export async function resolveGroupSecrets(dir:string, method:string, params:Data
     process.on("message",receive);
     process.send?.({request,ids});
   });
+}
+
+const questions=new Map<string,QuestionQueue>();
+export function startQuestions(dir:string) {
+  if (questions.has(dir)) throw Error("提问服务已运行");
+  const queue=new QuestionQueue(dir,resolveSecrets);
+  queue.start();
+  questions.set(dir,queue);
+  return ()=>{questions.delete(dir);queue.close();};
 }
 
 export async function dispatch(
@@ -97,6 +111,14 @@ export async function dispatch(
       if (!["review.request","review.ack"].includes(method) && (!reviewKey || params._reviewKey !== reviewKey))
         throw new Error("只允许桌面端确认审查");
       result = hostReview(dataDir, method, params);
+    } else if (method.startsWith("question.")) {
+      if (!reviewKey || params._reviewKey!==reviewKey || typeof params._remoteWrite==="boolean")
+        throw Error("独立提问仅限本机桌面");
+      const queue=questions.get(dataDir);
+      if (!queue) throw Error("独立提问服务不可用，请检查本机存储后重启");
+      const payload={...params};
+      delete payload._reviewKey;
+      return queue.dispatch(method,payload);
     } else if (method.startsWith("agent.")) {
       result = await agentDispatch(dataDir, method, params);
     } else if (method.startsWith("chat.")) {

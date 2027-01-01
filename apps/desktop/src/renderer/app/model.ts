@@ -1,3 +1,4 @@
+import type {QuestionPage, QuestionRequest, QuestionControl, Question} from "../../relayd/work/questionTypes";
 import type { Mode } from "../../../../../contracts/generated/relay";
 export type Draft = {
   name: string;
@@ -563,6 +564,11 @@ declare global {
         run: GroupRun | null;
         targets: string[];
       }>;
+      listQuestions(groupId:string,before?:number): Promise<QuestionPage>;
+      submitQuestion(params:QuestionRequest): Promise<{question:Question}>;
+      questionReceipt(groupId:string,commandId:string): Promise<{question?:Question}>;
+      cancelQuestion(params:QuestionControl): Promise<{question:Question}>;
+      releaseQuestion(params:QuestionControl): Promise<{question:Question}>;
       chatStop(runId: string): Promise<{ run: GroupRun }>;
       chatReconcile(groupId: string, runId: string): Promise<{ok: boolean}>;
       chatPause(runId: string): Promise<{ run: GroupRun }>;

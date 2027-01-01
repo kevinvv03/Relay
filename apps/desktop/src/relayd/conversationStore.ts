@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { withDb } from "./db.js";
+import { assertQuestionsIdle } from "./work/questionResources.js";
 
 export type ConversationKind = "group" | "direct";
 export type Owner = {kind: ConversationKind; id: string};
@@ -48,6 +49,7 @@ export function assertIdle(db:DatabaseSync, {kind,id}:Owner) {
       throw Error("请等待当前回复完成");
     return;
   }
+  assertQuestionsIdle(db,id);
   if (db.prepare(`SELECT 1 FROM group_runs WHERE group_id=?
       AND state IN ('running','paused','awaiting_accept')`).get(id))
     throw Error("请先结束或验收当前群聊任务");

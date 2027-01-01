@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { assertIdle, assertOpen, forgetOwner, recordCreatedThread } from "./conversationStore.js";
 import { inputRecorder } from "./agentInput.js";
+import { assertLegacyCapacity } from "./work/questionResources.js";
 import { activeDirect, marker, revise, revisionPreview, visibleDirect } from "./turnRevision.js";
 import { iconForKind } from "./agents.js";
 import { nowIso, validText, withDb, withTx, type Data } from "./db.js";
@@ -467,6 +468,7 @@ function prepareAssistantGeneration(
   const now = nowIso();
 
   withTx(dataDir, (db) => {
+    assertLegacyCapacity(db,"",[{agentKind:thread.agent_kind,agentEndpoint:thread.agent_endpoint}]);
     db.prepare(
       `INSERT INTO direct_messages
        (id, thread_id, role, content, reasoning, status, error, model_used, created_at, updated_at)

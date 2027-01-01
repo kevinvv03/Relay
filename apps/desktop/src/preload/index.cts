@@ -76,6 +76,11 @@ contextBridge.exposeInMainWorld("relay", {
   chatMemory: (params: unknown) => ipcRenderer.invoke("relay", "chat.memory", params),
   chatSend: (params: unknown) =>
     ipcRenderer.invoke("relay", "chat.send", params),
+  listQuestions: (groupId:string,before?:number) => ipcRenderer.invoke("relay","question.list",{groupId,before}),
+  submitQuestion: (params:unknown) => ipcRenderer.invoke("relay","question.submit",params),
+  questionReceipt: (groupId:string,commandId:string) => ipcRenderer.invoke("relay","question.receipt",{groupId,commandId}),
+  cancelQuestion: (params:unknown) => ipcRenderer.invoke("relay","question.cancel",params),
+  releaseQuestion: (params:unknown) => ipcRenderer.invoke("relay","question.release",params),
   chatStop: (runId: string) =>
     ipcRenderer.invoke("relay", "chat.stop", { runId }),
   chatReconcile: (groupId: string, runId: string) =>
