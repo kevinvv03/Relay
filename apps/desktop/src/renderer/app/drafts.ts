@@ -51,6 +51,9 @@ export function createDraft() {
 type Owner = `group:${string}` | `direct:${string}`;
 const drafts = new Map<Owner, ReturnType<typeof createDraft>>();
 export function forgetDraft(owner: Owner) {
+  if (owner.startsWith("group:")) {
+    try { sessionStorage.removeItem("relay.question.v1."+owner.slice("group:".length)); } catch { /* session store unavailable */ }
+  }
   drafts.delete(owner);
 }
 export function useDraft(owner: Owner) {

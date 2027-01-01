@@ -27,6 +27,8 @@ export interface HttpSseChatOptions {
   signal: AbortSignal;
   onDelta?: (fullText: string, fullReasoning?: string) => void;
   onInput?: InputRecorder;
+  onResponse?: (status:number)=>void;
+  redirect?: RequestRedirect;
   idleTimeoutMs?: number;
   maxRetries?: number;
 }
@@ -260,8 +262,10 @@ export async function callOpenAiCompatibleStream(
         method: "POST",
         headers,
         body: JSON.stringify(payload),
+        redirect: opts.redirect,
         signal: controller.signal,
       });
+      opts.onResponse?.(res.status);
       const contentType = res.headers.get("content-type") ?? "";
       if (!res.ok) {
         const rawText = await res.text();
@@ -495,8 +499,10 @@ export async function callAnthropicMessagesStream(
         method: "POST",
         headers,
         body: JSON.stringify(payload),
+        redirect: opts.redirect,
         signal: controller.signal,
       });
+      opts.onResponse?.(res.status);
       const contentType = res.headers.get("content-type") ?? "";
       if (!res.ok) {
         const rawText = await res.text();
