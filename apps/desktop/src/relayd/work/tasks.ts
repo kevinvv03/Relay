@@ -19,7 +19,7 @@ const lane = `CASE
   WHEN r.state='running' THEN 'active'
   ELSE 'pending' END`;
 const columns = `o.number,o.task_id AS id,o.run_id AS runId,o.group_id AS groupId,g.name AS groupName,
-  substr(r.requirement,1,140) AS title,r.mode,r.state,r.round,r.updated_at AS updatedAt,
+  substr(r.requirement,1,140) AS title,r.mode,r.state,r.round,r.latest_verdict AS verdict,r.updated_at AS updatedAt,
   ${lane} AS lane,
   coalesce((SELECT display_name FROM group_members WHERE group_id=r.group_id AND id=r.active_member_id),
     (SELECT member_name FROM run_steps WHERE group_id=r.group_id AND run_id=r.id AND member_name<>''
@@ -114,10 +114,10 @@ export function getTask(dir: string, params: Data): TaskDetail {
   if (process.env.RELAY_TASK_WORKSPACE === "0") throw Error("任务工作台已关闭");
   const id = validText(params.id, 128);
   const db = taskIndex(dir);
-  const row = db.prepare(`SELECT ${columns},r.created_at AS createdAt,r.requirement,r.latest_verdict AS verdict,r.artifacts_json AS artifacts,
+  const row = db.prepare(`SELECT ${columns},r.created_at AS createdAt,r.requirement,r.artifacts_json AS artifacts,
       substr(r.latest_diff,1,131072) AS diff,length(r.latest_diff)>131072 AS clipped
       ${visible} AND o.task_id=?`).get(id) as unknown as (TaskSummary & {
-        createdAt: string; requirement: string; verdict: string; diff: string; clipped: number; artifacts: string;
+        createdAt: string; requirement: string; diff: string; clipped: number; artifacts: string;
       }) | undefined;
   if (!row) throw Error("任务不存在或所属群聊已归档");
   const {clipped, artifacts, ...task} = row;
@@ -148,7 +148,7 @@ export function getTask(dir: string, params: Data): TaskDetail {
     verified: params.verify === true || undefined,
     truncated: Boolean(clipped), checkpointMissing: !point,
     version: point?.version?.digest ?? point?.deliveryMessageId,
-    verdict: task.verdict, partial: Boolean(point?.version?.scope), takeover: Boolean(point?.takeover),
+    partial: Boolean(point?.version?.scope), takeover: Boolean(point?.takeover),
     report: point?.reportReview?.decision?.outcome,
     test: test && {status: test.status, detail: test.detail},
     findings: point?.findings ?? [], blocking: point?.feedback ?? [],

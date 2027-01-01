@@ -19,6 +19,7 @@ export interface TaskSummary extends TaskCursor {
   title: string;
   mode: TaskMode;
   state: TaskState;
+  verdict: string;
   lane: TaskLane;
   member: string;
   round: number;
@@ -47,11 +48,10 @@ export interface TaskDetail extends TaskSummary {
   requirement: string;
   source?: { id: string; text: string; cursor: number };
   version?: string;
-  verdict: string;
   partial: boolean;
   takeover: boolean;
-  report?: string;
-  test?: { status: string; detail: string };
+  report?: "investigation" | "no_change_needed" | "repair_incomplete" | "needs_info";
+  test?: { status: "passed" | "waived" | "failed" | "error" | "not_run"; detail: string };
   findings: { id: string; text: string; closed?: { reviewer: string; evidence: string; version: string } }[];
   blocking: string[];
   steps: TaskStep[];

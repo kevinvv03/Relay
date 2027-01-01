@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ArrowUpRight, ClipboardCheck, FileText, History, ListChecks, MessagesSquare } from "lucide-react";
 import type { TaskDetail, TaskFocus } from "../../../relayd/work/taskTypes";
-import { Status, modeName, time } from "./TaskCard";
+import { Status, modeName, taskReview, time } from "./TaskCard";
 
 const tabs = [
   ["overview","概览",ListChecks], ["evidence","交付与证据",ClipboardCheck], ["log","执行记录",History],
@@ -9,6 +9,8 @@ const tabs = [
 type Tab = typeof tabs[number][0];
 const labels:Record<string,string> = {
   pending:"等待", running:"执行中", failed:"失败", cancelled:"已停止", succeeded:"成功",
+  needs_info:"待补充", changes_required:"需返修", not_run:"尚未测试", error:"环境故障",
+  investigation:"调查完成", no_change_needed:"无需修改", repair_incomplete:"修复未完成",
   skipped:"已跳过", passed:"通过", waived:"免测", approved:"通过", rejected:"退回", blocked:"阻塞",
 };
 
@@ -82,6 +84,7 @@ function Execution({task}:{task:TaskDetail}) {
 export function TaskDetails({task,tab,setTab,onGroup}:{
   task:TaskDetail;tab:Tab;setTab:(tab:Tab)=>void;onGroup:(task:TaskFocus)=>void;
 }) {
+  const ready=!task.checkpointMissing && taskReview(task).canAccept;
   return <article className="tw-detail">
     <div className="tw-spread">
       <span className="tw-code">T-{task.number} · {modeName[task.mode]} · {time(task.updatedAt)} 更新</span>
@@ -92,10 +95,12 @@ export function TaskDetails({task,tab,setTab,onGroup}:{
       <p>{task.groupName}{task.member && " · "+task.member}{task.round>0 && " · 第 "+task.round+" 轮"}
         {task.takeover && " · 已接管"}{task.calls && ` · 已调用 ${task.calls.used}/${task.calls.limit} 次`}</p>
       <button className="tw-action" onClick={()=>onGroup({...task,sourceId:undefined})}>
-        {task.state==="awaiting_accept"?"回群验收":task.lane==="closed"?"打开群聊":"回群处理"} <ArrowUpRight size={15}/>
+        {ready?"回群验收":task.lane==="closed"?"打开群聊":"回群处理"} <ArrowUpRight size={15}/>
       </button>
     </div>
     {task.lane==="check" && <p role="alert" className="tw-message">上次写入结果不明。请在原群核对本地文件，避免重复执行。</p>}
+    {task.state==="awaiting_accept" && task.verdict==="needs_info" &&
+      <p className="tw-message">审查还需要补充信息。请回群查看原回复，补充依据后再审。</p>}
     {task.checkpointMissing && <p className="tw-message">缺少执行快照，仅能展示已有记录。</p>}
     <div className="tw-lanes">{tabs.map(([key,label,Icon])=>
       <button key={key} aria-pressed={tab===key} onClick={()=>setTab(key)}><Icon size={15}/>{label}</button>)}</div>

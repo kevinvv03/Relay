@@ -269,6 +269,12 @@ export function GroupChat({
     void refresh();
   },[group.id,taskFocus,refresh]);
 
+  // The task feed may receive a transition before the chat polling cycle.
+  // Refresh the controls for that run without resetting the active draft.
+  useEffect(()=>{
+    if (currentTask && activeRun && currentTask.state!==activeRun.state) void refresh();
+  },[activeRun?.id,activeRun?.state,currentTask?.state,refresh]);
+
   useEffect(() => {
     const id = setInterval(() => {
       void refresh();

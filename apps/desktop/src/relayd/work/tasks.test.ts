@@ -137,7 +137,8 @@ it("rolls back an interrupted installation, reopens a consistent backup and allo
   expect(()=>getTask(dir,page.tasks[0])).toThrow(/关闭/);
   expect(db.prepare("SELECT state FROM group_runs WHERE id='run'").get()?.state).toBe("awaiting_accept");
   vi.unstubAllEnvs();
-  expect(listTasks(restored,{}).tasks[0].runId).toBe("run");
+  expect(listTasks(restored,{})).toEqual(page);
+  expect(getTask(restored,{id:page.tasks[0].id}).runId).toBe("run");
   expect(listTasks(dir,{})).toEqual(page);
 });
 

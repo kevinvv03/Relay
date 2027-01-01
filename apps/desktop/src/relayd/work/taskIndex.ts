@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { withDb, withTx } from "../db.js";
 import { ensureChatTables } from "../chat.js";
@@ -11,10 +12,14 @@ const initialized = new WeakSet<DatabaseSync>();
 // A legacy run has exactly one owner. No user content, steps or mutable run
 // state is copied into the index. The number is local; links use the stable ID.
 function install(db: DatabaseSync) {
+  // Two restorations of a profile predating the index must produce the
+  // same links. Keep any already-issued identity when reopening a profile.
+  db.function("tw_legacy_id", {deterministic:true,directOnly:true}, (group,run)=>
+    createHash("sha256").update(JSON.stringify(["relay-task-v1",group,run])).digest("hex").slice(0,32));
   db.exec(`
     CREATE TABLE IF NOT EXISTS tw_task_owner (
       number INTEGER PRIMARY KEY AUTOINCREMENT,
-      task_id TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+      task_id TEXT NOT NULL UNIQUE,
       engine TEXT NOT NULL DEFAULT 'legacy' CHECK(engine='legacy'),
       run_id TEXT NOT NULL UNIQUE, group_id TEXT NOT NULL, source_id TEXT
     );
@@ -31,8 +36,8 @@ function install(db: DatabaseSync) {
 // pointer or unambiguous run link can associate one with a task.
 function registerMissing(db: DatabaseSync, historical: boolean) {
   db.exec(`
-    INSERT INTO tw_task_owner(run_id,group_id,source_id)
-    SELECT r.id,r.group_id,
+    INSERT INTO tw_task_owner(task_id,run_id,group_id,source_id)
+    SELECT tw_legacy_id(r.group_id,r.id),r.id,r.group_id,
       (SELECT CASE WHEN json_valid(payload) THEN json_extract(payload,'$.sourceMessageId') END
        FROM run_checkpoints WHERE run_id=r.id)
     ${missing} ORDER BY r.rowid;

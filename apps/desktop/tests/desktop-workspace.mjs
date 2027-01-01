@@ -21,7 +21,8 @@ const server=createServer(async (req,res)=>{
   }
   for await (const chunk of req) void chunk;
   turns++;
-  const content=JSON.stringify({verdict:"approved",blocking:[],summary:"Reviewed the selected change."});
+  const content=JSON.stringify(turns===3 ? {verdict:"needs_info",blocking:[],summary:"Need the requested evidence."} :
+    {verdict:"approved",blocking:[],summary:"Reviewed the selected change."});
   res.end(JSON.stringify({choices:[{message:{content}}]}));
 });
 await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
@@ -129,6 +130,21 @@ try {
   await page.keyboard.press("Escape");
   await page.locator(".tw-workspace").waitFor({state:"hidden"});
   assert.equal(await composer.inputValue(),draft);
+  await page.setViewportSize({width:1340,height:820});
+  await composer.fill("检查补充说明");
+  await button("发送消息").click();
+  await button("确认并审查").click();
+  const missing=page.locator(".tw-inline").filter({hasText:"检查补充说明"}).filter({hasText:"待补充"});
+  await missing.click();
+  await button("回群处理").waitFor();
+  assert.equal(await page.getByRole("button",{name:"回群验收",exact:true}).count(),0);
+  await button("交付与证据").click();
+  await page.getByText("审查结论 · 待补充",{exact:true}).waitFor();
+  await button("核对本地交付").click();
+  await page.getByText(/核对通过，当前交付/).waitFor();
+  await button("回群处理").waitFor();
+  assert.equal(turns,3);
+  await shot("tasks-incomplete");
   assert.deepEqual(errors,[]);
   console.log("Task workspace: setup, separate checks, card links, two pending reviews, evidence, exact acceptance and narrow view passed");
 } finally {
