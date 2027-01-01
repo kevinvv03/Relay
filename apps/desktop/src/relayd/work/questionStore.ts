@@ -90,7 +90,8 @@ export function present(row:Stored,reason=row.reason):Question {
     receipt:{id:row.id,commandId:row.command_id,receivedAt:row.received_at},
     sequence:row.seq,memberId:row.member_id,name:row.name,model:row.model,content:row.content,
     state:row.state,attempt:row.attempt,sentAt:row.sent_at,respondedAt:row.responded_at,
-    firstOutputAt:row.first_at,finishedAt:row.finished_at,answer:row.answer,reason,released:!!row.released,allowParallel:!!row.parallel,
+    firstOutputAt:row.first_at,finishedAt:row.finished_at,answer:row.answer,released:!!row.released,allowParallel:!!row.parallel,
+    reason:row.state==="unknown" && row.released ? "已解除等待，未自动重发。" : reason,
   };
 }
 

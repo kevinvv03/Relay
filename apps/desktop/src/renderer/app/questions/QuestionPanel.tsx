@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronRight, CircleCheck, MessageCirclePlus, Send, ShieldCheck, X } from "lucide-react";
 import type { Question, QuestionPage, QuestionRequest } from "../../../relayd/work/questionTypes";
+import { MarkdownView } from "../MarkdownView";
 import "./questions.css";
 
 const status={
@@ -106,7 +107,7 @@ function Card({item:q,busy,control}:{
     <p className="iq-user">{q.content}</p>
     {q.answer && <div className="iq-answer">
       <small>{q.name} · {q.model}{q.state==="unknown" && " · 非完整回复"}</small>
-      <p>{q.answer}</p>
+      {q.state==="succeeded" ? <MarkdownView content={q.answer}/> : <p>{q.answer}</p>}
     </div>}
     {q.reason && <p className="iq-hint">{q.reason}</p>}
     <div className="iq-row iq-controls">

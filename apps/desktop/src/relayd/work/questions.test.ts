@@ -168,7 +168,7 @@ it("enforces per-connection limits and isolates cancellation in both orders",asy
   expect(stopped.state).toBe("unknown");
   expect(f.current(a).state).toBe("sending");
   expect(()=>f.control({...stopped,attempt:"stale"},"release")).toThrow(/变化/);
-  f.control(stopped,"release");
+  expect(f.control(stopped,"release").reason).toContain("已解除等待");
   await expect.poll(()=>replies.length).toBe(3);
   reply(replies[2],"third finished");
   await expect.poll(()=>f.current(c).state).toBe("succeeded");
@@ -341,7 +341,11 @@ it("retains an in-flight turn on pause, excludes its own reservation on resume a
   const batch=[1,2,3].map(i=>({agentKind:"openai_compat",agentEndpoint:"https://local-"+i+".invalid"}));
   expect(limitTeamBatch(f.db,runId,batch)).toBe(2);
   expect(limitTeamBatch(f.db,runId,batch.map(()=>({agentKind:"openai_compat",agentEndpoint:f.agent.endpoint})))).toBe(1);
+  const c=f.request("Alice","after the current turn");
+  f.submit(c);
   expect(()=>resumeRun(f.dir,{runId})).not.toThrow();
+  expect(f.current(c).state).toBe("queued");
+  f.control(f.current(c));
   reply(calls[1],"B reply");
   reply(calls[0],"A reply");
   await expect.poll(()=>f.current(b).state).toBe("succeeded");
@@ -360,5 +364,25 @@ it("does not publish partial output received after the binding changes",async()=
   await expect.poll(()=>f.current(q).state).toBe("unknown");
   expect(f.current(q).answer).toBe("");
   expect(f.current(q).firstOutputAt).toBe("");
+  expect(f.bodies).toHaveLength(1);
+});
+
+it("preserves receipt order when a new group turn arrives before the queue pump",async()=>{
+  const f=await fixture({manual:true});
+  const earlier=f.request("Alice","First in line");
+  const queued=accept(f.dir,earlier);
+  let rejected="";
+  try {
+    sendChat(f.dir,{groupId:f.groupId,mode:"chat",content:"@Alice later"});
+    await expect.poll(()=>f.db.prepare("SELECT state FROM group_runs").get()?.state).toBe("accepted");
+  } catch (e) {
+    rejected=String(e);
+  }
+  expect(rejected).toMatch(/排队/);
+  expect(f.bodies).toHaveLength(0);
+  expect(f.db.prepare("SELECT * FROM group_messages").all()).toHaveLength(0);
+  f.control(queued);
+  sendChat(f.dir,{groupId:f.groupId,mode:"chat",content:"@Alice now"});
+  await expect.poll(()=>f.db.prepare("SELECT state FROM group_runs").get()?.state).toBe("accepted");
   expect(f.bodies).toHaveLength(1);
 });

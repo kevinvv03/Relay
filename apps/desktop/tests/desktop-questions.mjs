@@ -19,7 +19,7 @@ const server=createServer(async (req,res)=>{
   calls.push(body);
   const respond=text=>res.end(JSON.stringify({choices:[{message:{content:text},finish_reason:"stop"}]}));
   if (raw.includes("hold-the-group")) release=()=>respond("第一条任务已完成");
-  else respond("蓝色是冷色。");
+  else respond("**蓝色**是冷色。");
 });
 await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
 const app=await electron.launch({
@@ -52,6 +52,11 @@ try {
   await page.reload();
   await page.setViewportSize({width:1340,height:830});
   const composer=label("群聊消息");
+  // Plain notes, quoted mentions and code samples stay in the conversation.
+  const note=await page.evaluate(groupId=>window.relay.chatSend({groupId,mode:"chat",
+    content:"这是一条留言\n> @Alice 引用\n~~~\n@Bea 代码\n~~~"}),group.id);
+  assert.equal(note.run,null);
+  assert.equal(calls.length,0);
   await composer.fill("@Alice hold-the-group");
   await button("发送消息").click();
   await page.locator(".run-banner.running").first().waitFor();
@@ -77,7 +82,8 @@ try {
   })));
   assert.equal(calls.length,1);
   await input.press("Control+Enter");
-  await panel.getByText("蓝色是冷色。",{exact:true}).waitFor();
+  await panel.locator(".iq-answer strong").filter({hasText:"蓝色"}).waitFor();
+  assert.equal(await panel.locator(".iq-answer p").first().innerText(),"蓝色是冷色。");
   assert.equal(calls.length,2);
   assert.deepEqual(calls[1].messages,[{role:"user",content:text}]);
   assert.equal(calls[1].tools,undefined);
@@ -93,7 +99,9 @@ try {
   assert.equal(await input.inputValue(),draft);
   assert(await input.evaluate(node=>node===document.activeElement));
   assert.equal(calls.length,2);
-  await input.press("Escape");
+  await input.press("Tab");
+  assert(await button("发送提问").evaluate(node=>node===document.activeElement));
+  await page.keyboard.press("Escape");
   await page.waitForFunction(()=>document.activeElement?.matches(".iq-open"));
   await composer.fill("群里的另一条草稿");
   await page.setViewportSize({width:390,height:790});

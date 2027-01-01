@@ -125,14 +125,21 @@ function sharing(db:DatabaseSync) {
 }
 
 export function assertLegacyCapacity(db:DatabaseSync,groupId:string,members:Data[],resuming="") {
-  if (!sharing(db)) return;
-  const use=resources(db,"",resuming);
-  if (use.slots>=limit) throw Error("本机正在处理独立提问，请等待执行名额");
+  if (!hasQuestions(db)) return;
+  // A durable receipt establishes order before the asynchronous pump runs.
+  // Resuming the original holder must still be possible when it has waiters.
+  const earlier=groupId && !resuming
+    ? db.prepare("SELECT 1 FROM tw_questions WHERE session=? AND state='queued' LIMIT 1")
+    : undefined;
+  const use=db.prepare(`SELECT 1 FROM tw_questions WHERE ${occupied} LIMIT 1`).get()
+    ? resources(db,"",resuming) : undefined;
+  if (use && use.slots>=limit) throw Error("本机正在处理独立提问，请等待执行名额");
   for (const member of members) {
     if (member.agentKind!=="openai_compat") continue;
     const connection=connectionKey(String(member.agentEndpoint));
     const session=groupId ? sessionKey(groupId,String(member.id),String(member.sessionId??""),connection) : "";
-    const blocked=waitingFor(use,{session,connection,parallel:1});
+    if (earlier?.get(session)) throw Error("该成员已有独立提问在排队，请等待回复或取消排队");
+    const blocked=use && waitingFor(use,{session,connection,parallel:1});
     if (blocked) throw Error("独立提问尚未结束，"+blocked);
   }
 }
