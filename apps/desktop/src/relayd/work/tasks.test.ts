@@ -142,6 +142,31 @@ it("rolls back an interrupted installation, reopens a consistent backup and allo
   expect(listTasks(dir,{})).toEqual(page);
 });
 
+it("reports the last committed group history when the task index runs out of space", async()=>{
+  const {dir,db,add}=fixture();
+  add("run");
+  bindReviewChannel("desktop");
+  const params={groupId:"grp",_remoteWrite:false};
+  const before=await dispatch(dir,"chat.state",params);
+  const pages=Number(db.prepare("PRAGMA page_count").get()?.page_count);
+  db.exec(`PRAGMA max_page_count=${pages}`);
+  await expect(dispatch(dir,"work.list",{_reviewKey:"desktop"})).rejects.toThrow(
+    /存储空间不足.*已回滚.*原群.*上次保存.*重试/);
+  expect(db.isTransaction).toBe(false);
+  const after=await dispatch(dir,"chat.state",{...params,taskSummary:1});
+  expect(after.taskSummary).toBeUndefined();
+  expect(before.messages).toHaveLength(2);
+  expect(before.activeRun).toMatchObject({id:"run",state:"awaiting_accept"});
+  expect(after.messages).toEqual(before.messages);
+  expect(after.activeRun).toEqual(before.activeRun);
+  expect(after.pendingRuns).toEqual(before.pendingRuns);
+  expect(db.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
+  expect(db.prepare("SELECT count(*) AS n FROM run_steps").get()?.n).toBe(0);
+  expect(db.prepare("SELECT * FROM sqlite_master WHERE name='tw_task_owner'").get()).toBeUndefined();
+  db.exec("PRAGMA max_page_count=1000000");
+  expect(listTasks(dir,{}).tasks.map(task=>task.runId)).toEqual(["run"]);
+});
+
 it("keeps task details local and returns only requested numeric and enum fields to companions", async()=>{
   const {dir,add}=fixture();
   add("run","team","accepted");

@@ -62,18 +62,26 @@ function registerMissing(db: DatabaseSync, historical: boolean) {
 
 export function taskIndex(dir: string) {
   return withDb(dir, db => {
-    if (!initialized.has(db)) {
-      ensureChatTables(db);
+    const first = !initialized.has(db);
+    if (first) ensureChatTables(db);
+    else if (!db.prepare(`SELECT 1 ${missing} LIMIT 1`).get()) return db;
+    try {
       // Install and import together. SQLite rolls the entire change back on
       // interruption or SQLITE_FULL. Older binaries ignore the additive table.
       withTx(dir, tx => {
-        install(tx);
-        if (tx.prepare(`SELECT 1 ${missing} LIMIT 1`).get()) registerMissing(tx, true);
+        if (first) install(tx);
+        if (!first || tx.prepare(`SELECT 1 ${missing} LIMIT 1`).get()) registerMissing(tx, first);
       });
-      initialized.add(db);
-    } else if (db.prepare(`SELECT 1 ${missing} LIMIT 1`).get()) {
-      withTx(dir, tx => registerMissing(tx, false));
+    } catch (error) {
+      // An open outer transaction or a rollback failure is not a recovery point.
+      if (db.isTransaction || !(error instanceof Error) || !("errcode" in error) || error.errcode !== 13)
+        throw error;
+      throw Object.assign(new Error(
+        "本机存储空间不足，任务索引更新已回滚。可在原群查看上次保存的记录。请释放空间后重试。",
+        {cause:error},
+      ), {errcode:error.errcode});
     }
+    initialized.add(db);
     return db;
   });
 }
