@@ -19,7 +19,7 @@ function TaskRow({task,onOpen}:{task:TaskSummary;onOpen:(id:string)=>void}) {
     aria-label={`打开任务 T-${task.number} ${task.title}`}>
     <span className={"tw-tile tw-"+task.lane}><Icon size={19}/></span>
     <span className="tw-grow">
-      <span className="tw-code">T-{task.number} · {task.groupName} · {modeName[task.mode]}</span>
+      <span className="tw-code">T-{task.number} · {task.groupName} · {modeName(task)}</span>
       <strong>{task.title || "查看任务"}</strong>
       {task.lane==="check" ? <small>先到群内核对写入现场，不要重复执行</small> :
         task.member && <small>{task.member}{task.round>0 && " · 第 "+task.round+" 轮"}</small>}

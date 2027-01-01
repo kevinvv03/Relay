@@ -18,6 +18,7 @@ export interface TaskSummary extends TaskCursor {
   groupName: string;
   title: string;
   mode: TaskMode;
+  teamKind: "discussion" | "consultation" | "delivery" | null;
   state: TaskState;
   verdict: string;
   lane: TaskLane;
@@ -50,6 +51,7 @@ export interface TaskDetail extends TaskSummary {
   version?: string;
   partial: boolean;
   takeover: boolean;
+  meeting?: {member: string; content: string};
   report?: "investigation" | "no_change_needed" | "repair_incomplete" | "needs_info";
   test?: { status: "passed" | "waived" | "failed" | "error" | "not_run"; detail: string };
   findings: { id: string; text: string; closed?: { reviewer: string; evidence: string; version: string } }[];

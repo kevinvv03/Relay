@@ -245,3 +245,38 @@ it("reads only linked visible cards even beyond a hundred runs and falls back to
   expect(groupCards(dir,request)).toEqual([]);
   expect(workRevision(dir)).toBe("");
 });
+it("separates read-only discussions from accepted deliveries and never promotes an earlier reply",()=>{
+  const {dir,db,add}=fixture();
+  const point=db.prepare("INSERT INTO run_checkpoints VALUES (?,?)");
+  add("meeting","team","accepted");
+  const requirement="A".repeat(140)+"最后一句";
+  db.prepare("UPDATE group_runs SET requirement=? WHERE id='meeting'").run(requirement);
+  add("talk","team","accepted");
+  add("ship","team","accepted");
+  add("legacy","team","accepted");
+  point.run("meeting",JSON.stringify({discussion:true,consultation:true,targets:["a","b"],completed:5}));
+  point.run("talk",JSON.stringify({discussion:true,targets:["a","b"],completed:2}));
+  point.run("ship",JSON.stringify({team:{approved:{content:"artifact"}}}));
+  point.run("legacy","{");
+  const tasks=listTasks(dir,{}).tasks;
+  expect(tasks.map(t=>t.teamKind)).toEqual([null,"delivery","discussion","consultation"]);
+  const meeting=tasks[3];
+  expect(meeting.title).toBe("A".repeat(139)+"…");
+  expect(getTask(dir,meeting).requirement).toBe(requirement);
+  const reply=db.prepare(`INSERT INTO group_messages (id,group_id,run_id,mode,sender_kind,member_id,member_name,
+    status,content,created_at,updated_at) VALUES (?,'grp','meeting','team','agent',?,?,'succeeded',?,'now','now')`);
+  for (const [i,id] of ["a","b","a","b"].entries()) reply.run("m"+i,id,id.toUpperCase(),"opinion");
+  expect(getTask(dir,meeting).meeting).toBeUndefined();
+  const summary="会商 · 负责人汇总\n\n**决议**\n"+"甲".repeat(2150)+"\n\n**待裁决**\n时间";
+  reply.run("last","a","A",summary);
+  expect(getTask(dir,meeting).meeting).toEqual({member:"A",content:summary});
+  db.exec("UPDATE group_messages SET member_id='b' WHERE id='last'");
+  expect(getTask(dir,meeting).meeting).toBeUndefined();
+  db.exec("UPDATE group_messages SET member_id='a' WHERE id='last'; UPDATE group_runs SET state='failed' WHERE id='meeting'");
+  expect(getTask(dir,meeting).meeting).toBeUndefined();
+  db.exec("UPDATE group_runs SET state='accepted' WHERE id='meeting'; UPDATE group_messages SET status='failed' WHERE id='m1'");
+  expect(getTask(dir,meeting).meeting).toBeUndefined();
+  db.exec("UPDATE group_messages SET status='succeeded' WHERE id='m1'; DELETE FROM group_messages WHERE id='last'");
+  expect(getTask(dir,meeting).meeting).toBeUndefined();
+  expect(getTask(dir,tasks[2]).meeting).toBeUndefined();
+});

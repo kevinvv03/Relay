@@ -21,7 +21,10 @@ const server=createServer(async (req,res)=>{
   }
   for await (const chunk of req) void chunk;
   turns++;
-  const content=JSON.stringify(turns===3 ? {verdict:"needs_info",blocking:[],summary:"Need the requested evidence."} :
+  const meeting=["优先接待。","检查音响。","入口安排两人。","安排试音。",JSON.stringify({
+    decision:"先做入场准备。",pending:["谁值守入口？"],evidence:[{name:"Alice",ref:3},{name:"Bea",ref:2}],
+  })];
+  const content=turns>3 ? meeting[turns-4] : JSON.stringify(turns===3 ? {verdict:"needs_info",blocking:[],summary:"Need the requested evidence."} :
     {verdict:"approved",blocking:[],summary:"Reviewed the selected change."});
   res.end(JSON.stringify({choices:[{message:{content}}]}));
 });
@@ -45,7 +48,7 @@ try {
   await page.setViewportSize({width:1340,height:820});
   await page.getByText("查看协作示例").click();
   await page.getByText(/模拟示例 · 不连接模型/).waitFor();
-  await page.evaluate(port=>window.relay.saveAgent({name:"本地测试模型",kind:"openai_compat",
+  const {agent}=await page.evaluate(port=>window.relay.saveAgent({name:"本地测试模型",kind:"openai_compat",
     endpoint:"http://127.0.0.1:"+port+"/v1",model:"review"}),server.address().port);
   await page.reload();
   await button("新建群聊").click();
@@ -145,6 +148,32 @@ try {
   await button("回群处理").waitFor();
   assert.equal(turns,3);
   await shot("tasks-incomplete");
+
+  // A read-only consultation is complete without a human acceptance.
+  await page.evaluate(async agentId=>{
+    const {group}=await window.relay.createGroup({name:"活动安排",workspacePath:"",members:[
+      {displayName:"Alice",agentId,role:"leader"},{displayName:"Bea",agentId,role:"general"},
+    ]});
+    await window.relay.chatSend({groupId:group.id,mode:"team",commandId:crypto.randomUUID(),
+      content:"/会商 @Alice @Bea 开场前如何安排？"});
+  },agent.id);
+  await page.reload();
+  await page.getByText("本机已连接",{exact:true}).first().waitFor();
+  await button("任务中心").click();
+  const row=page.locator(".tw-row").filter({hasText:"开场前如何安排"});
+  await row.filter({hasText:"已完成"}).waitFor();
+  assert.doesNotMatch(await row.textContent(),/已验收/);
+  await row.click();
+  await button("交付与证据").click();
+  await page.getByText("会商依据",{exact:true}).waitFor();
+  const detail=page.getByRole("region",{name:"任务工作区"});
+  await detail.getByText("@Alice「入口安排两人。」",{exact:true}).waitFor();
+  await detail.getByText("@Bea「检查音响。」",{exact:true}).waitFor();
+  await detail.getByText(/谁值守入口/).waitFor();
+  assert.equal(await page.getByRole("button",{name:"回群验收",exact:true}).count(),0);
+  assert.equal(turns,8);
+  await page.setViewportSize({width:390,height:780});
+  await shot("tasks-consultation");
   assert.deepEqual(errors,[]);
   console.log("Task workspace: setup, separate checks, card links, two pending reviews, evidence, exact acceptance and narrow view passed");
 } finally {

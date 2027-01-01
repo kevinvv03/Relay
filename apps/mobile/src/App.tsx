@@ -936,7 +936,8 @@ export default function App({onDisconnect}:{onDisconnect?:(reason?:string)=>void
                         {taskSummary.rows.map(task=><View key={task.number} style={styles.rowGap}>
                           <Text style={[styles.hint,styles.flex]}>T-{task.number} · {modes[task.mode]}
                             {task.round ? " · 第 "+task.round+" 轮" : ""}</Text>
-                          <Text style={styles.cardTitle}>{task.lane==="check" ? "回电脑核对" : task.state==="awaiting_accept" ? "待处理" : states[task.state]}</Text>
+                          <Text style={styles.cardTitle}>{task.lane==="check" ? "回电脑核对" : task.state==="awaiting_accept" ? "待处理" :
+                            task.mode==="team" && task.state==="accepted" ? "已完成" : states[task.state]}</Text>
                         </View>)}
                         <Text style={styles.hint}>每类最多展示最近 5 项。摘要只读，详细依据请在电脑查看。</Text>
                       </>}

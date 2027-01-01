@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { MarkdownView } from "../MarkdownView";
 import { ArrowUpRight, ClipboardCheck, FileText, History, ListChecks, MessagesSquare } from "lucide-react";
 import type { TaskDetail, TaskFocus } from "../../../relayd/work/taskTypes";
 import { Status, modeName, taskReview, time } from "./TaskCard";
@@ -38,6 +39,17 @@ function Verification({task}:{task:TaskDetail}) {
 }
 
 function Evidence({task}:{task:TaskDetail}) {
+  if (task.teamKind==="discussion") return <section className="tw-panel">
+    <h3>成员发言</h3>
+    <p>本次只读讨论无需验收。请在执行记录中查看各成员的发言。</p>
+  </section>;
+  if (task.teamKind==="consultation") return <section className="tw-panel">
+    <h3>会商依据</h3>
+    {task.meeting ? <>
+      <small>由 {task.meeting.member} 汇总 · 仅供判断，未授权执行</small>
+      <MarkdownView content={task.meeting.content}/>
+    </> : <p>尚无可核对的完整汇总。请在执行记录中查看发言和未完成原因。</p>}
+  </section>;
   return <>
     <section className="tw-panel">
       <h3>交付版本</h3>
@@ -87,7 +99,7 @@ export function TaskDetails({task,tab,setTab,onGroup}:{
   const ready=!task.checkpointMissing && taskReview(task).canAccept;
   return <article className="tw-detail">
     <div className="tw-spread">
-      <span className="tw-code">T-{task.number} · {modeName[task.mode]} · {time(task.updatedAt)} 更新</span>
+      <span className="tw-code">T-{task.number} · {modeName(task)} · {time(task.updatedAt)} 更新</span>
       <Status task={task}/>
     </div>
     <h1>{task.title || "未命名任务"}</h1>

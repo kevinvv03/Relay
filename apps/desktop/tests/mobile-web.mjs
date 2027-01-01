@@ -68,9 +68,10 @@ try {
               latestVerdict:"approved", testStatus, version:"current", steps:[],
             } : null};
         if (method==="chat.state" && params.groupId==="Alpha" && params.taskSummary===1 && !testStatus && !report) {
-          result.taskSummary={version:1,counts:{pending:1,check:1,active:0,closed:0},
+          result.taskSummary={version:1,counts:{pending:1,check:1,active:0,closed:1},
             rows:[{number:14,mode:"team",state:"stopped",lane:"check",round:1},
-              {number:15,mode:"review_once",state:"awaiting_accept",lane:"pending",round:1}]};
+              {number:15,mode:"review_once",state:"awaiting_accept",lane:"pending",round:1},
+              {number:16,mode:"team",state:"accepted",lane:"closed",round:3}]};
         }
         const response = JSON.stringify({id,ok:true,result});
         socket.send(JSON.stringify(encryptEnvelopeV2(key,response,{roomId,dir:"h2c",seq:++seq})));
@@ -109,6 +110,9 @@ try {
     await visible("回电脑核对");
     await page.getByText(/T-14 ·/).waitFor();
     await page.getByText(/T-15 ·/).waitFor();
+    await page.getByText(/T-16 ·/).waitFor();
+    await page.getByText("已完成",{exact:true}).waitFor();
+    assert.equal(await page.getByText("已验收",{exact:true}).count(),0);
     await page.getByText("待处理",{exact:true}).waitFor();
     assert.equal(calls.filter(c=>c.method.startsWith("work.")).length,0);
     await page.getByText("@Dev",{exact:true}).click();

@@ -19,8 +19,14 @@ const lane = `CASE
   WHEN r.state='running' THEN 'active'
   ELSE 'pending' END`;
 const columns = `o.number,o.task_id AS id,o.run_id AS runId,o.group_id AS groupId,g.name AS groupName,
-  substr(r.requirement,1,140) AS title,r.mode,r.state,r.round,r.latest_verdict AS verdict,r.updated_at AS updatedAt,
+  CASE WHEN length(r.requirement)>140 THEN substr(r.requirement,1,139)||'…' ELSE r.requirement END AS title,
+  r.mode,r.state,r.round,r.latest_verdict AS verdict,r.updated_at AS updatedAt,
   ${lane} AS lane,
+  CASE WHEN r.mode='team' THEN (SELECT CASE WHEN json_valid(payload) THEN CASE
+    WHEN json_type(payload,'$.consultation')='true' THEN 'consultation'
+    WHEN json_type(payload,'$.discussion')='true' THEN 'discussion'
+    WHEN json_type(payload,'$.team.approved')='object' THEN 'delivery'
+    END END FROM run_checkpoints WHERE run_id=r.id) END AS teamKind,
   coalesce((SELECT display_name FROM group_members WHERE group_id=r.group_id AND id=r.active_member_id),
     (SELECT member_name FROM run_steps WHERE group_id=r.group_id AND run_id=r.id AND member_name<>''
       ORDER BY step_index DESC,rowid DESC LIMIT 1),
@@ -110,6 +116,24 @@ function checkpoint(db: DatabaseSync, runId: string): Checkpoint | undefined {
   if (point && typeof point === "object" && !Array.isArray(point)) return point;
 }
 
+// Only the last turn of two complete, ordered rounds is a decision. Never
+// promote the last surviving opinion after a deletion, edit or failed turn.
+function meetingRecord(db:DatabaseSync,task:TaskSummary,point?:Checkpoint) {
+  if (task.teamKind!=="consultation" || task.state!=="accepted" || !point?.discussion ||
+      !point.consultation || point.missingReplies || !Array.isArray(point.targets)) return;
+  const members=point.targets;
+  if (members.length<2 || members.some(id=>!id || typeof id!=="string") ||
+      new Set(members).size!==members.length || point.completed!==members.length*2+1) return;
+  const turns=db.prepare(`SELECT member_id,member_name,status,content FROM group_messages m
+    WHERE group_id=? AND run_id=? AND mode='team' AND sender_kind='agent'
+    AND NOT EXISTS (SELECT 1 FROM turn_revisions t WHERE t.kind='group' AND t.message_id=m.id)
+    ORDER BY rowid LIMIT ?`).all(task.groupId,task.runId,point.completed+1);
+  if (turns.length!==point.completed || turns.some((m,i)=>
+    m.status!=="succeeded" || m.member_id!==members[i%members.length])) return;
+  const final=turns[turns.length-1];
+  return {member:String(final.member_name),content:String(final.content)};
+}
+
 export function getTask(dir: string, params: Data): TaskDetail {
   if (process.env.RELAY_TASK_WORKSPACE === "0") throw Error("任务工作台已关闭");
   const id = validText(params.id, 128);
@@ -143,7 +167,7 @@ export function getTask(dir: string, params: Data): TaskDetail {
   const test = point?.test;
   const team = point?.team;
   return {
-    ...task, source, steps,
+    ...task, source, steps, meeting: meetingRecord(db,task,point),
     files: safeParseArtifacts(artifacts).filter(a=>a.kind==="file").map(a=>({label:a.label,sizeBytes:a.sizeBytes})),
     verified: params.verify === true || undefined,
     truncated: Boolean(clipped), checkpointMissing: !point,
